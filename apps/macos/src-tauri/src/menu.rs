@@ -192,7 +192,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::Quit) => app.exit(0),
         Some(MenuAction::OpenConfig) => open_config(),
         Some(MenuAction::ReloadConfig) => rebuild_and_reload(app),
-        Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(&id),
+        Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(app, &id),
         Some(MenuAction::Restart) => app.restart(),
         Some(MenuAction::SetActiveTemplate(name)) => {
             write_or_notify(app, "activeTemplate", serde_json::Value::String(name));
@@ -224,15 +224,18 @@ fn rebuild_and_reload(app: &AppHandle) {
     let _ = app.emit("config:changed", ());
 }
 
-/// Rebuilds the tray menu in place (checkmarks, permission notice). Safe from a
-/// background thread: Tauri dispatches menu/tray calls to the main thread.
-pub(crate) fn rebuild_menu(app: &AppHandle) {
-    if let Some(tray) = app.tray_by_id("verba-tray") {
-        match build_settings_menu(app) {
-            Ok(menu) => {
-                let _ = tray.set_menu(Some(menu));
-            }
-            Err(e) => eprintln!("[Verba] Could not rebuild tray menu: {e}"),
+/// Rebuilds the tray menu in place (checkmarks, permission notice); returns
+/// whether the new menu was installed. Safe from a background thread: Tauri
+/// dispatches menu/tray calls to the main thread.
+pub(crate) fn rebuild_menu(app: &AppHandle) -> bool {
+    let Some(tray) = app.tray_by_id("verba-tray") else {
+        return false;
+    };
+    match build_settings_menu(app).and_then(|menu| tray.set_menu(Some(menu))) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[Verba] Could not rebuild tray menu: {e}");
+            false
         }
     }
 }
@@ -307,6 +310,30 @@ mod tests {
         );
         // Disabled info lines have ids too, but must never trigger an action.
         assert_eq!(parse_menu_id("perm:info:2"), None);
+    }
+
+    #[test]
+    fn every_permission_notice_action_id_is_handled() {
+        // Enumerate every grant combination so a new `NoticeItem::Action` can't
+        // ship with an id that `parse_menu_id` drops (a dead menu entry).
+        let mut seen = 0;
+        for input_monitoring in [false, true] {
+            for accessibility in [false, true] {
+                for input_monitoring_at_start in [false, true] {
+                    let view = permissions::PermissionView {
+                        status: permissions::PermissionStatus { input_monitoring, accessibility },
+                        input_monitoring_at_start,
+                    };
+                    for item in permissions::notice_items(view) {
+                        if let NoticeItem::Action { id, .. } = item {
+                            seen += 1;
+                            assert!(parse_menu_id(id).is_some(), "notice action id {id:?} is not handled");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 0, "expected at least one notice action across all combinations");
     }
 
     #[test]

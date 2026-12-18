@@ -415,6 +415,77 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.error.called, false);
 	});
 
+	// VERBA-41, finding 1: the real trigger is a denied macOS Keychain access
+	// dialog — by the time the key prompt opens, Verba (or SecurityAgent) is
+	// frontmost, not the app the user dictated into.
+	test('the paste target is the app captured at flow start, even if Verba is frontmost when the key prompt opens', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501 });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pasteTarget: number | null | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pasteTarget = fake.state.verbaFocused ? null : fake.state.frontmostPid;
+			return 'pasted';
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					fake.state.verbaFocused = true; // the denied Keychain dialog left Verba frontmost
+					const pending = prompts.request('Deepgram API key', signal);
+					await tick();
+					fake.answer('dg-key');
+					if (!(await pending)) { throw new Error('no key'); }
+				},
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+			captureKeyPromptTarget: () => prompts.captureFlowTarget(),
+		});
+
+		await dictate(flow);
+
+		assert.deepStrictEqual(fake.state.restored, [501]);
+		assert.strictEqual(pasteTarget, 501, '⌘V goes to the app the user dictated into');
+		assert.strictEqual(deps.ui.showTranscript.called, false);
+	});
+
+	test('the key-prompt target is captured before the recording is stopped (before any Keychain dialog)', async () => {
+		const order: string[] = [];
+		deps.invoke = sinon.stub().callsFake(async (cmd: string) => {
+			order.push(cmd);
+			return cmd === 'stop_capture' ? '/tmp/a.wav' : undefined;
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async () => { order.push('prepareApiKey'); },
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			captureKeyPromptTarget: async () => { order.push('captureKeyPromptTarget'); },
+		});
+
+		await dictate(flow);
+
+		const at = (name: string) => order.indexOf(name);
+		assert.ok(at('captureKeyPromptTarget') >= 0, 'the target is captured');
+		assert.ok(at('captureKeyPromptTarget') < at('stop_capture'), `captured before stop_capture: ${order.join(', ')}`);
+		assert.ok(at('stop_capture') < at('prepareApiKey'));
+	});
+
+	test('a failing key-prompt target capture never skips stop_capture (the microphone must not keep recording)', async () => {
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			captureKeyPromptTarget: async () => { throw new Error('capture failed'); },
+		});
+
+		await dictate(flow);
+
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		assert.strictEqual(invoke.calledWith('stop_capture'), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true, 'the dictation still completes');
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
 	test('if focus could not be handed back after a key prompt, nothing is pasted blindly: the transcript is shown instead', async () => {
 		const flow = new DictationController({
 			...(deps as unknown as ControllerDeps),

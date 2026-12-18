@@ -42,6 +42,8 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	private readonly promptForApiKey: ApiKeyPrompt;
 	private readonly invoke: Invoke;
 	private language: string;
+	/** Key resolved by {@link prepareApiKey}, consumed by the next {@link transcribe}. */
+	private preparedApiKey: string | undefined;
 
 	/**
 	 * @param invoke Defaults to the real Tauri `invoke`. Injectable so tests
@@ -62,6 +64,16 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		this.language = language;
 	}
 
+	/**
+	 * Resolves the API key ahead of {@link transcribe} and keeps it for the next
+	 * call only. Lets the controller resolve it outside the transcribe timeout (a
+	 * Keychain access dialog or the key prompt waits on the user), and keeps a
+	 * key whose Keychain save failed usable for that call instead of prompting twice.
+	 */
+	async prepareApiKey(): Promise<void> {
+		this.preparedApiKey = await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
+	}
+
 	/** Updates the Deepgram language used by subsequent transcriptions. */
 	setLanguage(language: string): void {
 		this.language = language;
@@ -79,7 +91,9 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			throw new DOMException('The operation was aborted.', 'AbortError');
 		}
 
-		const apiKey = await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
+		const apiKey = this.preparedApiKey
+			?? await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
+		this.preparedApiKey = undefined;
 		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
 
 		const requestId = crypto.randomUUID();

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS — API keys are now stored persistently in the macOS Keychain (VERBA-37):** The Deepgram and Anthropic API keys were lost on every app restart, so Verba asked for them again on each launch. The `keyring` crate (v3) was included without a store feature, which makes its in-memory mock store the default on macOS: `secret_set` reported success, but nothing ever reached the Keychain. `keyring` now enables the `apple-native` feature, so keys are written to the login Keychain under the service `ch.talent-factory.verba`. A fallback can no longer happen silently: a `cargo test` fails if the default store is not persistent, and the `secret_get` / `secret_set` / `secret_delete` commands return an error (shown as a notification) instead of pretending to save. A Keychain failure no longer costs the dictation either: a denied access dialog or a locked keychain is shown as a notification with a hint, a failed read of the Deepgram key falls back to the key prompt (before anything is pasted), a failed read of the Anthropic key skips cleanup and pastes the raw transcript into the target app, and a key whose save failed is still used for the current run. If a rejected key cannot be removed from the Keychain, Verba says so instead of wrongly blaming an environment variable. Keychain calls now run off the main thread, so an open macOS access dialog no longer freezes the HUD and tray. The Deepgram key is resolved before the 30-second transcription timeout starts, under its own 2-minute bound, so a slow answer to that dialog or the key prompt no longer discards the recording, and an unanswered one no longer leaves Verba stuck in "Transcribing…". Keys entered before this fix were never persisted and must be entered once more; with the current ad-hoc signature, macOS may ask to confirm Keychain access after each new build.
+
 ## [0.7.1](https://github.com/talent-factory/verba/compare/verba-v0.7.0...verba-v0.7.1) (2026-07-27)
 
 ### Changed

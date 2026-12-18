@@ -2,6 +2,7 @@ import { CleanupService, DEFAULT_ACTIVATION, type ApiKeyPrompt, type DetectedSur
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
+import { ResilientSecretStore } from './adapters/resilientSecretStore';
 import { TauriKeyValueStore } from './adapters/keyValueStore';
 import { TauriNotifier } from './adapters/notifier';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
@@ -52,7 +53,16 @@ export async function createDictationController(): Promise<{
 		notifier.warn('Verba: custom Push-to-Talk keys are not supported yet — using right-Command / right-Option.');
 	}
 
-	const secrets = new EnvAwareSecretStore(new TauriSecretStore());
+	// Keychain failures (denied access dialog, locked keychain) are surfaced
+	// instead of silently losing the key or the dictation — see
+	// ResilientSecretStore. A failed read behaves differently per consumer:
+	// Deepgram falls back to its key prompt (runs before anything is pasted);
+	// cleanup rejects so it is skipped and the raw transcript is pasted — its
+	// prompt would focus the Verba window mid-flow and misdirect the ⌘V.
+	const keychain = new TauriSecretStore();
+	const reportKeychainError = (msg: string): void => notifier.error(msg);
+	const secrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'prompt'));
+	const cleanupSecrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'throw'));
 	const deepgramPrompt: ApiKeyPrompt = () => promptForApiKey('Deepgram API key (dg-…)');
 
 	// NOTE: `transcription.provider` from the config only drives the tray
@@ -66,7 +76,7 @@ export async function createDictationController(): Promise<{
 	// (it works under `macos-dev` on http://localhost). The native path has no
 	// origin, its own timeout, and a mid-flight cancellation bridge — see
 	// anthropicTauriFetch.ts for details.
-	const cleanup = new TauriCleanupService(secrets, notifier, {
+	const cleanup = new TauriCleanupService(cleanupSecrets, notifier, {
 		dangerouslyAllowBrowser: true,
 		fetch: createAnthropicTauriFetch(invoke),
 	});
@@ -109,7 +119,10 @@ export async function createDictationController(): Promise<{
 	};
 
 	const controller = new DictationController({
-		deepgram: { transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal) },
+		deepgram: {
+			prepareApiKey: () => provider.prepareApiKey(),
+			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
+		},
 		cleanup: {
 			// Forward the AbortSignal to core. An abort *before* dispatch is honored
 			// (the SDK won't start a retry); a mid-flight abort is bridged by the

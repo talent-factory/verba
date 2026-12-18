@@ -41,6 +41,31 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[1].audioPath, '/tmp/rec.wav');
 	});
 
+	test('prepareApiKey resolves the key once and the next transcribe reuses it', async () => {
+		// A failed Keychain save leaves the store empty; the prepared key must
+		// still be used instead of prompting a second time inside transcribe.
+		secretStorage.get.resolves(undefined);
+		invoke.resolves({ text: 'hi' });
+
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(promptForApiKey.calledOnce, true);
+		assert.strictEqual(invoke.firstCall.args[1].apiKey, 'prompted-key');
+	});
+
+	test('a prepared key is consumed by one transcribe only', async () => {
+		invoke.resolves({ text: 'hi' });
+		secretStorage.get.resolves(undefined);
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		secretStorage.get.resolves('stored-key');
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(invoke.secondCall.args[1].apiKey, 'stored-key');
+	});
+
 	test('truncates and forwards glossary terms as keyterms', async () => {
 		invoke.resolves({ text: 'hi' });
 
@@ -80,6 +105,19 @@ suite('DeepgramTauriProvider', () => {
 			/Invalid Deepgram API key\. It has been removed/
 		);
 		assert.strictEqual(secretStorage.delete.calledOnceWith('verba.deepgramApiKey'), true);
+	});
+
+	test('a failed Keychain delete of a rejected key surfaces that failure, not the env-pinned message', async () => {
+		// The bad key is still in the Keychain, so probing it would wrongly blame
+		// an environment variable; the delete failure must propagate instead.
+		secretStorage.get.resolves('bad-stored-key');
+		secretStorage.delete.rejects(new Error('could not remove the rejected API key from the Keychain (locked)'));
+		invoke.rejects(new Error('deepgram_unauthorized'));
+
+		await assert.rejects(
+			() => provider.transcribe('/tmp/rec.wav'),
+			(err: Error) => /could not remove the rejected API key/.test(err.message) && !/environment/.test(err.message)
+		);
 	});
 
 	test('reports an env-pinned key distinctly when a key still resolves after delete', async () => {

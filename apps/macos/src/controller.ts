@@ -21,7 +21,15 @@ export interface ControllerUi {
  * (same pattern as `DeepgramTauriProvider`). `wiring.ts` builds the real set.
  */
 export interface ControllerDeps {
-	deepgram: { transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }> };
+	deepgram: {
+		/**
+		 * Resolves the API key (Keychain read, possibly a macOS access dialog or the
+		 * key prompt) *before* the transcribe timeout starts, so a slow user answer
+		 * can't time out and discard the recording. Optional for test fakes.
+		 */
+		prepareApiKey?(): Promise<void>;
+		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
+	};
 	cleanup: Pick<CleanupService, 'process'>;
 	notifier: { init(): Promise<void>; info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 	store: { init(): Promise<void> };
@@ -54,6 +62,14 @@ export interface ControllerDeps {
 	 * Overridable so tests can drive the timeout path without waiting.
 	 */
 	stopCaptureTimeoutMs?: number;
+	/**
+	 * Upper bound on API-key preparation (default {@link DEFAULT_KEY_PREP_TIMEOUT_MS}).
+	 * Key resolution runs outside the transcribe timeout because it may wait on the
+	 * user (macOS Keychain access dialog, key prompt), but it must still be bounded:
+	 * an unanswered dialog would otherwise leave the flow stuck in "Transcribing…"
+	 * with every hotkey press ignored. Overridable for tests.
+	 */
+	keyPrepTimeoutMs?: number;
 	/** Routing ports for delivering the finished transcript (agent pane / paste). */
 	delivery: DeliveryPorts;
 	/** Minimum hold before a press starts recording (default 200ms). */
@@ -92,6 +108,13 @@ const DEFAULT_TRANSCRIBE_TIMEOUT_MS = 30_000;
  */
 const DEFAULT_STOP_CAPTURE_TIMEOUT_MS = 10_000;
 
+/**
+ * Default API-key preparation timeout. Generous because it waits on a human
+ * (Keychain access dialog, key prompt); it only exists so an unanswered dialog
+ * can't freeze the flow forever.
+ */
+const DEFAULT_KEY_PREP_TIMEOUT_MS = 120_000;
+
 /** How long an actionable HUD message stays before auto-hiding. */
 const HUD_MESSAGE_MS = 5000;
 
@@ -119,6 +142,7 @@ export class DictationController {
 	private readonly cleanupTimeoutMs: number;
 	private readonly transcribeTimeoutMs: number;
 	private readonly stopCaptureTimeoutMs: number;
+	private readonly keyPrepTimeoutMs: number;
 	private readonly holdThresholdMs: number;
 	private readonly schedule: (fn: () => void, ms: number) => () => void;
 	// Intent for the *next* delivery. Set by the push-to-talk key that started the
@@ -138,6 +162,7 @@ export class DictationController {
 		this.cleanupTimeoutMs = deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
 		this.transcribeTimeoutMs = deps.transcribeTimeoutMs ?? DEFAULT_TRANSCRIBE_TIMEOUT_MS;
 		this.stopCaptureTimeoutMs = deps.stopCaptureTimeoutMs ?? DEFAULT_STOP_CAPTURE_TIMEOUT_MS;
+		this.keyPrepTimeoutMs = deps.keyPrepTimeoutMs ?? DEFAULT_KEY_PREP_TIMEOUT_MS;
 		this.holdThresholdMs = deps.holdThresholdMs ?? DEFAULT_ACTIVATION.holdThresholdMs;
 		this.schedule = deps.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	}
@@ -268,6 +293,11 @@ export class DictationController {
 		this.setState('transcribing');
 		try {
 			const wavPath = await this.stopCaptureWithTimeout();
+			// Outside the transcribe timeout: a Keychain access dialog or the key
+			// prompt waits on the user and must not count against the 30s bound —
+			// but it has its own, longer bound so an unanswered dialog can't freeze
+			// the flow.
+			await this.withKeyPrepTimeout();
 			const { text: transcript, detectedLanguage } = await this.withTranscribeTimeout((signal) =>
 				this.deps.deepgram.transcribe(wavPath, signal)
 			);
@@ -461,6 +491,39 @@ export class DictationController {
 	}
 
 	/**
+	 * Runs the optional `deepgram.prepareApiKey` with an upper time bound
+	 * ({@link keyPrepTimeoutMs}). On timeout the dictation fails to idle+error; a
+	 * late settle is logged and consumed so it can't surface as unhandledRejection.
+	 */
+	private withKeyPrepTimeout(): Promise<void> {
+		const prepare = this.deps.deepgram.prepareApiKey;
+		if (!prepare) {
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve, reject) => {
+			let timedOut = false;
+			const timer = setTimeout(() => {
+				timedOut = true;
+				reject(new KeyPrepTimeoutError(this.keyPrepTimeoutMs));
+			}, this.keyPrepTimeoutMs);
+			prepare.call(this.deps.deepgram).then(
+				() => {
+					clearTimeout(timer);
+					if (!timedOut) { resolve(); }
+				},
+				(err) => {
+					clearTimeout(timer);
+					if (timedOut) {
+						console.warn(`[Verba] API key preparation rejected after timeout: ${errText(err)}`);
+						return;
+					}
+					reject(err);
+				}
+			);
+		});
+	}
+
+	/**
 	 * Invokes `stop_capture` with an upper time bound. The native capture thread
 	 * finalizes the WAV and reports its path over a channel, which `stop_capture`
 	 * awaits (`done_rx.recv()`) — it does *not* join the thread, and the cpal/CoreAudio
@@ -511,6 +574,13 @@ class CleanupTimeoutError extends Error {
 }
 
 /** Raised by {@link DictationController} when transcription exceeds its time budget. */
+class KeyPrepTimeoutError extends Error {
+	constructor(ms: number) {
+		super(`no API key available after ${Math.round(ms / 1000)}s — the Keychain access dialog or the key prompt was not answered; dictation cancelled. Try again.`);
+		this.name = 'KeyPrepTimeoutError';
+	}
+}
+
 class TranscribeTimeoutError extends Error {
 	constructor(timeoutMs: number) {
 		super(`transcription timed out after ${timeoutMs}ms`);

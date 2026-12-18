@@ -22,8 +22,10 @@ serde_json = "1"
 # dedicated thread (see audio.rs).
 cpal = "0.15"
 hound = "3.5"
-# System Keychain for API keys (M2).
-keyring = "3"
+# System Keychain for API keys (M2). keyring v3 has no default store: without
+# `apple-native` the in-memory *mock* store is the default on macOS and every key
+# is lost on quit (VERBA-37). Guarded by a test + runtime check in secret.rs.
+keyring = { version = "3", features = ["apple-native"] }
 # Deepgram REST calls (M3): @deepgram/sdk refuses to run in a browser context
 # (Tauri's WebView) without a proxy, so the request happens natively here
 # instead. See transcribe.rs.

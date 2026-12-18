@@ -183,6 +183,7 @@ export async function createDictationController(): Promise<{
 		delivery,
 		setDictationActive: (active) => { void invoke('set_dictation_active', { active }); },
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
+		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
 		holdThresholdMs: configState.current.activation.holdThresholdMs,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
 	});

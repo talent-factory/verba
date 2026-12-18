@@ -63,8 +63,11 @@ async fn off_main<T: Send + 'static>(
 
 /// Debug builds only: make `secret_get` fail for chosen keys, to reproduce a
 /// Keychain read failure (denied access dialog, ACL mismatch after a rebuild)
-/// without touching the Keychain, e.g. for the mid-flow key prompt (VERBA-40).
-/// Values: `deepgram`, `anthropic`, `all`. Ignored in release builds.
+/// without touching the Keychain. Values: `deepgram`, `anthropic`, `all`.
+/// Ignored in release builds. `deepgram` (and `all`) reproduce the mid-flow key
+/// prompt (VERBA-40); `anthropic` does not prompt — the frontend's cleanup store
+/// rejects a failed read (`ResilientSecretStore` `'throw'` mode), so cleanup is
+/// skipped and the raw transcript pasted (VERBA-41). An env key masks it.
 const SIMULATE_READ_FAILURE_ENV: &str = "VERBA_SIMULATE_KEYCHAIN_READ_FAILURE";
 
 /// Whether the simulation value `sim` covers the secret `key`.

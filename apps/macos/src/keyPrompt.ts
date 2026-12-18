@@ -30,18 +30,21 @@ interface OpenPrompt {
 /**
  * The API-key prompt as used inside the dictation flow (VERBA-40). A missing or
  * unreadable key is asked for *mid-flow* (Deepgram before transcription, Anthropic
- * inside cleanup), and the form has to reveal and focus the Verba window. Two
+ * before cleanup), and the form has to reveal and focus the Verba window. Three
  * things must hold for the rest of the flow:
  *
  * 1. **Focus goes back before the flow continues.** Every way a prompt closes
- *    (Save, Cancel, timeout) hides the window and re-activates the app that was
- *    frontmost when the prompt opened, *before* the caller gets the key. Otherwise
+ *    (Save, Cancel, timeout) re-activates the app that was frontmost when the
+ *    prompt opened and hides the window, *before* the caller gets the key. Otherwise
  *    the later ⌘V paste lands in the Verba window. If the hand-back fails, the
  *    failure is recorded for {@link takeFocusLost} so the controller shows the
  *    transcript instead of pasting blindly.
  * 2. **There is never more than one form, and none outlives its flow.** A request
  *    while a prompt for the same key is open joins it; a request for another key
- *    replaces it. An aborted signal (key-prep or cleanup timeout) dismisses it.
+ *    replaces it. An aborted signal (key-prep timeout) dismisses it, and a request
+ *    on an already-aborted signal opens nothing.
+ * 3. **Nothing waits forever.** Every host call (IPC) is bounded by `ipcTimeoutMs`;
+ *    {@link takeFocusLost}, which the paste waits on, has an overall bound too.
  *
  * Kept free of `@tauri-apps/api` (ESM-only) so it is unit-testable.
  */
@@ -54,8 +57,8 @@ export class KeyPromptCoordinator {
 	constructor(
 		private readonly ports: KeyPromptPorts,
 		private readonly log: (msg: string) => void = (msg) => console.warn(msg),
-		/** Upper bound per hand-back step; a stalled IPC call counts as "focus lost". */
-		private readonly handBackTimeoutMs: number = HAND_BACK_TIMEOUT_MS,
+		/** Upper bound per host call; a stalled IPC call counts as "focus lost". */
+		private readonly ipcTimeoutMs: number = IPC_TIMEOUT_MS,
 	) {}
 
 	/**
@@ -89,31 +92,29 @@ export class KeyPromptCoordinator {
 	}
 
 	/**
-	 * Dismisses the open prompt when `signal` aborts. For callers that can't pass
-	 * a signal into the prompt itself (core's `CleanupService` asks for its key
-	 * without one): bind the cleanup timeout's signal here.
-	 */
-	cancelOnAbort(signal: AbortSignal | undefined): void {
-		if (!signal) { return; }
-		if (signal.aborted) { this.cancel(); return; }
-		signal.addEventListener('abort', () => this.cancel(), { once: true });
-	}
-
-	/**
 	 * Whether a prompt since the last call failed to hand focus back. Consumes the
 	 * flag. Call it right before pasting: it first dismisses a still-open prompt
-	 * and waits for every pending focus hand-back. A prompt cut off by the cleanup
-	 * timeout is dismissed asynchronously, and without this wait the raw-transcript
-	 * ⌘V would race the window hide and could still land in Verba.
+	 * and waits for every pending focus hand-back, so the ⌘V can't race the window
+	 * hide. The wait is bounded: if it doesn't finish, focus counts as lost (the
+	 * transcript is shown instead of pasted), never as a hung flow.
 	 */
 	async takeFocusLost(): Promise<boolean> {
 		this.cancel();
-		while (this.inFlight.size > 0) {
-			await Promise.all(this.inFlight);
+		try {
+			await bounded(this.drain(), this.ipcTimeoutMs * TAKE_FOCUS_LOST_BOUND_FACTOR, 'waiting for the key prompt to close');
+		} catch (err) {
+			this.log(`[Verba] ${errText(err)}`);
+			this.focusLost = true;
 		}
 		const lost = this.focusLost;
 		this.focusLost = false;
 		return lost;
+	}
+
+	private async drain(): Promise<void> {
+		while (this.inFlight.size > 0) {
+			await Promise.all(this.inFlight);
+		}
 	}
 
 	private start(label: string): OpenPrompt {
@@ -129,20 +130,31 @@ export class KeyPromptCoordinator {
 		// Captured before the window is revealed: this is the app the user dictated into.
 		let targetPid: number | null = null;
 		try {
-			targetPid = await this.ports.frontmostPid();
+			targetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app');
 		} catch (err) {
 			this.log(`[Verba] could not read the frontmost app before the key prompt: ${errText(err)}`);
 		}
 		let value: string | undefined;
 		try {
 			if (!entry.dismissed) {
-				const handle = await this.ports.showForm(entry.label);
+				const show = this.ports.showForm(entry.label);
+				let handle: KeyPromptHandle;
+				try {
+					handle = await bounded(show, this.ipcTimeoutMs, 'showing the key prompt');
+				} catch (err) {
+					// The window may still appear later: close that late form and hand
+					// focus back once more, so it can't keep focus.
+					show.then((late) => { late.dismiss(); void this.handBackFocus(targetPid); }, () => {});
+					throw err;
+				}
 				entry.handle = handle;
 				if (entry.dismissed) { handle.dismiss(); }
 				value = await handle.result;
 			}
 		} catch (err) {
 			this.log(`[Verba] key prompt failed: ${errText(err)}`);
+			// Window state unknown (it may have been revealed): don't paste blindly.
+			this.focusLost = true;
 			value = undefined;
 		} finally {
 			if (this.open === entry) { this.open = null; }
@@ -156,30 +168,42 @@ export class KeyPromptCoordinator {
 		entry.handle?.dismiss();
 	}
 
+	/**
+	 * Re-activates the target app *first*, then hides the window. On macOS 14+
+	 * activation is cooperative: Verba can hand activation over while it is
+	 * still the active app, but once its window is hidden and it may no longer
+	 * be active, the request can be ignored.
+	 */
 	private async handBackFocus(targetPid: number | null): Promise<void> {
-		try {
-			await bounded(this.ports.hideWindow(), this.handBackTimeoutMs, 'hiding the window');
-		} catch (err) {
-			this.log(`[Verba] could not hide the window after the key prompt: ${errText(err)}`);
-		}
 		let restored = false;
 		if (targetPid !== null) {
 			try {
-				restored = await bounded(this.ports.restoreFocus(targetPid), this.handBackTimeoutMs, 'restoring focus');
+				restored = await bounded(this.ports.restoreFocus(targetPid), this.ipcTimeoutMs, 'restoring focus');
 			} catch (err) {
 				this.log(`[Verba] could not return focus after the key prompt: ${errText(err)}`);
 			}
+		}
+		try {
+			await bounded(this.ports.hideWindow(), this.ipcTimeoutMs, 'hiding the window');
+		} catch (err) {
+			this.log(`[Verba] could not hide the window after the key prompt: ${errText(err)}`);
 		}
 		if (!restored) { this.focusLost = true; }
 	}
 }
 
 /**
- * Default bound per hand-back step. `restore_focus` itself polls for at most
- * ~1s; this only trips on a stalled IPC call, which must not block the paste
+ * Default bound per host call. `restore_focus` itself polls for at most ~1s;
+ * this only trips on a stalled IPC call, which must not block the paste
  * (`takeFocusLost` waits on the hand-back) forever.
  */
-const HAND_BACK_TIMEOUT_MS = 3000;
+const IPC_TIMEOUT_MS = 3000;
+
+/**
+ * `takeFocusLost` bound, in multiples of the per-call bound: covers one run's
+ * sequential host calls (frontmost, show, restore, hide) plus slack.
+ */
+const TAKE_FOCUS_LOST_BOUND_FACTOR = 5;
 
 function bounded<T>(op: Promise<T>, ms: number, what: string): Promise<T> {
 	return new Promise<T>((resolve, reject) => {

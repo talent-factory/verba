@@ -429,37 +429,70 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.warn.calledWithMatch(/focus/), true);
 	});
 
-	test('an Anthropic key prompt cut off by the cleanup timeout hands focus back before the raw transcript is pasted', async () => {
-		// Stall case inside cleanup: no stored Anthropic key, the user never answers,
-		// the 30s cleanup timeout fires. The form must go away, and the raw-transcript
-		// paste must wait until focus is really back on the target app.
+	// Code review on PR #62: the Anthropic key prompt ran inside the 30s cleanup
+	// budget; a timeout closed it mid-typing and sent the rest of the key (and
+	// Enter) to the target app. The key is now prepared before the cleanup timeout.
+	test('the cleanup key is prepared outside the cleanup timeout (a slow answer still gets cleanup)', async () => {
+		const prepareApiKey = sinon.stub().returns(new Promise<void>((resolve) => setTimeout(resolve, 30)));
+		const process = sinon.stub().resolves('cleaned text');
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: { prepareApiKey, process } as unknown as ControllerDeps['cleanup'],
+			cleanupTimeoutMs: 10,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(prepareApiKey.calledBefore(process), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
+	test('a cancelled or failed cleanup key skips cleanup and pastes the raw transcript', async () => {
+		const process = sinon.stub().resolves('cleaned text');
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: {
+				prepareApiKey: sinon.stub().rejects(new Error('Anthropic API key required for post-processing.')),
+				process,
+			} as unknown as ControllerDeps['cleanup'],
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(process.called, false);
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/cleanup skipped.*API key required/), true);
+	});
+
+	test('an unanswered cleanup key prompt is bounded, dismissed, and focus is back before the raw paste (stall case)', async () => {
 		const fake = createFakePromptPorts({ targetPid: 610 });
-		const slowRestore = fake.ports.restoreFocus;
-		fake.ports.restoreFocus = async (pid) => { await new Promise((r) => setTimeout(r, 20)); return slowRestore(pid); };
 		const prompts = new KeyPromptCoordinator(fake.ports);
 		let pastedWhileVerbaFocused: boolean | undefined;
 		deps.delivery.paste = sinon.stub().callsFake(async () => {
 			pastedWhileVerbaFocused = fake.state.verbaFocused;
 			return 'pasted';
 		});
+		const process = sinon.stub().resolves('cleaned text');
 		const flow = new DictationController({
 			...(deps as unknown as ControllerDeps),
 			cleanup: {
-				process: async (_t: string, _c: unknown, signal?: AbortSignal) => {
-					prompts.cancelOnAbort(signal);
-					await prompts.request('Anthropic API key');
-					throw new Error('Anthropic API key required for post-processing.');
+				prepareApiKey: async (signal?: AbortSignal) => {
+					if (!(await prompts.request('Anthropic API key', signal))) { throw new Error('Anthropic API key required for post-processing.'); }
 				},
+				process,
 			} as unknown as ControllerDeps['cleanup'],
-			cleanupTimeoutMs: 10,
+			keyPrepTimeoutMs: 10,
 			keyPromptFocusLost: () => prompts.takeFocusLost(),
 		});
 
 		await dictate(flow);
 
 		assert.strictEqual(fake.state.openForms, 0, 'no orphaned Anthropic form');
+		assert.strictEqual(process.called, false);
 		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
-		assert.strictEqual(pastedWhileVerbaFocused, false, '⌘V must wait for the focus hand-back');
+		assert.strictEqual(pastedWhileVerbaFocused, false);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/cleanup skipped/), true);
+		assert.strictEqual(deps.notifier.error.called, false, 'a missing cleanup key is not a dictation failure');
 	});
 
 	test('a focus-lost flag left by an earlier failed flow does not block the next paste', async () => {

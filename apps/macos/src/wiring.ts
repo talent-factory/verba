@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, type ApiKeyPrompt, type DetectedSurface } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -9,6 +9,7 @@ import { DeepgramTauriProvider } from './deepgramTauriProvider';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
+import { CleanupKeyGate } from './cleanupKey';
 import { DictationController } from './controller';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
@@ -18,20 +19,21 @@ import { createVisualization } from './visualization/visualization';
 const SCOPE_SEARCH_LIMIT = 5;
 
 /**
- * CleanupService needs a host prompt for its API key. With no stored Anthropic
- * key it asks mid-flow (inside cleanup, after transcription), so it goes through
- * the same {@link KeyPromptCoordinator} as Deepgram: focus handed back, one form.
+ * CleanupService asks its host for a missing API key from inside `process()`,
+ * i.e. within the 30s cleanup timeout. This host never opens a form there: the
+ * controller resolves the key beforehand ({@link CleanupKeyGate.prepare}, outside
+ * the cleanup timeout), and this only hands over that prepared key.
  */
 class TauriCleanupService extends CleanupService {
 	constructor(
-		private readonly keyPrompts: KeyPromptCoordinator,
+		private readonly keyGate: CleanupKeyGate,
 		...args: ConstructorParameters<typeof CleanupService>
 	) {
 		super(...args);
 	}
 
 	protected async promptForApiKey(): Promise<string | undefined> {
-		return this.keyPrompts.request('Anthropic API key (sk-ant-…)');
+		return this.keyGate.take();
 	}
 }
 
@@ -85,7 +87,11 @@ export async function createDictationController(): Promise<{
 		hideWindow,
 		restoreFocus: (pid) => invoke<boolean>('restore_focus', { pid }),
 	});
-	const deepgramPrompt: ApiKeyPrompt = () => keyPrompts.request('Deepgram API key (dg-…)');
+	// Both prompts get the flow's key-prep signal: on timeout an open form is
+	// dismissed, and a form that would open only afterwards (e.g. once a slow
+	// Keychain dialog returns) is never shown.
+	const deepgramPrompt = (signal?: AbortSignal) => keyPrompts.request('Deepgram API key (dg-…)', signal);
+	const cleanupKeyGate = new CleanupKeyGate(cleanupSecrets, (signal) => keyPrompts.request('Anthropic API key (sk-ant-…)', signal));
 
 	// NOTE: `transcription.provider` from the config only drives the tray
 	// checkmark today — the provider is always Deepgram until local transcription
@@ -98,7 +104,7 @@ export async function createDictationController(): Promise<{
 	// (it works under `macos-dev` on http://localhost). The native path has no
 	// origin, its own timeout, and a mid-flight cancellation bridge — see
 	// anthropicTauriFetch.ts for details.
-	const cleanup = new TauriCleanupService(keyPrompts, cleanupSecrets, notifier, {
+	const cleanup = new TauriCleanupService(cleanupKeyGate, cleanupSecrets, notifier, {
 		dangerouslyAllowBrowser: true,
 		fetch: createAnthropicTauriFetch(invoke),
 	});
@@ -142,23 +148,19 @@ export async function createDictationController(): Promise<{
 
 	const controller = new DictationController({
 		deepgram: {
-			// The key-prep timeout aborts `signal`: dismiss the open key prompt.
-			prepareApiKey: (signal) => {
-				keyPrompts.cancelOnAbort(signal);
-				return provider.prepareApiKey();
-			},
+			prepareApiKey: (signal) => provider.prepareApiKey(signal),
 			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
 		},
 		cleanup: {
+			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
+			// is never cut off mid-typing by the 30s cleanup bound.
+			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
 			// Forward the AbortSignal to core. An abort *before* dispatch is honored
 			// (the SDK won't start a retry); a mid-flight abort is bridged by the
 			// native Rust fetch to the `cancel_request` command, which stops the
 			// in-flight reqwest (TF-521, see anthropicTauriFetch.ts). The
 			// controller's `withCleanupTimeout` still bounds the user-visible wait.
 			process: async (transcript, context, signal) => {
-				// The cleanup timeout aborts `signal`; core's key prompt takes no
-				// signal, so dismiss an open Anthropic key prompt from here.
-				keyPrompts.cancelOnAbort(signal);
 				const cfg = configState.current;
 				let surface: DetectedSurface = { class: 'generic' };
 				try {

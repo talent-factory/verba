@@ -129,20 +129,6 @@ suite('KeyPromptCoordinator', () => {
 		assert.strictEqual(fake.state.shown.length, 0);
 	});
 
-	test('cancelOnAbort dismisses an open prompt when the bound signal aborts (cleanup timeout)', async () => {
-		const fake = createFakePromptPorts();
-		const prompts = new KeyPromptCoordinator(fake.ports);
-		const abort = new AbortController();
-		prompts.cancelOnAbort(abort.signal);
-
-		const pending = prompts.request('Anthropic API key');
-		await tick();
-		abort.abort();
-
-		assert.strictEqual(await pending, undefined);
-		assert.strictEqual(fake.state.openForms, 0);
-	});
-
 	test('a failing showForm resolves undefined and still hands focus back', async () => {
 		const fake = createFakePromptPorts();
 		fake.ports.showForm = async () => { throw new Error('no #app'); };
@@ -181,5 +167,51 @@ suite('KeyPromptCoordinator', () => {
 
 		assert.strictEqual(await prompts.request('Deepgram API key'), 'k');
 		assert.strictEqual(await prompts.takeFocusLost(), true);
+	});
+
+	// Code review on PR #62: unbounded IPC before the form exists hung the flow.
+	test('a showForm that never settles cannot hang takeFocusLost (stall case)', async () => {
+		const fake = createFakePromptPorts();
+		fake.ports.showForm = () => new Promise(() => {});
+		const prompts = new KeyPromptCoordinator(fake.ports, () => {}, 10);
+
+		const pending = prompts.request('Deepgram API key');
+		await tick();
+		prompts.cancel(); // no handle yet: dismiss() alone could not reach it
+
+		assert.strictEqual(await prompts.takeFocusLost(), true, 'a stuck form counts as focus lost');
+		assert.strictEqual(await pending, undefined);
+	});
+
+	test('a form that appears only after the showForm bound is dismissed right away', async () => {
+		const fake = createFakePromptPorts();
+		const realShow = fake.ports.showForm;
+		fake.ports.showForm = async (label) => { await new Promise((r) => setTimeout(r, 30)); return realShow(label); };
+		const prompts = new KeyPromptCoordinator(fake.ports, () => {}, 10);
+
+		assert.strictEqual(await prompts.request('Deepgram API key'), undefined);
+		await new Promise((r) => setTimeout(r, 40));
+
+		assert.strictEqual(fake.state.openForms, 0, 'the late form must not stay open');
+	});
+
+	test('a frontmostPid that never settles is bounded; the prompt still works', async () => {
+		const fake = createFakePromptPorts({ autoAnswer: 'k' });
+		fake.ports.frontmostPid = () => new Promise(() => {});
+		const prompts = new KeyPromptCoordinator(fake.ports, () => {}, 10);
+
+		assert.strictEqual(await prompts.request('Deepgram API key'), 'k');
+		assert.strictEqual(await prompts.takeFocusLost(), true, 'no target pid known → no blind paste');
+	});
+
+	// Code review on PR #62: on macOS 14+ activation is cooperative; Verba must
+	// still be the active app when it hands activation to the target.
+	test('the target app is re-activated before the Verba window is hidden', async () => {
+		const fake = createFakePromptPorts({ autoAnswer: 'k' });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+
+		await prompts.request('Deepgram API key');
+
+		assert.deepStrictEqual(fake.state.calls, ['restoreFocus', 'hideWindow']);
 	});
 });

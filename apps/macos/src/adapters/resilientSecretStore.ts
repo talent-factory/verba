@@ -8,9 +8,9 @@ import type { SecretStore } from '@verba/core';
  *   go through `KeyPromptCoordinator`, which hides the window and hands focus
  *   back to the target app before the flow continues (VERBA-40).
  * - `'throw'`: reject with a descriptive error (not reported here — the caller
- *   surfaces it). Used for the Anthropic cleanup key: cleanup is optional, and a
- *   rejection makes it fall back to the raw transcript at once instead of
- *   holding the flow on a prompt that only has the 30s cleanup budget.
+ *   surfaces it). Used for the Anthropic cleanup key: cleanup is optional, so a
+ *   rejection skips it (`CleanupKeyGate.prepare` rejects without prompting) and
+ *   the raw transcript is delivered at once.
  */
 export type ReadFailureMode = 'prompt' | 'throw';
 

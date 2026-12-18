@@ -15,6 +15,8 @@ export function createFakePromptPorts(opts: { targetPid?: number | null; restore
 		shown: [] as string[],
 		hides: 0,
 		restored: [] as number[],
+		/** Order of hand-back port calls, e.g. ['restoreFocus', 'hideWindow']. */
+		calls: [] as string[],
 	};
 	const ports: KeyPromptPorts = {
 		frontmostPid: async () => (state.verbaFocused ? null : state.frontmostPid),
@@ -39,8 +41,9 @@ export function createFakePromptPorts(opts: { targetPid?: number | null; restore
 			if (opts.autoAnswer !== undefined) { setTimeout(() => close(opts.autoAnswer), 0); }
 			return { result, dismiss: () => close(undefined) };
 		},
-		hideWindow: async () => { state.hides++; },
+		hideWindow: async () => { state.calls.push('hideWindow'); state.hides++; },
 		restoreFocus: async (pid: number) => {
+			state.calls.push('restoreFocus');
 			state.restored.push(pid);
 			if (opts.restoreSucceeds === false) { return false; }
 			state.verbaFocused = false;

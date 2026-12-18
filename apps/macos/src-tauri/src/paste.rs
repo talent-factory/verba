@@ -11,7 +11,7 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGKeyCode}
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
 /// URL that opens System Settings directly on the Accessibility pane.
-const ACCESSIBILITY_SETTINGS_URL: &str =
+pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// Virtual keycode for the `V` key (kVK_ANSI_V in Carbon's Events.h).
@@ -67,8 +67,14 @@ pub fn has_accessibility_permission() -> bool {
 /// permission to Verba.
 #[tauri::command]
 pub fn open_accessibility_settings() -> Result<(), String> {
+    open_settings_url(ACCESSIBILITY_SETTINGS_URL)
+}
+
+/// Opens a System Settings deep-link (`x-apple.systempreferences:…`) via
+/// `open`. Shared with the tray permission notice (`permissions.rs`).
+pub(crate) fn open_settings_url(url: &str) -> Result<(), String> {
     let status = std::process::Command::new("open")
-        .arg(ACCESSIBILITY_SETTINGS_URL)
+        .arg(url)
         .status()
         .map_err(|e| e.to_string())?;
 

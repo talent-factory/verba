@@ -4,9 +4,10 @@
 //! the menu is cheap to rebuild.
 
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::config::{config_path, read_config_value, read_template_choices, write_config_key};
+use crate::permissions::{self, NoticeItem, PermissionState};
 
 // (label, value, enabled)
 const TRANSCRIPTION_LANGS: &[(&str, &str, bool)] = &[
@@ -100,10 +101,42 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let reload = MenuItem::with_id(app, "reload-config", "Konfiguration neu laden", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Verba", true, None::<&str>)?;
 
-    Menu::with_items(
-        app,
-        &[&transcription, &cleanup, &provider, &template, &sep, &open, &reload, &quit],
-    )
+    // Permission notice (VERBA-36): missing Input Monitoring / Accessibility is
+    // shown as the topmost entries, independent of notification banners.
+    let notice = match app.try_state::<PermissionState>() {
+        Some(state) => permissions::notice_items(state.view()),
+        None => Vec::new(),
+    };
+    let notice_items: Vec<MenuItem<Wry>> = notice
+        .iter()
+        .enumerate()
+        .map(|(i, item)| match item {
+            NoticeItem::Action { id, label } => MenuItem::with_id(app, *id, *label, true, None::<&str>),
+            NoticeItem::Info(text) => {
+                MenuItem::with_id(app, format!("perm:info:{i}"), *text, false, None::<&str>)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let notice_sep = PredefinedMenuItem::separator(app)?;
+
+    let mut items: Vec<&dyn IsMenuItem<Wry>> = Vec::new();
+    for item in &notice_items {
+        items.push(item);
+    }
+    if !notice_items.is_empty() {
+        items.push(&notice_sep);
+    }
+    items.extend([
+        &transcription as &dyn IsMenuItem<Wry>,
+        &cleanup,
+        &provider,
+        &template,
+        &sep,
+        &open,
+        &reload,
+        &quit,
+    ]);
+    Menu::with_items(app, &items)
 }
 
 /// A parsed tray-menu action. Menu IDs are app-generated (see
@@ -115,6 +148,10 @@ enum MenuAction {
     ReloadConfig,
     SetActiveTemplate(String),
     SetConfigKey { key: String, value: String },
+    /// Open the System Settings privacy pane for a missing grant (menu id kept).
+    OpenPrivacyPane(String),
+    /// Restart Verba so a newly granted Input Monitoring reaches the event tap.
+    Restart,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -129,6 +166,10 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         "quit" => Some(MenuAction::Quit),
         "open-config" => Some(MenuAction::OpenConfig),
         "reload-config" => Some(MenuAction::ReloadConfig),
+        permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
+        permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
+            Some(MenuAction::OpenPrivacyPane(id.to_string()))
+        }
         _ => {
             if let Some(name) = id.strip_prefix("settmpl:") {
                 Some(MenuAction::SetActiveTemplate(name.to_string()))
@@ -151,6 +192,8 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::Quit) => app.exit(0),
         Some(MenuAction::OpenConfig) => open_config(),
         Some(MenuAction::ReloadConfig) => rebuild_and_reload(app),
+        Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(&id),
+        Some(MenuAction::Restart) => app.restart(),
         Some(MenuAction::SetActiveTemplate(name)) => {
             write_or_notify(app, "activeTemplate", serde_json::Value::String(name));
         }
@@ -177,12 +220,21 @@ fn write_or_notify(app: &AppHandle, key: &str, value: serde_json::Value) {
 
 /// Rebuilds the tray menu (updated checkmarks) and tells the frontend to reload.
 fn rebuild_and_reload(app: &AppHandle) {
+    rebuild_menu(app);
+    let _ = app.emit("config:changed", ());
+}
+
+/// Rebuilds the tray menu in place (checkmarks, permission notice). Safe from a
+/// background thread: Tauri dispatches menu/tray calls to the main thread.
+pub(crate) fn rebuild_menu(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id("verba-tray") {
-        if let Ok(menu) = build_settings_menu(app) {
-            let _ = tray.set_menu(Some(menu));
+        match build_settings_menu(app) {
+            Ok(menu) => {
+                let _ = tray.set_menu(Some(menu));
+            }
+            Err(e) => eprintln!("[Verba] Could not rebuild tray menu: {e}"),
         }
     }
-    let _ = app.emit("config:changed", ());
 }
 
 /// Ensures the config file exists (creating an empty one) and opens it.
@@ -240,6 +292,21 @@ mod tests {
         assert_eq!(parse_menu_id("quit"), Some(MenuAction::Quit));
         assert_eq!(parse_menu_id("open-config"), Some(MenuAction::OpenConfig));
         assert_eq!(parse_menu_id("reload-config"), Some(MenuAction::ReloadConfig));
+    }
+
+    #[test]
+    fn parses_the_permission_notice_ids() {
+        assert_eq!(parse_menu_id("perm:restart"), Some(MenuAction::Restart));
+        assert_eq!(
+            parse_menu_id("perm:open:input-monitoring"),
+            Some(MenuAction::OpenPrivacyPane("perm:open:input-monitoring".to_string()))
+        );
+        assert_eq!(
+            parse_menu_id("perm:open:accessibility"),
+            Some(MenuAction::OpenPrivacyPane("perm:open:accessibility".to_string()))
+        );
+        // Disabled info lines have ids too, but must never trigger an action.
+        assert_eq!(parse_menu_id("perm:info:2"), None);
     }
 
     #[test]

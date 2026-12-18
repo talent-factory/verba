@@ -55,8 +55,39 @@ use core_graphics::event::{
     CGEventType, CallbackResult, EventField,
 };
 use core_graphics::sys::CGEventTapRef;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
+
+/// Liveness counters for the PTT tap (VERBA-38), read by the permission poller
+/// (`permissions.rs` → `tap_liveness.rs`). Lock-free atomics only, so the tap
+/// callback stays as fast as before (a slow callback gets the tap disabled by
+/// macOS via `TapDisabledByTimeout`).
+///
+/// - `TAP_EVENTS`: every `flagsChanged` event the callback received.
+/// - `TAP_GENERATION`: bumped when the tap is installed and on every re-arm
+///   after `TapDisabledBy*`, so the liveness window restarts afterwards.
+/// - `TAP_INSTALLED`: the tap was created and enabled; without it there is
+///   nothing to check (installation failure already emits `config:error`).
+static TAP_EVENTS: AtomicU64 = AtomicU64::new(0);
+static TAP_GENERATION: AtomicU64 = AtomicU64::new(0);
+static TAP_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Snapshot of the tap counters for the liveness check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TapCounters {
+    pub installed: bool,
+    pub events: u64,
+    pub generation: u64,
+}
+
+pub(crate) fn tap_counters() -> TapCounters {
+    TapCounters {
+        installed: TAP_INSTALLED.load(Ordering::Relaxed),
+        events: TAP_EVENTS.load(Ordering::Relaxed),
+        generation: TAP_GENERATION.load(Ordering::Relaxed),
+    }
+}
 
 /// Raw event-tap mach port, shared with the tap callback so it can re-enable
 /// the tap from inside itself on `TapDisabledByTimeout`/`TapDisabledByUserInput`.
@@ -106,7 +137,14 @@ pub(crate) fn start(app: AppHandle) {
                         eprintln!("[Verba] Event-Tap wurde deaktiviert; reaktiviere.");
                         unsafe { CGEventTapEnable(handle.0, true) };
                     }
+                    // Restart the liveness window (VERBA-38): events missed while
+                    // the tap was disabled must not count against it.
+                    TAP_GENERATION.fetch_add(1, Ordering::Relaxed);
                     return CallbackResult::Keep;
+                }
+                if matches!(etype, CGEventType::FlagsChanged) {
+                    // Liveness proof for VERBA-38 — one relaxed atomic add.
+                    TAP_EVENTS.fetch_add(1, Ordering::Relaxed);
                 }
                 let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
                 if let Some(ev) = classify_flags_changed(keycode, event.get_flags()) {
@@ -164,6 +202,8 @@ pub(crate) fn start(app: AppHandle) {
             CFRunLoop::get_current().add_source(&loop_source, kCFRunLoopCommonModes);
         }
         tap.enable();
+        TAP_GENERATION.fetch_add(1, Ordering::Relaxed);
+        TAP_INSTALLED.store(true, Ordering::Relaxed);
         CFRunLoop::run_current();
     });
 }

@@ -320,14 +320,21 @@ mod tests {
         for input_monitoring in [false, true] {
             for accessibility in [false, true] {
                 for input_monitoring_at_start in [false, true] {
-                    let view = permissions::PermissionView {
-                        status: permissions::PermissionStatus { input_monitoring, accessibility },
-                        input_monitoring_at_start,
-                    };
-                    for item in permissions::notice_items(view) {
-                        if let NoticeItem::Action { id, .. } = item {
-                            seen += 1;
-                            assert!(parse_menu_id(id).is_some(), "notice action id {id:?} is not handled");
+                    for ptt_tap_silent in [false, true] {
+                        let view = permissions::PermissionView {
+                            status: permissions::PermissionStatus { input_monitoring, accessibility },
+                            input_monitoring_at_start,
+                            ptt_tap_silent,
+                        };
+                        let mut ids = Vec::new();
+                        for item in permissions::notice_items(view) {
+                            if let NoticeItem::Action { id, .. } = item {
+                                seen += 1;
+                                assert!(parse_menu_id(id).is_some(), "notice action id {id:?} is not handled");
+                                // Tray menu ids must be unique within one menu.
+                                assert!(!ids.contains(&id), "duplicate notice action id {id:?}");
+                                ids.push(id);
+                            }
                         }
                     }
                 }

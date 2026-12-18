@@ -43,6 +43,12 @@ extern "C" {
     fn IsSecureEventInputEnabled() -> bool;
 }
 
+/// Whether Secure Event Input is currently on (no TCC grant needed). Also used
+/// by the PTT tap liveness check (`tap_liveness.rs`, VERBA-38).
+pub(crate) fn secure_event_input_enabled() -> bool {
+    unsafe { IsSecureEventInputEnabled() }
+}
+
 /// The result of a paste attempt, so the frontend can distinguish the normal
 /// paste from the secure-input case where the transcript was left on the
 /// clipboard for the user to paste manually. Serializes to `"pasted"` /
@@ -127,7 +133,7 @@ impl TextClipboard for Clipboard {
 fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     let mut clipboard =
         Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
-    let secure_input = unsafe { IsSecureEventInputEnabled() };
+    let secure_input = secure_event_input_enabled();
     paste_via_clipboard(&mut clipboard, text, secure_input, synthesize_cmd_v)
 }
 

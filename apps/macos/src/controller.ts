@@ -25,12 +25,23 @@ export interface ControllerDeps {
 		/**
 		 * Resolves the API key (Keychain read, possibly a macOS access dialog or the
 		 * key prompt) *before* the transcribe timeout starts, so a slow user answer
-		 * can't time out and discard the recording. Optional for test fakes.
+		 * can't time out and discard the recording. `signal` aborts when the
+		 * key-prep timeout fires, so an open key prompt is dismissed instead of
+		 * lingering into the next dictation. Optional for test fakes.
 		 */
-		prepareApiKey?(): Promise<void>;
+		prepareApiKey?(signal?: AbortSignal): Promise<void>;
 		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
 	};
-	cleanup: Pick<CleanupService, 'process'>;
+	cleanup: Pick<CleanupService, 'process'> & {
+		/**
+		 * Resolves the cleanup (Anthropic) key *before* the cleanup timeout starts,
+		 * under the key-prep bound, so a key prompt never runs inside the 30s
+		 * cleanup budget. Rejects when there is no key: cleanup is skipped and the
+		 * raw transcript delivered. `signal` aborts with the key-prep timeout.
+		 * Optional for test fakes.
+		 */
+		prepareApiKey?(signal?: AbortSignal): Promise<void>;
+	};
 	notifier: { init(): Promise<void>; info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 	store: { init(): Promise<void> };
 	invoke: InvokeFn;
@@ -70,6 +81,13 @@ export interface ControllerDeps {
 	 * with every hotkey press ignored. Overridable for tests.
 	 */
 	keyPrepTimeoutMs?: number;
+	/**
+	 * Whether a key prompt during this flow could not hand focus back to the
+	 * target app (see `KeyPromptCoordinator.takeFocusLost`). When true, the
+	 * Verba window may still be frontmost, so delivery is skipped and the
+	 * transcript is shown instead of ⌘V-pasting into Verba. Optional for tests.
+	 */
+	keyPromptFocusLost?: () => Promise<boolean>;
 	/** Routing ports for delivering the finished transcript (agent pane / paste). */
 	delivery: DeliveryPorts;
 	/** Minimum hold before a press starts recording (default 200ms). */
@@ -292,12 +310,21 @@ export class DictationController {
 		this.deps.ui.setPhase('Transcribing…');
 		this.setState('transcribing');
 		try {
+			// Drop a focus-lost flag left by an earlier flow that failed before
+			// delivery; only a prompt in *this* flow may block this flow's paste.
+			await this.deps.keyPromptFocusLost?.();
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
 			// but it has its own, longer bound so an unanswered dialog can't freeze
 			// the flow.
-			await this.withKeyPrepTimeout();
+			const prepareDeepgram = this.deps.deepgram.prepareApiKey;
+			if (prepareDeepgram) {
+				await this.withKeyPrepTimeout(
+					(signal) => prepareDeepgram.call(this.deps.deepgram, signal),
+					() => new KeyPrepTimeoutError(this.keyPrepTimeoutMs),
+				);
+			}
 			const { text: transcript, detectedLanguage } = await this.withTranscribeTimeout((signal) =>
 				this.deps.deepgram.transcribe(wavPath, signal)
 			);
@@ -305,25 +332,55 @@ export class DictationController {
 			this.deps.ui.setPhase('Processing…');
 			this.setState('processing');
 			let text = transcript;
-			try {
-				// A stall (not just a thrown error) must also fall back: the Anthropic
-				// call has no short timeout of its own, so without this a hung request
-				// would freeze the flow in "Processing…" indefinitely instead of
-				// pasting the raw transcript.
-				text = await this.withCleanupTimeout((signal) =>
-					this.deps.cleanup.process(transcript, { detectedLanguage }, signal)
-				);
-			} catch (err) {
-				// Cleanup is refinement, not a gate: a cancelled key prompt, an
-				// API failure, or a timeout must never cost the user their dictation.
-				if (err instanceof CleanupTimeoutError) {
-					// A stall is systemic (network down / Anthropic outage), unlike a
-					// benign cancelled key prompt — surface it distinctly so a
-					// degraded service is noticeable rather than looking like a skip.
-					this.deps.notifier.warn(`Verba: cleanup timed out after ${this.cleanupTimeoutMs}ms — Claude may be unreachable; using raw transcript.`);
-				} else {
+			// Outside the cleanup timeout, like the Deepgram key: a key prompt here
+			// waits on the user and must not be cut off mid-typing by the 30s bound.
+			let cleanupKeyReady = true;
+			const prepareCleanup = this.deps.cleanup.prepareApiKey;
+			if (prepareCleanup) {
+				try {
+					await this.withKeyPrepTimeout(
+						(signal) => prepareCleanup.call(this.deps.cleanup, signal),
+						() => new Error(`no Anthropic API key after ${Math.round(this.keyPrepTimeoutMs / 1000)}s — the key prompt was not answered`),
+					);
+				} catch (err) {
+					cleanupKeyReady = false;
 					this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
 				}
+			}
+			if (cleanupKeyReady) {
+				try {
+					// A stall (not just a thrown error) must also fall back: the Anthropic
+					// call has no short timeout of its own, so without this a hung request
+					// would freeze the flow in "Processing…" indefinitely instead of
+					// pasting the raw transcript.
+					text = await this.withCleanupTimeout((signal) =>
+						this.deps.cleanup.process(transcript, { detectedLanguage }, signal)
+					);
+				} catch (err) {
+					// Cleanup is refinement, not a gate: a cancelled key prompt, an
+					// API failure, or a timeout must never cost the user their dictation.
+					if (err instanceof CleanupTimeoutError) {
+						// A stall is systemic (network down / Anthropic outage), unlike a
+						// benign cancelled key prompt — surface it distinctly so a
+						// degraded service is noticeable rather than looking like a skip.
+						this.deps.notifier.warn(`Verba: cleanup timed out after ${this.cleanupTimeoutMs}ms — Claude may be unreachable; using raw transcript.`);
+					} else {
+						this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
+					}
+				}
+			}
+
+			// Also waits for a still-running focus hand-back of a key prompt in this
+			// flow, so the ⌘V below can't race the window hide.
+			if (await this.deps.keyPromptFocusLost?.()) {
+				// A key prompt in this flow revealed the Verba window and focus could
+				// not be handed back to the target app: a ⌘V now would land in Verba
+				// (VERBA-40). Show the transcript instead, so the text isn't lost.
+				this.deps.notifier.warn('Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.');
+				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
+				await this.deps.ui.showTranscript(text);
+				this.deps.ui.setPhase('Idle.');
+				return;
 			}
 
 			try {
@@ -491,22 +548,24 @@ export class DictationController {
 	}
 
 	/**
-	 * Runs the optional `deepgram.prepareApiKey` with an upper time bound
-	 * ({@link keyPrepTimeoutMs}). On timeout the dictation fails to idle+error; a
-	 * late settle is logged and consumed so it can't surface as unhandledRejection.
+	 * Runs an API-key preparation (Deepgram, or the cleanup key) with an upper
+	 * time bound ({@link keyPrepTimeoutMs}). On timeout the signal passed to
+	 * `prepare` is aborted (which dismisses an open key prompt, and keeps a late
+	 * one from opening) and the call rejects with `timeoutError()`; a late settle
+	 * is logged and consumed so it can't surface as unhandledRejection.
 	 */
-	private withKeyPrepTimeout(): Promise<void> {
-		const prepare = this.deps.deepgram.prepareApiKey;
-		if (!prepare) {
-			return Promise.resolve();
-		}
+	private withKeyPrepTimeout(prepare: (signal: AbortSignal) => Promise<void>, timeoutError: () => Error): Promise<void> {
+		const controller = new AbortController();
 		return new Promise<void>((resolve, reject) => {
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
-				reject(new KeyPrepTimeoutError(this.keyPrepTimeoutMs));
+				// Dismisses an open key prompt (VERBA-40): without the abort the form
+				// stayed open, and the next dictation stacked a second one on top.
+				controller.abort();
+				reject(timeoutError());
 			}, this.keyPrepTimeoutMs);
-			prepare.call(this.deps.deepgram).then(
+			prepare(controller.signal).then(
 				() => {
 					clearTimeout(timer);
 					if (!timedOut) { resolve(); }

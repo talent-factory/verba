@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import type { SecretStore, TranscriptionBackend, TranscriptionResult, ApiKeyPrompt } from '@verba/core';
+import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
 import { validateTranscript, API_KEY_STORAGE_KEY, truncateKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
@@ -16,6 +16,12 @@ const UNAUTHORIZED_SENTINEL = 'deepgram_unauthorized';
  */
 export const ENV_PINNED_DEEPGRAM_API_KEY_MESSAGE =
 	'The Deepgram API key from the environment (VERBA_DEEPGRAM_API_KEY / DEEPGRAM_API_KEY) is invalid. Unset or correct that variable and restart Verba.';
+
+/**
+ * Key prompt; `signal` (from {@link DeepgramTauriProvider.prepareApiKey}) aborts
+ * with the controller's key-prep timeout. A plain core `ApiKeyPrompt` fits too.
+ */
+export type DeepgramKeyPrompt = (signal?: AbortSignal) => Promise<string | undefined>;
 
 /** Matches the shape of `@tauri-apps/api/core`'s `invoke`, narrowed to what this class needs. */
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -39,7 +45,7 @@ type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export class DeepgramTauriProvider implements TranscriptionBackend {
 	readonly name = 'Deepgram Transcription (native)';
 	private readonly secretStorage: SecretStore;
-	private readonly promptForApiKey: ApiKeyPrompt;
+	private readonly promptForApiKey: DeepgramKeyPrompt;
 	private readonly invoke: Invoke;
 	private language: string;
 	/** Key resolved by {@link prepareApiKey}, consumed by the next {@link transcribe}. */
@@ -54,7 +60,7 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	 */
 	constructor(
 		secretStorage: SecretStore,
-		promptForApiKey: ApiKeyPrompt,
+		promptForApiKey: DeepgramKeyPrompt,
 		invoke: Invoke = tauriInvoke,
 		language: string = 'multi',
 	) {
@@ -69,9 +75,11 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	 * call only. Lets the controller resolve it outside the transcribe timeout (a
 	 * Keychain access dialog or the key prompt waits on the user), and keeps a
 	 * key whose Keychain save failed usable for that call instead of prompting twice.
+	 * `signal` is handed to the prompt, so a flow that already timed out (e.g.
+	 * while a slow Keychain dialog was open) opens no late form.
 	 */
-	async prepareApiKey(): Promise<void> {
-		this.preparedApiKey = await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
+	async prepareApiKey(signal?: AbortSignal): Promise<void> {
+		this.preparedApiKey = await resolveApiKey(this.secretStorage, () => this.promptForApiKey(signal), API_KEY_STORAGE_KEY);
 	}
 
 	/** Updates the Deepgram language used by subsequent transcriptions. */

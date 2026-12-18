@@ -54,6 +54,15 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[1].apiKey, 'prompted-key');
 	});
 
+	test('prepareApiKey hands its signal to the key prompt (an aborted flow opens no late form)', async () => {
+		secretStorage.get.resolves(undefined);
+		const abort = new AbortController();
+
+		await provider.prepareApiKey(abort.signal);
+
+		assert.strictEqual(promptForApiKey.firstCall.args[0], abort.signal);
+	});
+
 	test('a prepared key is consumed by one transcribe only', async () => {
 		invoke.resolves({ text: 'hi' });
 		secretStorage.get.resolves(undefined);

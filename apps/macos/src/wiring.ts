@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, type ApiKeyPrompt, type DetectedSurface } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -7,7 +7,9 @@ import { TauriKeyValueStore } from './adapters/keyValueStore';
 import { TauriNotifier } from './adapters/notifier';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
-import { promptForApiKey, setPhase, showAccessibilityOnboarding, showTranscript } from './ui';
+import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
+import { KeyPromptCoordinator } from './keyPrompt';
+import { CleanupKeyGate } from './cleanupKey';
 import { DictationController } from './controller';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
@@ -16,10 +18,22 @@ import { createVisualization } from './visualization/visualization';
 /** Max. Code-Snippets für die Agent-Scope-Auflösung (grepai --limit). */
 const SCOPE_SEARCH_LIMIT = 5;
 
-/** CleanupService needs a host prompt for its API key; supply it via the window UI. */
+/**
+ * CleanupService asks its host for a missing API key from inside `process()`,
+ * i.e. within the 30s cleanup timeout. This host never opens a form there: the
+ * controller resolves the key beforehand ({@link CleanupKeyGate.prepare}, outside
+ * the cleanup timeout), and this only hands over that prepared key.
+ */
 class TauriCleanupService extends CleanupService {
+	constructor(
+		private readonly keyGate: CleanupKeyGate,
+		...args: ConstructorParameters<typeof CleanupService>
+	) {
+		super(...args);
+	}
+
 	protected async promptForApiKey(): Promise<string | undefined> {
-		return promptForApiKey('Anthropic API key (sk-ant-…)');
+		return this.keyGate.take();
 	}
 }
 
@@ -56,14 +70,28 @@ export async function createDictationController(): Promise<{
 	// Keychain failures (denied access dialog, locked keychain) are surfaced
 	// instead of silently losing the key or the dictation — see
 	// ResilientSecretStore. A failed read behaves differently per consumer:
-	// Deepgram falls back to its key prompt (runs before anything is pasted);
-	// cleanup rejects so it is skipped and the raw transcript is pasted — its
-	// prompt would focus the Verba window mid-flow and misdirect the ⌘V.
+	// Deepgram falls back to its key prompt (via the KeyPromptCoordinator below);
+	// cleanup rejects so it is skipped and the raw transcript is pasted.
 	const keychain = new TauriSecretStore();
 	const reportKeychainError = (msg: string): void => notifier.error(msg);
 	const secrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'prompt'));
 	const cleanupSecrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'throw'));
-	const deepgramPrompt: ApiKeyPrompt = () => promptForApiKey('Deepgram API key (dg-…)');
+	// Key prompts run mid-flow and must reveal the Verba window. The coordinator
+	// hides it again and re-activates the app the user dictated into before the
+	// flow continues, so the later ⌘V lands there and not in Verba; it also keeps
+	// a timed-out prompt from lingering (VERBA-40). `restore_focus` resolves true
+	// only once the target app is really frontmost again (see focus.rs).
+	const keyPrompts = new KeyPromptCoordinator({
+		frontmostPid: () => invoke<number | null>('frontmost_app_pid'),
+		showForm: showKeyForm,
+		hideWindow,
+		restoreFocus: (pid) => invoke<boolean>('restore_focus', { pid }),
+	});
+	// Both prompts get the flow's key-prep signal: on timeout an open form is
+	// dismissed, and a form that would open only afterwards (e.g. once a slow
+	// Keychain dialog returns) is never shown.
+	const deepgramPrompt = (signal?: AbortSignal) => keyPrompts.request('Deepgram API key (dg-…)', signal);
+	const cleanupKeyGate = new CleanupKeyGate(cleanupSecrets, (signal) => keyPrompts.request('Anthropic API key (sk-ant-…)', signal));
 
 	// NOTE: `transcription.provider` from the config only drives the tray
 	// checkmark today — the provider is always Deepgram until local transcription
@@ -76,7 +104,7 @@ export async function createDictationController(): Promise<{
 	// (it works under `macos-dev` on http://localhost). The native path has no
 	// origin, its own timeout, and a mid-flight cancellation bridge — see
 	// anthropicTauriFetch.ts for details.
-	const cleanup = new TauriCleanupService(cleanupSecrets, notifier, {
+	const cleanup = new TauriCleanupService(cleanupKeyGate, cleanupSecrets, notifier, {
 		dangerouslyAllowBrowser: true,
 		fetch: createAnthropicTauriFetch(invoke),
 	});
@@ -120,10 +148,13 @@ export async function createDictationController(): Promise<{
 
 	const controller = new DictationController({
 		deepgram: {
-			prepareApiKey: () => provider.prepareApiKey(),
+			prepareApiKey: (signal) => provider.prepareApiKey(signal),
 			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
 		},
 		cleanup: {
+			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
+			// is never cut off mid-typing by the 30s cleanup bound.
+			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
 			// Forward the AbortSignal to core. An abort *before* dispatch is honored
 			// (the SDK won't start a retry); a mid-flight abort is bridged by the
 			// native Rust fetch to the `cancel_request` command, which stops the
@@ -151,6 +182,7 @@ export async function createDictationController(): Promise<{
 		invoke,
 		delivery,
 		setDictationActive: (active) => { void invoke('set_dictation_active', { active }); },
+		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
 		holdThresholdMs: configState.current.activation.holdThresholdMs,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
 	});

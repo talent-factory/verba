@@ -3,13 +3,14 @@ import type { SecretStore } from '@verba/core';
 /**
  * What a failed Keychain *read* turns into:
  * - `'prompt'`: report it and return "no key", so the caller prompts for the key.
- *   Right for Deepgram, whose prompt runs before transcription — nothing is
- *   pasted yet, so revealing the prompt window can't misdirect the paste.
+ *   Used for Deepgram: without a key there is nothing to deliver. The prompt
+ *   still runs mid-flow (the ⌘V paste comes later in the same flow), so it must
+ *   go through `KeyPromptCoordinator`, which hides the window and hands focus
+ *   back to the target app before the flow continues (VERBA-40).
  * - `'throw'`: reject with a descriptive error (not reported here — the caller
- *   surfaces it). Right for the Anthropic cleanup key: its prompt would run
- *   mid-flow, reveal and focus the Verba window, and the ⌘V paste would land
- *   there instead of the target app. A rejection makes cleanup fall back to the
- *   raw transcript, delivered to the right app.
+ *   surfaces it). Used for the Anthropic cleanup key: cleanup is optional, so a
+ *   rejection skips it (`CleanupKeyGate.prepare` rejects without prompting) and
+ *   the raw transcript is delivered at once.
  */
 export type ReadFailureMode = 'prompt' | 'throw';
 

@@ -17,10 +17,10 @@
 //! The text/menu derivation is pure ([`notice_items`], [`decorate_tray`]) and
 //! unit-tested; the FFI checks and the polling thread are UAT-verified.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::paste::{has_accessibility_permission, open_settings_url, ACCESSIBILITY_SETTINGS_URL};
 
@@ -196,8 +196,10 @@ pub(crate) fn check() -> PermissionStatus {
     }
 }
 
-/// Opens the System Settings pane for a notice menu id.
-pub(crate) fn open_pane_for(id: &str) {
+/// Opens the System Settings pane for a notice menu id. A failure is emitted as
+/// `config:error` (relayed to a notification by `main.ts`), because `eprintln!`
+/// is invisible in a bundled `.app` and the click would otherwise do nothing.
+pub(crate) fn open_pane_for(app: &AppHandle, id: &str) {
     let url = match id {
         MENU_ID_OPEN_INPUT_MONITORING => INPUT_MONITORING_SETTINGS_URL,
         MENU_ID_OPEN_ACCESSIBILITY => ACCESSIBILITY_SETTINGS_URL,
@@ -205,6 +207,10 @@ pub(crate) fn open_pane_for(id: &str) {
     };
     if let Err(e) = open_settings_url(url) {
         eprintln!("[Verba] Could not open System Settings ({url}): {e}");
+        let _ = app.emit(
+            "config:error",
+            format!("Could not open System Settings: {e}. Open Privacy & Security manually."),
+        );
     }
 }
 
@@ -212,6 +218,9 @@ struct Inner {
     view: PermissionView,
     base_tooltip: String,
     base_title: String,
+    /// The tray menu does not yet reflect `view` (a rebuild after a status
+    /// change failed); the poller retries until a rebuild succeeds.
+    menu_stale: bool,
 }
 
 /// Managed state: the last checked grants plus the frontend's latest
@@ -228,16 +237,24 @@ impl PermissionState {
             },
             base_tooltip: "Verba".to_string(),
             base_title: String::new(),
+            menu_stale: false,
         }))
     }
 
+    /// Poison-tolerant lock: the data is plain values that stay consistent even
+    /// if a holder panicked, and a panic in the poller thread must not take the
+    /// main thread (`set_tray_state`, menu build) down with it.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn view(&self) -> PermissionView {
-        self.0.lock().unwrap().view
+        self.lock().view
     }
 
     /// Stores the frontend's latest tooltip/title (from `set_tray_state`).
     pub(crate) fn set_base(&self, tooltip: &str, title: &str) {
-        let mut inner = self.0.lock().unwrap();
+        let mut inner = self.lock();
         inner.base_tooltip = tooltip.to_string();
         inner.base_title = title.to_string();
     }
@@ -246,18 +263,32 @@ impl PermissionState {
     /// read at write time (see [`apply_tray_text`]), never cached across a
     /// thread hop, so a write can't resurrect an outdated base or status.
     pub(crate) fn tray_text(&self) -> (String, String) {
-        let inner = self.0.lock().unwrap();
+        let inner = self.lock();
         decorate_tray(&inner.base_tooltip, &inner.base_title, inner.view)
     }
 
-    /// Records a fresh status; returns whether it changed.
+    /// Records a fresh status; returns whether it changed. A change marks the
+    /// menu stale until [`Self::menu_rebuilt`] confirms a successful rebuild.
     fn update(&self, status: PermissionStatus) -> bool {
-        let mut inner = self.0.lock().unwrap();
+        let mut inner = self.lock();
         if inner.view.status == status {
             return false;
         }
         inner.view.status = status;
+        inner.menu_stale = true;
         true
+    }
+
+    /// Records a poll result; returns whether the tray must be redrawn — on a
+    /// status change, or while an earlier rebuild is still outstanding.
+    fn poll(&self, status: PermissionStatus) -> bool {
+        self.update(status);
+        self.lock().menu_stale
+    }
+
+    /// Marks the menu as up to date after a successful rebuild.
+    fn menu_rebuilt(&self) {
+        self.lock().menu_stale = false;
     }
 }
 
@@ -265,7 +296,7 @@ impl PermissionState {
 /// no-op). **Must run on the main thread.** All tray-text writers (the
 /// `set_tray_state` command, which Tauri runs on the main thread as a sync
 /// command, and the poller via [`schedule_tray_text`]) go through here, so the
-/// writes are serialized on one thread and each one reads the latest state.
+/// writes are serialized on the main thread and each one reads the latest state.
 /// That rules out the stale-write race (poller writing an old "bereit" base
 /// over a just-set "Aufnahme" one, or the other way round) without holding the
 /// state lock across a tray call — which could deadlock, because tray setters
@@ -280,8 +311,10 @@ pub(crate) fn apply_tray_text(app: &AppHandle) {
     let _ = title;
 }
 
-/// Queues [`apply_tray_text`] on the main thread without waiting for it, so a
-/// background thread never blocks on the main thread.
+/// Runs [`apply_tray_text`] on the main thread. Called *on* the main thread
+/// (`set_tray_state`), Tauri executes it synchronously, inline; called from a
+/// background thread (the poller), it is queued on the event loop and this
+/// returns without waiting, so the poller never blocks on the main thread.
 pub(crate) fn schedule_tray_text(app: &AppHandle) {
     let handle = app.clone();
     if let Err(e) = app.run_on_main_thread(move || apply_tray_text(&handle)) {
@@ -305,14 +338,18 @@ pub(crate) fn report_startup(app: &AppHandle) {
 }
 
 /// Re-checks the grants every [`POLL_INTERVAL`]; on a change it rebuilds the
-/// tray menu and re-decorates tooltip/title. Tray/menu calls are dispatched to
-/// the main thread by Tauri (`run_on_main_thread`), so this thread is safe.
+/// tray menu and re-decorates tooltip/title. A failed rebuild leaves the menu
+/// marked stale, so the next poll retries it even without a further change.
+/// Tray/menu calls are dispatched to the main thread by Tauri, so this thread
+/// is safe.
 pub(crate) fn start_polling(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(POLL_INTERVAL);
-        let status = check();
-        if app.state::<PermissionState>().update(status) {
-            crate::menu::rebuild_menu(&app);
+        let state = app.state::<PermissionState>();
+        if state.poll(check()) {
+            if crate::menu::rebuild_menu(&app) {
+                state.menu_rebuilt();
+            }
             schedule_tray_text(&app);
         }
     });
@@ -465,6 +502,39 @@ mod tests {
         state.set_base("Verba — Transkribiere", "…");
         assert!(state.update(PermissionStatus { input_monitoring: true, accessibility: true }));
         assert_eq!(state.tray_text(), ("Verba — Transkribiere".to_string(), "…".to_string()));
+    }
+
+    #[test]
+    fn a_failed_menu_rebuild_is_retried_on_the_next_poll() {
+        let granted = PermissionStatus { input_monitoring: true, accessibility: true };
+        let revoked = PermissionStatus { input_monitoring: true, accessibility: false };
+        let state = PermissionState::new(granted);
+        // Steady state: nothing to redraw.
+        assert!(!state.poll(granted));
+        // Change detected → redraw; the rebuild fails (no `menu_rebuilt`).
+        assert!(state.poll(revoked));
+        // Same status again, but the menu is still stale → retry.
+        assert!(state.poll(revoked));
+        // Rebuild succeeds → back to steady state.
+        state.menu_rebuilt();
+        assert!(!state.poll(revoked));
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_propagate_the_panic() {
+        let state = std::sync::Arc::new(PermissionState::new(PermissionStatus {
+            input_monitoring: true,
+            accessibility: true,
+        }));
+        let poisoner = std::sync::Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.0.lock().unwrap();
+            panic!("poison the permission state");
+        })
+        .join();
+        assert!(state.0.is_poisoned());
+        state.set_base("Verba — bereit", "");
+        assert_eq!(state.tray_text(), ("Verba — bereit".to_string(), String::new()));
     }
 
     #[test]

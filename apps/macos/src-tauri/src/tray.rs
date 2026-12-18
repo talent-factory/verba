@@ -51,9 +51,10 @@ pub fn set_tray_state(
     // A missing TCC grant (VERBA-36) decorates every state ("⚠" title prefix,
     // tooltip suffix), so the warning survives the frontend's updates. Only the
     // base is stored here; the text itself is written by the single main-thread
-    // writer `apply_tray_text`, queued so it reads the latest base + grants at
-    // write time (no stale overwrite by the permission poller, and correct
-    // even if this command were ever moved off the main thread).
+    // writer `apply_tray_text`, which reads the latest base + grants at write
+    // time (no stale overwrite by the permission poller). As a sync command this
+    // runs on the main thread, so `schedule_tray_text` executes it inline, right
+    // here; it would only be queued if this command ever moved off that thread.
     permissions.set_base(&tooltip, &title);
     crate::permissions::schedule_tray_text(&app);
     let Some(tray) = app.tray_by_id("verba-tray") else {

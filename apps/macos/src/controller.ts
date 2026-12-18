@@ -91,9 +91,10 @@ export interface ControllerDeps {
 	/**
 	 * Records the app the user is dictating into as the focus hand-back target
 	 * for key prompts in this flow (see `KeyPromptCoordinator.captureFlowTarget`).
-	 * Called at the start of the flow, before `stop_capture` and therefore before
-	 * any Keychain dialog or key prompt can come to the front. Must not reject
-	 * (the coordinator bounds and logs a failed read). Optional for tests.
+	 * Called when recording stops, before `stop_capture` and therefore before
+	 * any Keychain dialog or key prompt can come to the front. A rejection is
+	 * logged and ignored, so it can never skip `stop_capture` and leave the
+	 * microphone running. Optional for tests.
 	 */
 	captureKeyPromptTarget?: () => Promise<void>;
 	/** Routing ports for delivering the finished transcript (agent pane / paste). */
@@ -321,10 +322,16 @@ export class DictationController {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
 			await this.deps.keyPromptFocusLost?.();
-			// The user's app is still frontmost here: nothing of Verba's has come to
-			// the front yet (the HUD is non-activating). A Keychain access dialog or
-			// a key prompt can only appear after `stop_capture`, in prepareApiKey.
-			await this.deps.captureKeyPromptTarget?.();
+			// Normally the user's app is still frontmost here: nothing of Verba's has
+			// come to the front in this flow yet (the HUD is non-activating), and a
+			// Keychain access dialog or key prompt can only appear after
+			// `stop_capture`, in prepareApiKey. (If Verba's window still shows an
+			// earlier transcript, no target is captured and a prompt falls back to
+			// reading the frontmost app when it opens.) Guarded: a failure here must
+			// not skip `stop_capture`, or the microphone would keep recording.
+			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
+				console.warn(`[Verba] could not capture the key-prompt target app: ${errText(err)}`);
+			});
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —

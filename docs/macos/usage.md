@@ -7,7 +7,7 @@ Verba runs as a **menu-bar accessory app** — it has no Dock icon and no visibl
 1. Press **`Ctrl+Alt+D`** anywhere on the system to start recording (this is the default hotkey; it isn't yet user-configurable).
 2. Speak. The HUD near the bottom of the screen shows "Recording…".
 3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using your active template.
-4. The cleaned text is pasted automatically into whatever app was frontmost when you started recording (via clipboard + synthetic ⌘V — see [Permissions](permissions.md)).
+4. The cleaned text is pasted automatically into the app that is frontmost when the text is ready — normally the app you were in when you stopped recording (via clipboard + synthetic ⌘V — see [Permissions](permissions.md)). If Verba has to ask for an API key mid-dictation, it hands focus back to the app that was frontmost when you stopped recording before pasting; if that fails, the transcript is shown in Verba's window instead.
 
 A hotkey press while idle starts recording; a press while recording stops and processes it; presses while transcribing or processing are ignored so a stray double-press can't interrupt a run already in flight.
 

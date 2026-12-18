@@ -35,7 +35,7 @@ interface OpenPrompt {
  *
  * 1. **Focus goes back before the flow continues.** Every way a prompt closes
  *    (Save, Cancel, timeout) re-activates the app the user dictated into (captured
- *    at flow start, see {@link KeyPromptCoordinator.captureFlowTarget}) and hides
+ *    when recording stops, see {@link KeyPromptCoordinator.captureFlowTarget}) and hides
  *    the window, *before* the caller gets the key. Otherwise
  *    the later ⌘V paste lands in the Verba window. If the hand-back fails, the
  *    failure is recorded for {@link takeFocusLost} so the controller shows the
@@ -54,8 +54,13 @@ export class KeyPromptCoordinator {
 	/** Prompt runs whose focus hand-back hasn't finished yet (they outlive `open`). */
 	private readonly inFlight = new Set<Promise<string | undefined>>();
 	private focusLost = false;
-	/** App the current dictation targets ({@link captureFlowTarget}); `null` = none known. */
-	private flowTargetPid: number | null = null;
+	/**
+	 * Focus hand-back target of the current dictation ({@link captureFlowTarget}):
+	 * `unset` (no capture this flow, or Verba itself was frontmost) → a prompt reads
+	 * the frontmost app when it opens; `failed` → the target is unknown, so focus
+	 * counts as lost (no fallback read at the wrong moment).
+	 */
+	private flowTarget: { kind: 'unset' } | { kind: 'pid'; pid: number } | { kind: 'failed' } = { kind: 'unset' };
 
 	constructor(
 		private readonly ports: KeyPromptPorts,
@@ -91,20 +96,24 @@ export class KeyPromptCoordinator {
 
 	/**
 	 * Records the app the user is dictating into, once per dictation (VERBA-41).
-	 * Call it at the start of the flow, before anything of Verba's (key prompt,
-	 * macOS Keychain access dialog) can come to the front: by the time a prompt
-	 * opens after a denied Keychain dialog, Verba or SecurityAgent is frontmost,
-	 * and reading the frontmost app then would hand focus to the wrong app.
-	 * Prompts in this flow hand focus back to this app; when none was captured
-	 * (Verba itself was frontmost, or the read failed), a prompt falls back to
-	 * reading the frontmost app when it opens. {@link takeFocusLost} ends the flow.
+	 * Call it when recording stops, before anything of Verba's (key prompt, macOS
+	 * Keychain access dialog) can come to the front: by the time a prompt opens
+	 * after a denied Keychain dialog, Verba or SecurityAgent is frontmost, and
+	 * reading the frontmost app then would hand focus to the wrong app. Prompts in
+	 * this dictation hand focus back to this app. If Verba itself was frontmost
+	 * (e.g. its window still shows an earlier transcript), a prompt falls back to
+	 * reading the frontmost app when it opens; if the read failed, there is no
+	 * fallback and focus counts as lost (transcript shown, not pasted).
+	 * {@link takeFocusLost} ends the dictation. Never rejects.
 	 */
 	async captureFlowTarget(): Promise<void> {
-		this.flowTargetPid = null;
+		this.flowTarget = { kind: 'unset' };
 		try {
-			this.flowTargetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app at flow start');
+			const pid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app when recording stopped');
+			if (pid !== null) { this.flowTarget = { kind: 'pid', pid }; }
 		} catch (err) {
-			this.log(`[Verba] could not read the frontmost app at flow start: ${errText(err)}`);
+			this.flowTarget = { kind: 'failed' };
+			this.log(`[Verba] could not read the frontmost app when recording stopped; a key prompt in this dictation will not paste: ${errText(err)}`);
 		}
 	}
 
@@ -132,7 +141,7 @@ export class KeyPromptCoordinator {
 		this.focusLost = false;
 		// Called at both ends of a flow (stale-flag reset at the start, before the
 		// paste at the end): the flow target never leaks into another dictation.
-		this.flowTargetPid = null;
+		this.flowTarget = { kind: 'unset' };
 		return lost;
 	}
 
@@ -152,11 +161,12 @@ export class KeyPromptCoordinator {
 	}
 
 	private async run(entry: OpenPrompt): Promise<string | undefined> {
-		// The app captured at flow start is the one the user dictated into. Reading
-		// the frontmost app now (before the window is revealed) is only the
+		// The app captured when recording stopped is the one the user dictated into.
+		// Reading the frontmost app now (before the window is revealed) is only the
 		// fallback: after a denied Keychain dialog it is Verba or SecurityAgent.
-		let targetPid: number | null = this.flowTargetPid;
-		if (targetPid === null) {
+		const flowTarget = this.flowTarget;
+		let targetPid: number | null = flowTarget.kind === 'pid' ? flowTarget.pid : null;
+		if (flowTarget.kind === 'unset') {
 			try {
 				targetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app');
 			} catch (err) {

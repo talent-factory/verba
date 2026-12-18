@@ -472,6 +472,20 @@ suite('DictationController', () => {
 		assert.ok(at('stop_capture') < at('prepareApiKey'));
 	});
 
+	test('a failing key-prompt target capture never skips stop_capture (the microphone must not keep recording)', async () => {
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			captureKeyPromptTarget: async () => { throw new Error('capture failed'); },
+		});
+
+		await dictate(flow);
+
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		assert.strictEqual(invoke.calledWith('stop_capture'), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true, 'the dictation still completes');
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
 	test('if focus could not be handed back after a key prompt, nothing is pasted blindly: the transcript is shown instead', async () => {
 		const flow = new DictationController({
 			...(deps as unknown as ControllerDeps),

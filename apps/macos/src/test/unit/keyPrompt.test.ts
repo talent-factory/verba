@@ -252,7 +252,7 @@ suite('KeyPromptCoordinator', () => {
 		assert.deepStrictEqual(fake.state.restored, [777]);
 	});
 
-	test('a flow-target capture that never settles is bounded and falls back to the read at prompt time', async () => {
+	test('a flow-target capture that never settles is bounded; focus then counts as lost (no fallback read at the wrong moment)', async () => {
 		const fake = createFakePromptPorts({ targetPid: 501, autoAnswer: 'k' });
 		const realFrontmost = fake.ports.frontmostPid;
 		fake.ports.frontmostPid = () => new Promise(() => {});
@@ -260,9 +260,54 @@ suite('KeyPromptCoordinator', () => {
 
 		await prompts.captureFlowTarget();
 		fake.ports.frontmostPid = realFrontmost;
+		fake.state.frontmostPid = 999; // SecurityAgent after a denied Keychain dialog
+
+		assert.strictEqual(await prompts.request('Deepgram API key'), 'k');
+		assert.deepStrictEqual(fake.state.restored, [], 'focus is not handed to whatever is frontmost now');
+		assert.strictEqual(fake.state.verbaFocused, true, 'the window was hidden, but nothing was re-activated');
+		assert.strictEqual(await prompts.takeFocusLost(), true, 'no blind paste');
+	});
+
+	test('a flow-target capture that rejects resolves, is logged, and makes focus count as lost', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501, autoAnswer: 'k' });
+		const realFrontmost = fake.ports.frontmostPid;
+		fake.ports.frontmostPid = () => Promise.reject(new Error('ipc down'));
+		const logs: string[] = [];
+		const prompts = new KeyPromptCoordinator(fake.ports, (m) => logs.push(m));
+
+		await prompts.captureFlowTarget(); // must not reject
+		fake.ports.frontmostPid = realFrontmost;
 
 		await prompts.request('Deepgram API key');
-		assert.deepStrictEqual(fake.state.restored, [501]);
+		assert.ok(logs.some((m) => /ipc down/.test(m)), logs.join('\n'));
+		assert.deepStrictEqual(fake.state.restored, []);
+		assert.strictEqual(await prompts.takeFocusLost(), true);
+	});
+
+	test('the flow target serves both prompts of one dictation (Deepgram, then Anthropic)', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501, autoAnswer: 'k' });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		await prompts.captureFlowTarget();
+
+		fake.state.frontmostPid = 999; // first denied Keychain dialog
+		await prompts.request('Deepgram API key');
+		fake.state.frontmostPid = 999; // second denied Keychain dialog
+		await prompts.request('Anthropic API key');
+
+		assert.deepStrictEqual(fake.state.restored, [501, 501]);
+		assert.strictEqual(await prompts.takeFocusLost(), false);
+	});
+
+	test('if the captured app cannot be re-activated (e.g. it quit), focus counts as lost; no fallback to another app', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501, autoAnswer: 'k', restoreSucceeds: false });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		await prompts.captureFlowTarget();
+		fake.state.frontmostPid = 999;
+
+		await prompts.request('Deepgram API key');
+
+		assert.deepStrictEqual(fake.state.restored, [501], 'only the captured app is tried');
+		assert.strictEqual(await prompts.takeFocusLost(), true);
 	});
 
 	// Code review on PR #62: on macOS 14+ activation is cooperative; Verba must

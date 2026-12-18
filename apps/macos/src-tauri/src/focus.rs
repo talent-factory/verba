@@ -4,7 +4,7 @@
 //! window again does not reliably give focus back to the app the user dictated
 //! into: the accessory app can stay active with no window, and the later
 //! synthetic ⌘V (`paste_text`) would then go to Verba. So the frontend records
-//! the frontmost app once per dictation, at flow start (`frontmost_app_pid`,
+//! the frontmost app once per dictation, when recording stops (`frontmost_app_pid`,
 //! VERBA-41: by the time a prompt opens after a denied Keychain dialog, Verba or
 //! SecurityAgent is frontmost) and explicitly re-activates it after the prompt
 //! (`restore_focus`). `restore_focus` reports success

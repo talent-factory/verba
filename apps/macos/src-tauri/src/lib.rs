@@ -11,6 +11,7 @@ mod http;
 mod hud;
 mod menu;
 mod paste;
+mod permissions;
 mod secret;
 mod store;
 mod transcribe;
@@ -75,6 +76,9 @@ pub fn run() {
         // Shared flag driving the run-loop heartbeat (see heartbeat.rs): the
         // frontend flips it around the transcribe/cleanup/deliver flow.
         .manage(heartbeat::DictationActive::default())
+        // Input Monitoring / Accessibility grants, checked passively at startup
+        // and re-polled; drives the tray permission notice (see permissions.rs).
+        .manage(permissions::PermissionState::new(permissions::check()))
         .invoke_handler(tauri::generate_handler![
             audio::start_capture,
             audio::stop_capture,
@@ -134,6 +138,12 @@ pub fn run() {
                 .tooltip("Verba")
                 .on_menu_event(|app, event| menu::handle_menu_event(app, event.id.as_ref()))
                 .build(app)?;
+
+            // Surface a missing Input Monitoring / Accessibility grant in the tray
+            // ("⚠" title + tooltip; the menu already carries the notice entries)
+            // and keep re-checking so it clears once the user grants access.
+            permissions::report_startup(app.handle());
+            permissions::start_polling(app.handle().clone());
 
             Ok(())
         })

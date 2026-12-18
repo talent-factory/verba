@@ -57,12 +57,18 @@ suite('ResilientSecretStore', () => {
 		assert.doesNotMatch(onError.firstCall.args[0], /sk-ant-x/, 'the key value must never appear in the message');
 	});
 
-	test('a failed delete is reported but does not reject', async () => {
+	test('throw mode: a failed read rejects with a descriptive error and is not reported twice', async () => {
+		const cleanupStore = new ResilientSecretStore(inner, onError, 'throw');
+		inner.get.returns(Promise.reject('User canceled the operation.'));
+
+		await assert.rejects(cleanupStore.get('anthropic-api-key'), /could not read the API key from the Keychain \(User canceled the operation\.\)/);
+		assert.strictEqual(onError.called, false, 'the caller surfaces the rejection (cleanup skipped warning)');
+	});
+
+	test('a failed delete rejects (not swallowed) so a rejected key is not misreported as env-pinned', async () => {
 		inner.delete.rejects(new Error('locked'));
 
-		await store.delete('verba.deepgramApiKey');
-
-		assert.strictEqual(onError.calledOnce, true);
-		assert.match(onError.firstCall.args[0], /could not remove the API key/);
+		await assert.rejects(store.delete('verba.deepgramApiKey'), /could not remove the rejected API key from the Keychain \(locked\)/);
+		assert.strictEqual(onError.called, false);
 	});
 });

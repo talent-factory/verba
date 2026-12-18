@@ -107,6 +107,19 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(secretStorage.delete.calledOnceWith('verba.deepgramApiKey'), true);
 	});
 
+	test('a failed Keychain delete of a rejected key surfaces that failure, not the env-pinned message', async () => {
+		// The bad key is still in the Keychain, so probing it would wrongly blame
+		// an environment variable; the delete failure must propagate instead.
+		secretStorage.get.resolves('bad-stored-key');
+		secretStorage.delete.rejects(new Error('could not remove the rejected API key from the Keychain (locked)'));
+		invoke.rejects(new Error('deepgram_unauthorized'));
+
+		await assert.rejects(
+			() => provider.transcribe('/tmp/rec.wav'),
+			(err: Error) => /could not remove the rejected API key/.test(err.message) && !/environment/.test(err.message)
+		);
+	});
+
 	test('reports an env-pinned key distinctly when a key still resolves after delete', async () => {
 		// A bad key sourced from the environment survives delete (which only
 		// clears the Keychain), so the generic "removed / will re-prompt" message

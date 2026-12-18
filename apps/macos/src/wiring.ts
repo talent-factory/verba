@@ -53,11 +53,16 @@ export async function createDictationController(): Promise<{
 		notifier.warn('Verba: custom Push-to-Talk keys are not supported yet — using right-Command / right-Option.');
 	}
 
-	// Keychain failures (denied access dialog, locked keychain) are surfaced as a
-	// notification instead of aborting the dictation — see ResilientSecretStore.
-	const secrets = new EnvAwareSecretStore(
-		new ResilientSecretStore(new TauriSecretStore(), (msg) => notifier.error(msg))
-	);
+	// Keychain failures (denied access dialog, locked keychain) are surfaced
+	// instead of silently losing the key or the dictation — see
+	// ResilientSecretStore. A failed read behaves differently per consumer:
+	// Deepgram falls back to its key prompt (runs before anything is pasted);
+	// cleanup rejects so it is skipped and the raw transcript is pasted — its
+	// prompt would focus the Verba window mid-flow and misdirect the ⌘V.
+	const keychain = new TauriSecretStore();
+	const reportKeychainError = (msg: string): void => notifier.error(msg);
+	const secrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'prompt'));
+	const cleanupSecrets = new EnvAwareSecretStore(new ResilientSecretStore(keychain, reportKeychainError, 'throw'));
 	const deepgramPrompt: ApiKeyPrompt = () => promptForApiKey('Deepgram API key (dg-…)');
 
 	// NOTE: `transcription.provider` from the config only drives the tray
@@ -71,7 +76,7 @@ export async function createDictationController(): Promise<{
 	// (it works under `macos-dev` on http://localhost). The native path has no
 	// origin, its own timeout, and a mid-flight cancellation bridge — see
 	// anthropicTauriFetch.ts for details.
-	const cleanup = new TauriCleanupService(secrets, notifier, {
+	const cleanup = new TauriCleanupService(cleanupSecrets, notifier, {
 		dangerouslyAllowBrowser: true,
 		fetch: createAnthropicTauriFetch(invoke),
 	});

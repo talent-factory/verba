@@ -300,6 +300,26 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.error.called, false);
 	});
 
+	test('an API key preparation that never settles is bounded: error + Idle, hotkey usable again', async () => {
+		// Unanswered Keychain dialog / key prompt: the promise never resolves.
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey: sinon.stub().returns(new Promise<void>(() => {})), transcribe },
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+
+		assert.strictEqual(transcribe.called, false);
+		assert.strictEqual(deps.notifier.error.calledWithMatch(/no API key available/), true);
+		assert.strictEqual(deps.ui.setPhase.calledWith('Idle.'), true);
+		// Back to idle: the next press starts a new recording.
+		(deps.invoke as unknown as sinon.SinonStub).resetHistory();
+		await stuck.handleHotkey();
+		assert.strictEqual((deps.invoke as unknown as sinon.SinonStub).calledWith('start_capture'), true);
+	});
+
 	test('a failed API key preparation surfaces as an error and resets to Idle', async () => {
 		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
 		const noKey = new DictationController({

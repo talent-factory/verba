@@ -25,9 +25,11 @@ export interface ControllerDeps {
 		/**
 		 * Resolves the API key (Keychain read, possibly a macOS access dialog or the
 		 * key prompt) *before* the transcribe timeout starts, so a slow user answer
-		 * can't time out and discard the recording. Optional for test fakes.
+		 * can't time out and discard the recording. `signal` aborts when the
+		 * key-prep timeout fires, so an open key prompt is dismissed instead of
+		 * lingering into the next dictation. Optional for test fakes.
 		 */
-		prepareApiKey?(): Promise<void>;
+		prepareApiKey?(signal?: AbortSignal): Promise<void>;
 		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
 	};
 	cleanup: Pick<CleanupService, 'process'>;
@@ -70,6 +72,13 @@ export interface ControllerDeps {
 	 * with every hotkey press ignored. Overridable for tests.
 	 */
 	keyPrepTimeoutMs?: number;
+	/**
+	 * Whether a key prompt during this flow could not hand focus back to the
+	 * target app (see `KeyPromptCoordinator.takeFocusLost`). When true, the
+	 * Verba window may still be frontmost, so delivery is skipped and the
+	 * transcript is shown instead of ⌘V-pasting into Verba. Optional for tests.
+	 */
+	keyPromptFocusLost?: () => Promise<boolean>;
 	/** Routing ports for delivering the finished transcript (agent pane / paste). */
 	delivery: DeliveryPorts;
 	/** Minimum hold before a press starts recording (default 200ms). */
@@ -292,6 +301,9 @@ export class DictationController {
 		this.deps.ui.setPhase('Transcribing…');
 		this.setState('transcribing');
 		try {
+			// Drop a focus-lost flag left by an earlier flow that failed before
+			// delivery; only a prompt in *this* flow may block this flow's paste.
+			await this.deps.keyPromptFocusLost?.();
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
@@ -324,6 +336,19 @@ export class DictationController {
 				} else {
 					this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
 				}
+			}
+
+			// Also waits for a still-running focus hand-back (prompt cut off by the
+			// cleanup timeout), so the ⌘V below can't race the window hide.
+			if (await this.deps.keyPromptFocusLost?.()) {
+				// A key prompt in this flow revealed the Verba window and focus could
+				// not be handed back to the target app: a ⌘V now would land in Verba
+				// (VERBA-40). Show the transcript instead, so the text isn't lost.
+				this.deps.notifier.warn('Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.');
+				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
+				await this.deps.ui.showTranscript(text);
+				this.deps.ui.setPhase('Idle.');
+				return;
 			}
 
 			try {
@@ -492,21 +517,27 @@ export class DictationController {
 
 	/**
 	 * Runs the optional `deepgram.prepareApiKey` with an upper time bound
-	 * ({@link keyPrepTimeoutMs}). On timeout the dictation fails to idle+error; a
-	 * late settle is logged and consumed so it can't surface as unhandledRejection.
+	 * ({@link keyPrepTimeoutMs}). On timeout the signal passed to `prepareApiKey`
+	 * is aborted (which dismisses an open key prompt) and the dictation fails to
+	 * idle+error; a late settle is logged and consumed so it can't surface as
+	 * unhandledRejection.
 	 */
 	private withKeyPrepTimeout(): Promise<void> {
 		const prepare = this.deps.deepgram.prepareApiKey;
 		if (!prepare) {
 			return Promise.resolve();
 		}
+		const controller = new AbortController();
 		return new Promise<void>((resolve, reject) => {
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
+				// Dismisses an open key prompt (VERBA-40): without the abort the form
+				// stayed open, and the next dictation stacked a second one on top.
+				controller.abort();
 				reject(new KeyPrepTimeoutError(this.keyPrepTimeoutMs));
 			}, this.keyPrepTimeoutMs);
-			prepare.call(this.deps.deepgram).then(
+			prepare.call(this.deps.deepgram, controller.signal).then(
 				() => {
 					clearTimeout(timer);
 					if (!timedOut) { resolve(); }

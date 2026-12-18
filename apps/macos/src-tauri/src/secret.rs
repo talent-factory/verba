@@ -61,8 +61,29 @@ async fn off_main<T: Send + 'static>(
         .map_err(|e| format!("keychain task failed: {e}"))?
 }
 
+/// Debug builds only: make `secret_get` fail for chosen keys, to reproduce a
+/// Keychain read failure (denied access dialog, ACL mismatch after a rebuild)
+/// without touching the Keychain, e.g. for the mid-flow key prompt (VERBA-40).
+/// Values: `deepgram`, `anthropic`, `all`. Ignored in release builds.
+const SIMULATE_READ_FAILURE_ENV: &str = "VERBA_SIMULATE_KEYCHAIN_READ_FAILURE";
+
+/// Whether the simulation value `sim` covers the secret `key`.
+fn simulated_read_failure(key: &str, sim: Option<&str>) -> bool {
+    match sim {
+        Some("all") => true,
+        Some("deepgram") => key == "verba.deepgramApiKey",
+        Some("anthropic") => key == "anthropic-api-key",
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn secret_get(key: String) -> Result<Option<String>, String> {
+    if cfg!(debug_assertions)
+        && simulated_read_failure(&key, std::env::var(SIMULATE_READ_FAILURE_ENV).ok().as_deref())
+    {
+        return Err(format!("simulated read failure ({SIMULATE_READ_FAILURE_ENV})"));
+    }
     off_main(move || get(&key)).await
 }
 
@@ -121,5 +142,20 @@ mod tests {
             "item not visible to another process — not stored in the Keychain"
         );
         assert!(matches!(entry.get_password(), Err(KeyringError::NoEntry)));
+    }
+}
+
+#[cfg(test)]
+mod simulation_tests {
+    use super::simulated_read_failure;
+
+    #[test]
+    fn read_failure_simulation_targets_only_the_chosen_key() {
+        assert!(simulated_read_failure("verba.deepgramApiKey", Some("deepgram")));
+        assert!(!simulated_read_failure("anthropic-api-key", Some("deepgram")));
+        assert!(simulated_read_failure("anthropic-api-key", Some("anthropic")));
+        assert!(simulated_read_failure("anthropic-api-key", Some("all")));
+        assert!(!simulated_read_failure("verba.deepgramApiKey", None));
+        assert!(!simulated_read_failure("verba.deepgramApiKey", Some("yes")));
     }
 }

@@ -5,6 +5,7 @@ mod config;
 mod deliver;
 mod detect;
 mod env;
+mod focus;
 mod grepai;
 mod heartbeat;
 mod http;
@@ -86,6 +87,8 @@ pub fn run() {
             config::read_config,
             deliver::herdr_send,
             env::env_var,
+            focus::frontmost_app_pid,
+            focus::restore_focus,
             grepai::grepai_search,
             heartbeat::set_dictation_active,
             http::anthropic_fetch,

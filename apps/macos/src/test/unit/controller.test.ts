@@ -7,6 +7,8 @@ import { NoSpeechError } from '@verba/core';
 import { DictationController, type ControllerDeps } from '../../controller';
 import type { DeliveryPorts, Intent, PasteOutcome } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
+import { KeyPromptCoordinator } from '../../keyPrompt';
+import { createFakePromptPorts } from './fakeKeyPromptPorts';
 
 /** All-stub dependency set; individual tests override behavior as needed. */
 export function createDeps() {
@@ -332,6 +334,144 @@ suite('DictationController', () => {
 		assert.strictEqual(transcribe.called, false);
 		assert.strictEqual(deps.notifier.error.calledWithMatch(/API key required/), true);
 		assert.strictEqual(deps.ui.setPhase.calledWith('Idle.'), true);
+	});
+
+	// VERBA-40, finding 2: the key prompt outlived the 120s key-prep timeout.
+	test('a key-prep timeout aborts the signal handed to prepareApiKey', async () => {
+		let captured: AbortSignal | undefined;
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: (signal?: AbortSignal) => { captured = signal; return new Promise<void>(() => {}); },
+				transcribe,
+			},
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+
+		assert.strictEqual(captured?.aborted, true, 'prepareApiKey must be told to give up on timeout');
+	});
+
+	test('an unanswered key prompt leaves no form behind after the timeout, and a follow-up dictation shows at most one', async () => {
+		// Stall case: the user never answers. Real coordinator, fake window ports.
+		const fake = createFakePromptPorts();
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					const key = await prompts.request('Deepgram API key', signal);
+					if (!key) { throw new Error('Deepgram API key required for transcription.'); }
+				},
+				transcribe,
+			},
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+		await tick();
+		assert.strictEqual(fake.state.openForms, 0, 'no orphaned form after the timeout');
+		assert.strictEqual(fake.state.verbaFocused, false, 'the Verba window gives focus back');
+
+		await dictate(stuck);
+		await tick();
+		assert.strictEqual(fake.state.maxOpenForms, 1, 'a follow-up dictation never stacks a second form');
+		assert.strictEqual(fake.state.openForms, 0);
+		assert.strictEqual(transcribe.called, false);
+	});
+
+	// VERBA-40, finding 1: after a mid-flow key prompt the ⌘V landed in the Verba window.
+	test('after a key prompt in the flow, the paste happens with focus back on the target app', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501 });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pastedWhileVerbaFocused: boolean | undefined;
+		let pasteTarget: number | null | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pastedWhileVerbaFocused = fake.state.verbaFocused;
+			pasteTarget = fake.state.frontmostPid;
+			return 'pasted';
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					const pending = prompts.request('Deepgram API key', signal);
+					await tick();
+					fake.answer('dg-key'); // the user types the key and clicks Save
+					if (!(await pending)) { throw new Error('no key'); }
+				},
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(pastedWhileVerbaFocused, false, '⌘V must not go to the Verba window');
+		assert.strictEqual(pasteTarget, 501);
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
+	test('if focus could not be handed back after a key prompt, nothing is pasted blindly: the transcript is shown instead', async () => {
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			keyPromptFocusLost: async () => true,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(deps.delivery.paste.called, false);
+		assert.strictEqual(deps.delivery.herdrSend.called, false);
+		assert.strictEqual(deps.ui.showTranscript.calledWith('cleaned text'), true);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/focus/), true);
+	});
+
+	test('an Anthropic key prompt cut off by the cleanup timeout hands focus back before the raw transcript is pasted', async () => {
+		// Stall case inside cleanup: no stored Anthropic key, the user never answers,
+		// the 30s cleanup timeout fires. The form must go away, and the raw-transcript
+		// paste must wait until focus is really back on the target app.
+		const fake = createFakePromptPorts({ targetPid: 610 });
+		const slowRestore = fake.ports.restoreFocus;
+		fake.ports.restoreFocus = async (pid) => { await new Promise((r) => setTimeout(r, 20)); return slowRestore(pid); };
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pastedWhileVerbaFocused: boolean | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pastedWhileVerbaFocused = fake.state.verbaFocused;
+			return 'pasted';
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: {
+				process: async (_t: string, _c: unknown, signal?: AbortSignal) => {
+					prompts.cancelOnAbort(signal);
+					await prompts.request('Anthropic API key');
+					throw new Error('Anthropic API key required for post-processing.');
+				},
+			} as unknown as ControllerDeps['cleanup'],
+			cleanupTimeoutMs: 10,
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(fake.state.openForms, 0, 'no orphaned Anthropic form');
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+		assert.strictEqual(pastedWhileVerbaFocused, false, '⌘V must wait for the focus hand-back');
+	});
+
+	test('a focus-lost flag left by an earlier failed flow does not block the next paste', async () => {
+		const flags = [true, false]; // flow start: stale true; delivery: false
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			keyPromptFocusLost: async () => flags.shift() ?? false,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
 	});
 
 	test('init initializes the store', async () => {

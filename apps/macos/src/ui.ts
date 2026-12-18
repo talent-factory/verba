@@ -1,4 +1,5 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { KeyPromptHandle } from './keyPrompt';
 
 /**
  * Minimal DOM UI for the (normally hidden) main window. M2 uses it to show a
@@ -43,13 +44,21 @@ export function setPhase(text: string): void {
 	setStatus(text);
 }
 
+/** Hides the main window (after a key prompt, so focus can go back to the target app). */
+export async function hideWindow(): Promise<void> {
+	await getCurrentWindow().hide();
+}
+
 /**
- * Prompts the user for an API key in the main window and resolves with the
- * entered value (or undefined if cancelled). Used as the core `ApiKeyPrompt`.
+ * Reveals the main window with an API-key form. The handle's `result` settles
+ * with the entered value (or undefined on Cancel / dismiss); `dismiss()` removes
+ * the form. Never call this directly in the dictation flow — go through
+ * `KeyPromptCoordinator`, which hides the window and hands focus back afterwards.
  */
-export async function promptForApiKey(label: string): Promise<string | undefined> {
+export async function showKeyForm(label: string): Promise<KeyPromptHandle> {
 	await reveal();
-	return new Promise((resolve) => {
+	let dismiss = (): void => {};
+	const result = new Promise<string | undefined>((resolve) => {
 		const app = document.getElementById('app');
 		if (!app) { resolve(undefined); return; }
 
@@ -65,22 +74,23 @@ export async function promptForApiKey(label: string): Promise<string | undefined
 		cancel.type = 'button';
 		cancel.textContent = 'Cancel';
 
-		const cleanup = () => form.remove();
+		const close = (value: string | undefined): void => {
+			form.remove();
+			resolve(value);
+		};
 		form.addEventListener('submit', (e) => {
 			e.preventDefault();
 			const value = input.value.trim();
-			cleanup();
-			resolve(value.length > 0 ? value : undefined);
+			close(value.length > 0 ? value : undefined);
 		});
-		cancel.addEventListener('click', () => {
-			cleanup();
-			resolve(undefined);
-		});
+		cancel.addEventListener('click', () => close(undefined));
+		dismiss = () => close(undefined);
 
 		form.append(input, submit, cancel);
 		app.appendChild(form);
 		input.focus();
 	});
+	return { result, dismiss: () => dismiss() };
 }
 
 /**

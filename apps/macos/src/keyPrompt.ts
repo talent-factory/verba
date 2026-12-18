@@ -34,8 +34,9 @@ interface OpenPrompt {
  * things must hold for the rest of the flow:
  *
  * 1. **Focus goes back before the flow continues.** Every way a prompt closes
- *    (Save, Cancel, timeout) re-activates the app that was frontmost when the
- *    prompt opened and hides the window, *before* the caller gets the key. Otherwise
+ *    (Save, Cancel, timeout) re-activates the app the user dictated into (captured
+ *    at flow start, see {@link KeyPromptCoordinator.captureFlowTarget}) and hides
+ *    the window, *before* the caller gets the key. Otherwise
  *    the later ⌘V paste lands in the Verba window. If the hand-back fails, the
  *    failure is recorded for {@link takeFocusLost} so the controller shows the
  *    transcript instead of pasting blindly.
@@ -53,6 +54,8 @@ export class KeyPromptCoordinator {
 	/** Prompt runs whose focus hand-back hasn't finished yet (they outlive `open`). */
 	private readonly inFlight = new Set<Promise<string | undefined>>();
 	private focusLost = false;
+	/** App the current dictation targets ({@link captureFlowTarget}); `null` = none known. */
+	private flowTargetPid: number | null = null;
 
 	constructor(
 		private readonly ports: KeyPromptPorts,
@@ -86,6 +89,25 @@ export class KeyPromptCoordinator {
 		}
 	}
 
+	/**
+	 * Records the app the user is dictating into, once per dictation (VERBA-41).
+	 * Call it at the start of the flow, before anything of Verba's (key prompt,
+	 * macOS Keychain access dialog) can come to the front: by the time a prompt
+	 * opens after a denied Keychain dialog, Verba or SecurityAgent is frontmost,
+	 * and reading the frontmost app then would hand focus to the wrong app.
+	 * Prompts in this flow hand focus back to this app; when none was captured
+	 * (Verba itself was frontmost, or the read failed), a prompt falls back to
+	 * reading the frontmost app when it opens. {@link takeFocusLost} ends the flow.
+	 */
+	async captureFlowTarget(): Promise<void> {
+		this.flowTargetPid = null;
+		try {
+			this.flowTargetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app at flow start');
+		} catch (err) {
+			this.log(`[Verba] could not read the frontmost app at flow start: ${errText(err)}`);
+		}
+	}
+
 	/** Dismisses the open prompt, if any (it resolves `undefined`). */
 	cancel(): void {
 		if (this.open) { this.dismiss(this.open); }
@@ -108,6 +130,9 @@ export class KeyPromptCoordinator {
 		}
 		const lost = this.focusLost;
 		this.focusLost = false;
+		// Called at both ends of a flow (stale-flag reset at the start, before the
+		// paste at the end): the flow target never leaks into another dictation.
+		this.flowTargetPid = null;
 		return lost;
 	}
 
@@ -127,12 +152,16 @@ export class KeyPromptCoordinator {
 	}
 
 	private async run(entry: OpenPrompt): Promise<string | undefined> {
-		// Captured before the window is revealed: this is the app the user dictated into.
-		let targetPid: number | null = null;
-		try {
-			targetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app');
-		} catch (err) {
-			this.log(`[Verba] could not read the frontmost app before the key prompt: ${errText(err)}`);
+		// The app captured at flow start is the one the user dictated into. Reading
+		// the frontmost app now (before the window is revealed) is only the
+		// fallback: after a denied Keychain dialog it is Verba or SecurityAgent.
+		let targetPid: number | null = this.flowTargetPid;
+		if (targetPid === null) {
+			try {
+				targetPid = await bounded(this.ports.frontmostPid(), this.ipcTimeoutMs, 'reading the frontmost app');
+			} catch (err) {
+				this.log(`[Verba] could not read the frontmost app before the key prompt: ${errText(err)}`);
+			}
 		}
 		let value: string | undefined;
 		try {

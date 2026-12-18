@@ -88,6 +88,14 @@ export interface ControllerDeps {
 	 * transcript is shown instead of ⌘V-pasting into Verba. Optional for tests.
 	 */
 	keyPromptFocusLost?: () => Promise<boolean>;
+	/**
+	 * Records the app the user is dictating into as the focus hand-back target
+	 * for key prompts in this flow (see `KeyPromptCoordinator.captureFlowTarget`).
+	 * Called at the start of the flow, before `stop_capture` and therefore before
+	 * any Keychain dialog or key prompt can come to the front. Must not reject
+	 * (the coordinator bounds and logs a failed read). Optional for tests.
+	 */
+	captureKeyPromptTarget?: () => Promise<void>;
 	/** Routing ports for delivering the finished transcript (agent pane / paste). */
 	delivery: DeliveryPorts;
 	/** Minimum hold before a press starts recording (default 200ms). */
@@ -313,6 +321,10 @@ export class DictationController {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
 			await this.deps.keyPromptFocusLost?.();
+			// The user's app is still frontmost here: nothing of Verba's has come to
+			// the front yet (the HUD is non-activating). A Keychain access dialog or
+			// a key prompt can only appear after `stop_capture`, in prepareApiKey.
+			await this.deps.captureKeyPromptTarget?.();
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —

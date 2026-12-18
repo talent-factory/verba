@@ -4,8 +4,10 @@
 //! window again does not reliably give focus back to the app the user dictated
 //! into: the accessory app can stay active with no window, and the later
 //! synthetic ⌘V (`paste_text`) would then go to Verba. So the frontend records
-//! the frontmost app before the prompt (`frontmost_app_pid`) and explicitly
-//! re-activates it afterwards (`restore_focus`). `restore_focus` reports success
+//! the frontmost app once per dictation, at flow start (`frontmost_app_pid`,
+//! VERBA-41: by the time a prompt opens after a denied Keychain dialog, Verba or
+//! SecurityAgent is frontmost) and explicitly re-activates it after the prompt
+//! (`restore_focus`). `restore_focus` reports success
 //! only once that app is really frontmost, so the caller can refuse to paste
 //! blindly when it isn't.
 //!
@@ -25,7 +27,8 @@ const RESTORE_POLL: Duration = Duration::from_millis(20);
 /// (then there is no other app to hand focus back to).
 #[tauri::command]
 pub fn frontmost_app_pid() -> Option<i32> {
-    let front = frontmost_app()?;
+    // Own pool: cheap, and independent of which thread Tauri runs the command on.
+    let front = objc2::rc::autoreleasepool(|_| frontmost_app())?;
     other_than_self(front.pid, std::process::id() as i32)
 }
 
@@ -43,18 +46,27 @@ pub async fn restore_focus(pid: i32) -> bool {
         })
 }
 
+/// Runs on a reused Tokio blocking-pool thread, which has no autorelease pool
+/// of its own (unlike the main thread's run loop). The AppKit getters used here
+/// (`runningApplicationWithProcessIdentifier`, `frontmost_app`) can return
+/// autoreleased objects, so each AppKit step runs in its own
+/// [`autoreleasepool`]: otherwise every poll would leak them onto the thread
+/// for its whole lifetime (VERBA-41).
 fn restore_focus_blocking(pid: i32) -> bool {
+    use objc2::rc::autoreleasepool;
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-    let requested = match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-        Some(app) => app.activateWithOptions(NSApplicationActivationOptions::empty()),
-        None => false,
-    };
+    let requested = autoreleasepool(|_| {
+        match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            Some(app) => app.activateWithOptions(NSApplicationActivationOptions::empty()),
+            None => false,
+        }
+    });
     if !requested {
         eprintln!("[Verba] restore_focus: could not activate pid {pid}");
         return false;
     }
     let ok = wait_until(RESTORE_TIMEOUT, RESTORE_POLL, || {
-        frontmost_app().map(|a| a.pid) == Some(pid)
+        autoreleasepool(|_| frontmost_app().map(|a| a.pid) == Some(pid))
     });
     if !ok {
         eprintln!("[Verba] restore_focus: pid {pid} not frontmost after {RESTORE_TIMEOUT:?}");

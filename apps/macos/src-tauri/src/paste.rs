@@ -43,7 +43,7 @@ extern "C" {
     fn IsSecureEventInputEnabled() -> bool;
 }
 
-/// Whether Secure Event Input is currently on (no TCC grant needed). Also used
+/// Whether Secure Event Input is currently on. Also used
 /// by the PTT tap liveness check (`tap_liveness.rs`, VERBA-38).
 pub(crate) fn secure_event_input_enabled() -> bool {
     unsafe { IsSecureEventInputEnabled() }

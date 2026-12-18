@@ -7,27 +7,41 @@
 //!
 //! - **Proof of modifier activity** from the HID system:
 //!   `CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,
-//!   kCGEventFlagsChanged)` — seconds since the last *hardware* modifier change.
+//!   kCGEventFlagsChanged)` — seconds since the last hardware modifier change.
 //!   It is the same event type the tap listens to, so a user who never presses
-//!   a modifier produces no evidence and therefore never a warning. The HID
-//!   state excludes synthetic events (Verba's own ⌘V). Apple documents no TCC
-//!   requirement for it; third-party reports (idle trackers, IMU side-channel
-//!   research) use it without Input Monitoring.
+//!   a modifier produces no evidence and therefore never a warning (Verba's own
+//!   synthetic ⌘V is a keyDown/keyUp, not a `flagsChanged`, so it touches
+//!   neither signal). Apple documents no TCC requirement for this call and
+//!   third-party reports (idle trackers, IMU side-channel research) use it
+//!   without Input Monitoring — **not verified** on a machine without the grant,
+//!   nor in the broken post-update TCC state this check targets. If the probe
+//!   reports nothing there, the check simply never fires (no false alarm); the
+//!   poller logs implausible readings so that case is diagnosable.
 //! - **Tap activity**: the lock-free counters from `activation::tap_counters`.
 //!
-//! The tap is considered silent only if, within one uninterrupted observation
+//! The tap is judged silent only if, within one uninterrupted observation
 //! window, the HID system saw hardware modifier changes in at least
 //! [`MIN_EVIDENCE`] separate poll intervals, the window lasted at least
-//! [`MIN_WINDOW`], and the tap counted not a single event. Any tap event clears
-//! the verdict immediately. The window restarts after a tap (re-)arm, after a
-//! poll gap (system sleep / process suspension), and whenever the check is not
-//! applicable (Input Monitoring missing or granted only after launch — those
-//! cases already have their own VERBA-36 notice). Intervals during Secure Event
-//! Input (password fields, Terminal's "Secure Keyboard Entry"), where macOS
-//! legitimately withholds key events from taps, are never counted as evidence.
+//! [`MIN_WINDOW`], and the tap counted not a single event. Any tap event resets
+//! the window and clears the verdict. The window also restarts
+//! - after a tap re-arm (`TapDisabledBy*`) — at most once per
+//!   [`REARM_RESET_COOLDOWN`], so a tap that keeps getting disabled cannot
+//!   suppress the check forever; a re-arm reset also clears the verdict;
+//! - after a poll gap (system sleep / process suspension) — the verdict is kept;
+//! - while the check is not applicable (Input Monitoring missing or granted
+//!   only after launch — those cases have their own VERBA-36 notice) or the tap
+//!   is not installed yet — the verdict is cleared.
 //!
-//! [`LivenessTracker::observe`] is pure and unit-tested; [`probe`] (FFI) is
-//! UAT-verified.
+//! As a precaution, an interval is never counted as evidence while Secure
+//! Event Input (password fields, Terminal's "Secure Keyboard Entry") is on *at
+//! poll time*, since macOS withholds key events from taps then. The state is
+//! only sampled at the poll, not over the whole interval.
+//!
+//! A tap that could not be installed at all while Input Monitoring is reported
+//! granted is reported right away (no evidence needed): PTT is certainly dead.
+//!
+//! [`LivenessTracker::observe`] is pure and unit-tested; [`probe`] (FFI) was
+//! UAT-tested only on a machine with Input Monitoring granted.
 
 use std::time::Duration;
 
@@ -51,6 +65,11 @@ pub(crate) const RACE_MARGIN_SECS: f64 = 1.0;
 /// suspended or the system slept; the window restarts.
 pub(crate) const MAX_POLL_GAP: Duration = Duration::from_secs(8);
 
+/// After a re-arm has restarted the window, further re-arms within this time
+/// keep the window (and its evidence) — otherwise a tap that macOS disables
+/// more often than every [`MIN_WINDOW`] would never be judged.
+pub(crate) const REARM_RESET_COOLDOWN: Duration = Duration::from_secs(60);
+
 /// One poll's input to the decision.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sample {
@@ -60,11 +79,12 @@ pub(crate) struct Sample {
     pub since_prev_poll: Option<Duration>,
     /// Seconds since the last hardware `flagsChanged`, per the HID system.
     pub hid_secs_since_flags_changed: f64,
-    /// Secure Event Input is on (macOS withholds key events from taps).
+    /// Secure Event Input is on at poll time.
     pub secure_input: bool,
     pub tap: TapCounters,
-    /// Input Monitoring is granted now *and* was at launch. Otherwise the
-    /// VERBA-36 notice already covers the situation and this check stays off.
+    /// Input Monitoring is granted now *and* was at launch
+    /// (`permissions::ptt_check_applicable`). Otherwise the VERBA-36 notice
+    /// already covers the situation and this check stays off.
     pub applicable: bool,
 }
 
@@ -77,18 +97,29 @@ struct Window {
 }
 
 /// Stateful decision across polls. `observe` returns whether the PTT tap is
-/// currently judged silent.
+/// currently judged silent. `Debug` output is used for the verdict-change log.
 #[derive(Debug, Default)]
 pub(crate) struct LivenessTracker {
     window: Option<Window>,
     silent: bool,
+    /// Remaining time during which a re-arm does not restart the window.
+    rearm_cooldown: Duration,
 }
 
 impl LivenessTracker {
     pub(crate) fn observe(&mut self, s: Sample) -> bool {
-        if !s.applicable || !s.tap.installed {
+        if !s.applicable {
+            *self = Self::default();
+            return false;
+        }
+        if s.tap.install_failed {
+            // Grant reported, but the tap could not even be created.
             self.window = None;
-            self.silent = false;
+            self.silent = true;
+            return true;
+        }
+        if !s.tap.installed {
+            *self = Self::default();
             return false;
         }
         let fresh = Window {
@@ -98,8 +129,10 @@ impl LivenessTracker {
             evidence: 0,
         };
         let Some(mut w) = self.window else {
+            // First applicable poll: nothing judged yet, so never silent here.
             self.window = Some(fresh);
-            return self.silent;
+            self.silent = false;
+            return false;
         };
         if s.tap.events != w.tap_events {
             // The tap received something → it is alive.
@@ -108,10 +141,15 @@ impl LivenessTracker {
             return false;
         }
         if s.tap.generation != w.tap_generation {
-            // Re-armed after TapDisabledBy*: start over with a full grace window.
-            self.silent = false;
-            self.window = Some(fresh);
-            return false;
+            if self.rearm_cooldown.is_zero() {
+                // Re-armed after TapDisabledBy*: start over with a full grace window.
+                self.silent = false;
+                self.window = Some(fresh);
+                self.rearm_cooldown = REARM_RESET_COOLDOWN;
+                return false;
+            }
+            // Repeated re-arm within the cooldown: keep counting.
+            w.tap_generation = s.tap.generation;
         }
         let elapsed = match s.since_prev_poll {
             Some(d) if d <= MAX_POLL_GAP => d,
@@ -122,15 +160,19 @@ impl LivenessTracker {
                 return self.silent;
             }
         };
+        self.rearm_cooldown = self.rearm_cooldown.saturating_sub(elapsed);
         w.age += elapsed;
-        // Counted interval: [prev poll − margin, now − margin). The intervals
-        // tile without gaps, so a press just before one poll counts at the next.
+        // A change counts if it happened in (prev poll − margin, now − margin].
+        // Consecutive intervals tile without gaps, so a press just before one
+        // poll counts at the next one — unless a newer change masks it (the
+        // probe only reports the most recent change).
         let hid = s.hid_secs_since_flags_changed;
         let modifier_changed_this_interval =
             hid.is_finite() && hid >= RACE_MARGIN_SECS && hid < elapsed.as_secs_f64() + RACE_MARGIN_SECS;
         if modifier_changed_this_interval && !s.secure_input {
             w.evidence += 1;
         }
+        // Keep this write-back last: every update to `w` above must land.
         self.window = Some(w);
         if w.evidence >= MIN_EVIDENCE && w.age >= MIN_WINDOW {
             self.silent = true;
@@ -153,7 +195,8 @@ mod ffi {
 }
 
 /// Reads the HID modifier-activity signal and the Secure Event Input flag.
-/// Neither call shows a prompt; Apple documents no TCC requirement for either.
+/// Not expected to prompt (Apple documents no TCC requirement for either);
+/// unverified without Input Monitoring.
 #[cfg(target_os = "macos")]
 pub(crate) fn probe() -> (f64, bool) {
     let secs = unsafe {
@@ -173,9 +216,13 @@ mod tests {
     use super::*;
 
     const POLL: Duration = Duration::from_secs(3);
+    /// Modifier change 2 s before the poll: evidence for a 3 s interval.
+    const PRESS: f64 = 2.0;
+    /// Last modifier change long ago: no evidence.
+    const QUIET: f64 = 50.0;
 
     fn tap(events: u64, generation: u64) -> TapCounters {
-        TapCounters { installed: true, events, generation }
+        TapCounters { installed: true, install_failed: false, events, generation }
     }
 
     /// A poll 3 s after the previous one; `hid` = seconds since the last
@@ -190,15 +237,63 @@ mod tests {
         }
     }
 
+    /// First applicable poll (opens the window, never silent).
+    fn start(t: &mut LivenessTracker, counters: TapCounters) {
+        let mut first = sample(QUIET, counters);
+        first.since_prev_poll = None;
+        assert!(!t.observe(first));
+    }
+
     /// First poll plus `n` polls that each saw a modifier change 2 s ago.
     fn feed_activity(t: &mut LivenessTracker, n: usize, counters: TapCounters) -> bool {
-        let mut first = sample(100.0, counters);
-        first.since_prev_poll = None;
-        let mut last = t.observe(first);
+        start(t, counters);
+        let mut last = false;
         for _ in 0..n {
-            last = t.observe(sample(2.0, counters));
+            last = t.observe(sample(PRESS, counters));
         }
         last
+    }
+
+    fn evidence(t: &LivenessTracker) -> u32 {
+        t.window.expect("window open").evidence
+    }
+
+    fn age(t: &LivenessTracker) -> Duration {
+        t.window.expect("window open").age
+    }
+
+    /// After a window restart (already observed), the full thresholds apply
+    /// again: 3 evidence intervals past 20 s are not enough, the 4th trips.
+    /// Proves the old evidence *and* age were discarded and that detection
+    /// works again afterwards.
+    fn assert_full_window_needed_again(t: &mut LivenessTracker, counters: TapCounters) {
+        for _ in 0..3 {
+            assert!(!t.observe(sample(PRESS, counters)));
+        }
+        for _ in 0..5 {
+            assert!(!t.observe(sample(QUIET, counters))); // age 24 s, 3 evidence
+        }
+        assert!(age(t) >= MIN_WINDOW);
+        assert!(t.observe(sample(PRESS, counters)), "detection must work again");
+    }
+
+    #[test]
+    fn verdict_flips_exactly_when_both_thresholds_are_met() {
+        // One press per 3 s poll: evidence k at age 3k s. MIN_EVIDENCE (4) is
+        // met at poll 4, MIN_WINDOW (20 s) only at poll 7 (21 s).
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        for poll in 1..=6 {
+            assert!(!t.observe(sample(PRESS, tap(0, 1))), "poll {poll} must not trip");
+        }
+        assert!(t.observe(sample(PRESS, tap(0, 1))), "poll 7 (21 s) must trip");
+    }
+
+    #[test]
+    fn three_evidence_intervals_are_never_enough() {
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        assert_full_window_needed_again(&mut t, tap(0, 1));
     }
 
     #[test]
@@ -218,135 +313,31 @@ mod tests {
     }
 
     #[test]
-    fn a_working_tap_is_never_silent() {
+    fn one_press_counts_exactly_once() {
         let mut t = LivenessTracker::default();
-        let mut events = 0;
-        let mut first = sample(100.0, tap(events, 1));
-        first.since_prev_poll = None;
-        t.observe(first);
-        for _ in 0..50 {
-            events += 2; // the tap sees the same presses the HID system sees
-            assert!(!t.observe(sample(2.0, tap(events, 1))));
-        }
-    }
-
-    #[test]
-    fn just_started_app_is_not_judged_on_too_little_data() {
-        // Three intervals of activity (9 s) — below both thresholds.
-        let mut t = LivenessTracker::default();
-        assert!(!feed_activity(&mut t, 3, tap(0, 1)));
-    }
-
-    #[test]
-    fn evidence_alone_is_not_enough_before_the_minimum_window() {
-        // Polls arriving faster than usual: 4 evidence intervals in 8 s.
-        let mut t = LivenessTracker::default();
-        let mut first = sample(100.0, tap(0, 1));
-        first.since_prev_poll = None;
-        t.observe(first);
-        for _ in 0..4 {
-            let mut s = sample(1.5, tap(0, 1));
-            s.since_prev_poll = Some(Duration::from_secs(2));
-            assert!(!t.observe(s));
-        }
-    }
-
-    #[test]
-    fn re_armed_tap_restarts_the_window_and_clears_the_verdict() {
-        let mut t = LivenessTracker::default();
-        assert!(feed_activity(&mut t, 7, tap(0, 1)));
-        // TapDisabledBy* → re-armed (generation 2): verdict cleared…
-        assert!(!t.observe(sample(2.0, tap(0, 2))));
-        // …and a fresh grace window applies before it can trip again.
-        for _ in 0..3 {
-            assert!(!t.observe(sample(2.0, tap(0, 2))));
-        }
-    }
-
-    #[test]
-    fn system_sleep_gap_restarts_the_window() {
-        let mut t = LivenessTracker::default();
-        // Three intervals of evidence, then the Mac sleeps for an hour.
-        assert!(!feed_activity(&mut t, 3, tap(0, 1)));
-        let mut after_sleep = sample(2.0, tap(0, 1));
-        after_sleep.since_prev_poll = Some(Duration::from_secs(3600));
-        assert!(!t.observe(after_sleep));
-        // The pre-sleep evidence is gone: three more intervals are not enough.
-        for _ in 0..3 {
-            assert!(!t.observe(sample(2.0, tap(0, 1))));
-        }
-    }
-
-    #[test]
-    fn clock_going_backwards_restarts_the_window() {
-        let mut t = LivenessTracker::default();
-        assert!(!feed_activity(&mut t, 3, tap(0, 1)));
-        let mut s = sample(2.0, tap(0, 1));
-        s.since_prev_poll = None;
-        assert!(!t.observe(s));
-        for _ in 0..3 {
-            assert!(!t.observe(sample(2.0, tap(0, 1))));
-        }
-    }
-
-    #[test]
-    fn secure_event_input_intervals_are_not_evidence() {
-        let mut t = LivenessTracker::default();
-        let mut first = sample(100.0, tap(0, 1));
-        first.since_prev_poll = None;
-        t.observe(first);
+        start(&mut t, tap(0, 1));
+        // A single press, then it only ages: 2 s, 5 s, 8 s, …
+        let mut hid = PRESS;
         for _ in 0..30 {
-            let mut s = sample(2.0, tap(0, 1));
-            s.secure_input = true; // typing into a password field
-            assert!(!t.observe(s));
-        }
-    }
-
-    #[test]
-    fn a_tap_event_clears_the_verdict_immediately() {
-        let mut t = LivenessTracker::default();
-        assert!(feed_activity(&mut t, 7, tap(0, 1)));
-        assert!(!t.observe(sample(2.0, tap(1, 1))));
-    }
-
-    #[test]
-    fn not_applicable_clears_and_suspends_the_check() {
-        let mut t = LivenessTracker::default();
-        assert!(feed_activity(&mut t, 7, tap(0, 1)));
-        let mut s = sample(2.0, tap(0, 1));
-        s.applicable = false; // Input Monitoring revoked → VERBA-36 notice instead
-        assert!(!t.observe(s));
-    }
-
-    #[test]
-    fn uninstalled_tap_is_never_judged() {
-        let mut t = LivenessTracker::default();
-        let none = TapCounters { installed: false, events: 0, generation: 0 };
-        assert!(!feed_activity(&mut t, 20, none));
-    }
-
-    #[test]
-    fn fresh_or_bogus_hid_readings_are_not_evidence() {
-        // A reading of 0 (event just now — or a probe that always reports 0)
-        // is inside the race margin; NaN/inf and values older than the poll
-        // interval are no evidence either.
-        let mut t = LivenessTracker::default();
-        let mut first = sample(100.0, tap(0, 1));
-        first.since_prev_poll = None;
-        t.observe(first);
-        for hid in [0.0, 0.2, f64::NAN, f64::INFINITY, 3.5, 0.0, 0.0, 0.0, 0.0, 0.0] {
             assert!(!t.observe(sample(hid, tap(0, 1))));
+            hid += 3.0;
         }
+        assert_eq!(evidence(&t), 1);
     }
 
     #[test]
-    fn verdict_survives_a_sleep_gap_until_the_tap_proves_alive() {
+    fn race_margin_boundaries() {
+        // Counted: change at exactly the margin (1.0 s) …
         let mut t = LivenessTracker::default();
-        assert!(feed_activity(&mut t, 7, tap(0, 1)));
-        let mut after_sleep = sample(2.0, tap(0, 1));
-        after_sleep.since_prev_poll = Some(Duration::from_secs(3600));
-        assert!(t.observe(after_sleep));
-        assert!(!t.observe(sample(2.0, tap(3, 1))));
+        start(&mut t, tap(0, 1));
+        t.observe(sample(RACE_MARGIN_SECS, tap(0, 1)));
+        assert_eq!(evidence(&t), 1);
+        // … not counted: younger than the margin, or at/after poll + margin (4.0 s).
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        t.observe(sample(0.99, tap(0, 1)));
+        t.observe(sample(4.0, tap(0, 1)));
+        assert_eq!(evidence(&t), 0);
     }
 
     #[test]
@@ -354,19 +345,176 @@ mod tests {
         // Each press lands 0.5 s before a poll: inside the race margin at that
         // poll (not yet counted), 3.5 s old at the next one (counted then).
         let mut t = LivenessTracker::default();
-        let mut first = sample(100.0, tap(0, 1));
-        first.since_prev_poll = None;
-        t.observe(first);
-        let mut last = false;
-        for i in 0..16 {
+        start(&mut t, tap(0, 1));
+        for i in 0..8 {
             let hid = if i % 2 == 0 { 0.5 } else { 3.5 };
-            last = t.observe(sample(hid, tap(0, 1)));
+            t.observe(sample(hid, tap(0, 1)));
         }
-        assert!(last);
+        assert_eq!(evidence(&t), 4);
+    }
+
+    #[test]
+    fn a_working_tap_is_never_silent() {
+        let mut t = LivenessTracker::default();
+        let mut events = 0;
+        start(&mut t, tap(events, 1));
+        for i in 0..60 {
+            if i % 5 == 0 {
+                events += 1; // the tap sees a press now and then
+            }
+            assert!(!t.observe(sample(PRESS, tap(events, 1))));
+        }
+    }
+
+    #[test]
+    fn a_tap_event_clears_the_verdict_and_restarts_the_window() {
+        let mut t = LivenessTracker::default();
+        assert!(feed_activity(&mut t, 7, tap(0, 1)));
+        assert!(!t.observe(sample(PRESS, tap(1, 1))));
+        assert_full_window_needed_again(&mut t, tap(1, 1));
+    }
+
+    #[test]
+    fn re_armed_tap_restarts_the_window_and_clears_the_verdict() {
+        let mut t = LivenessTracker::default();
+        assert!(feed_activity(&mut t, 7, tap(0, 1)));
+        // TapDisabledBy* → re-armed (generation 2): verdict cleared…
+        assert!(!t.observe(sample(PRESS, tap(0, 2))));
+        // …and the full thresholds apply again.
+        assert_full_window_needed_again(&mut t, tap(0, 2));
+    }
+
+    #[test]
+    fn a_tap_that_keeps_getting_re_armed_is_still_judged() {
+        // macOS disables the tap every poll; only the first re-arm within the
+        // cooldown restarts the window, so detection is not suppressed forever.
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        let mut verdict = false;
+        for generation in 2..12 {
+            verdict = t.observe(sample(PRESS, tap(0, generation)));
+        }
+        assert!(verdict);
+    }
+
+    #[test]
+    fn a_re_arm_after_the_cooldown_restarts_the_window_again() {
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        assert!(!t.observe(sample(PRESS, tap(0, 2)))); // first re-arm: restart
+        for _ in 0..21 {
+            t.observe(sample(PRESS, tap(0, 2))); // 63 s > cooldown
+        }
+        assert!(t.observe(sample(PRESS, tap(0, 2))));
+        // Next re-arm after the cooldown clears the verdict and restarts.
+        assert!(!t.observe(sample(PRESS, tap(0, 3))));
+        assert_full_window_needed_again(&mut t, tap(0, 3));
+    }
+
+    #[test]
+    fn system_sleep_gap_restarts_the_window() {
+        let mut t = LivenessTracker::default();
+        // Three intervals of evidence, then the Mac sleeps for an hour.
+        assert!(!feed_activity(&mut t, 3, tap(0, 1)));
+        let mut after_sleep = sample(PRESS, tap(0, 1));
+        after_sleep.since_prev_poll = Some(Duration::from_secs(3600));
+        assert!(!t.observe(after_sleep));
+        // The pre-sleep evidence and age are gone.
+        assert_full_window_needed_again(&mut t, tap(0, 1));
+    }
+
+    #[test]
+    fn poll_gap_boundary() {
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        let mut s = sample(QUIET, tap(0, 1));
+        s.since_prev_poll = Some(MAX_POLL_GAP);
+        t.observe(s);
+        assert_eq!(age(&t), MAX_POLL_GAP, "exactly the max gap still counts");
+        s.since_prev_poll = Some(MAX_POLL_GAP + Duration::from_millis(1));
+        t.observe(s);
+        assert_eq!(age(&t), Duration::ZERO, "a longer gap restarts the window");
+    }
+
+    #[test]
+    fn clock_going_backwards_restarts_the_window() {
+        let mut t = LivenessTracker::default();
+        assert!(!feed_activity(&mut t, 3, tap(0, 1)));
+        let mut s = sample(PRESS, tap(0, 1));
+        s.since_prev_poll = None;
+        assert!(!t.observe(s));
+        assert_full_window_needed_again(&mut t, tap(0, 1));
+    }
+
+    #[test]
+    fn verdict_survives_a_sleep_gap_until_the_tap_proves_alive() {
+        let mut t = LivenessTracker::default();
+        assert!(feed_activity(&mut t, 7, tap(0, 1)));
+        let mut after_sleep = sample(PRESS, tap(0, 1));
+        after_sleep.since_prev_poll = Some(Duration::from_secs(3600));
+        assert!(t.observe(after_sleep));
+        assert!(!t.observe(sample(PRESS, tap(3, 1))));
+    }
+
+    #[test]
+    fn secure_event_input_intervals_are_not_evidence() {
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        for _ in 0..30 {
+            let mut s = sample(PRESS, tap(0, 1));
+            s.secure_input = true; // typing into a password field
+            assert!(!t.observe(s));
+        }
+        assert_eq!(evidence(&t), 0);
+    }
+
+    #[test]
+    fn not_applicable_clears_and_suspends_the_check() {
+        let mut t = LivenessTracker::default();
+        assert!(feed_activity(&mut t, 7, tap(0, 1)));
+        let mut s = sample(PRESS, tap(0, 1));
+        s.applicable = false; // Input Monitoring revoked → VERBA-36 notice instead
+        assert!(!t.observe(s));
+        // Applicable again: a fresh window with full thresholds.
+        start(&mut t, tap(0, 1));
+        assert_full_window_needed_again(&mut t, tap(0, 1));
+    }
+
+    #[test]
+    fn uninstalled_tap_is_never_judged() {
+        let mut t = LivenessTracker::default();
+        let none = TapCounters { installed: false, install_failed: false, events: 0, generation: 0 };
+        assert!(!feed_activity(&mut t, 20, none));
+    }
+
+    #[test]
+    fn failed_tap_installation_is_reported_immediately_when_applicable() {
+        let failed = TapCounters { installed: false, install_failed: true, events: 0, generation: 0 };
+        let mut t = LivenessTracker::default();
+        let mut s = sample(QUIET, failed);
+        s.since_prev_poll = None;
+        assert!(t.observe(s), "no evidence needed: PTT is certainly dead");
+        // Missing grant: the VERBA-36 notice covers it instead.
+        s.applicable = false;
+        assert!(!t.observe(s));
+    }
+
+    #[test]
+    fn bogus_hid_readings_are_not_evidence() {
+        // NaN/inf, negative, a constant 0 (inside the race margin) and values
+        // older than poll interval + margin (≥ 4.0 s) never count.
+        let mut t = LivenessTracker::default();
+        start(&mut t, tap(0, 1));
+        for hid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 4.5, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            assert!(!t.observe(sample(hid, tap(0, 1))));
+        }
+        assert_eq!(evidence(&t), 0);
     }
 
     #[test]
     fn probe_does_not_panic() {
+        // Smoke test only: proves the FFI call links and returns a number. It
+        // cannot verify that the HID signal reflects real key presses.
         let (secs, _secure) = probe();
         assert!(!secs.is_nan());
     }

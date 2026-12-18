@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS — API keys are now stored persistently in the macOS Keychain (VERBA-37):** The Deepgram and Anthropic API keys were lost on every app restart, so Verba asked for them again on each launch. The `keyring` crate (v3) was included without a store feature, which makes its in-memory mock store the default on macOS: `secret_set` reported success, but nothing ever reached the Keychain. `keyring` now enables the `apple-native` feature, so keys are written to the login Keychain under the service `ch.talent-factory.verba`. A fallback can no longer happen silently: a `cargo test` fails if the default store is not persistent, and the `secret_get` / `secret_set` / `secret_delete` commands return an error (shown as a notification) instead of pretending to save. Keys entered before this fix were never persisted and must be entered once more; with the current ad-hoc signature, macOS may ask to confirm Keychain access after each new build.
+
 ## [0.7.1](https://github.com/talent-factory/verba/compare/verba-v0.7.0...verba-v0.7.1) (2026-07-27)
 
 ### Changed

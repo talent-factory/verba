@@ -68,9 +68,9 @@ use tauri::{AppHandle, Emitter};
 /// - `TAP_GENERATION`: bumped when the tap is installed and on every re-arm
 ///   after `TapDisabledBy*`, so the liveness window restarts afterwards.
 /// - `TAP_INSTALLED`: the tap is created, enabled and its run loop is running.
-/// - `TAP_INSTALL_FAILED`: creating the tap or its run-loop source failed. The
-///   one-shot `config:error` banner is often invisible, so the liveness check
-///   turns this into the persistent tray notice as well.
+/// - `TAP_FAILED`: creating the tap or its run-loop source failed, or the tap's
+///   run loop ended. The one-shot `config:error` banner is often invisible, so
+///   the liveness check turns this into the persistent tray notice as well.
 ///
 /// `Relaxed` is enough: the poller only compares each value with its previous
 /// snapshot for inequality, and a momentarily inconsistent snapshot can only
@@ -78,13 +78,14 @@ use tauri::{AppHandle, Emitter};
 static TAP_EVENTS: AtomicU64 = AtomicU64::new(0);
 static TAP_GENERATION: AtomicU64 = AtomicU64::new(0);
 static TAP_INSTALLED: AtomicBool = AtomicBool::new(false);
-static TAP_INSTALL_FAILED: AtomicBool = AtomicBool::new(false);
+static TAP_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Snapshot of the tap counters for the liveness check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TapCounters {
     pub installed: bool,
-    pub install_failed: bool,
+    /// Install failed or the tap thread ended (see `TAP_FAILED`).
+    pub failed: bool,
     pub events: u64,
     pub generation: u64,
 }
@@ -92,7 +93,7 @@ pub(crate) struct TapCounters {
 pub(crate) fn tap_counters() -> TapCounters {
     TapCounters {
         installed: TAP_INSTALLED.load(Ordering::Relaxed),
-        install_failed: TAP_INSTALL_FAILED.load(Ordering::Relaxed),
+        failed: TAP_FAILED.load(Ordering::Relaxed),
         events: TAP_EVENTS.load(Ordering::Relaxed),
         generation: TAP_GENERATION.load(Ordering::Relaxed),
     }
@@ -181,7 +182,7 @@ pub(crate) fn start(app: AppHandle) {
                 eprintln!(
                     "[Verba] Konnte Push-to-Talk-Event-Tap nicht erstellen ({e:?}); nutze Toggle-Alias."
                 );
-                TAP_INSTALL_FAILED.store(true, Ordering::Relaxed);
+                TAP_FAILED.store(true, Ordering::Relaxed);
                 let _ = app.emit(
                     "config:error",
                     format!(
@@ -196,7 +197,7 @@ pub(crate) fn start(app: AppHandle) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("[Verba] Konnte Runloop-Source für Event-Tap nicht erstellen ({e:?}).");
-                TAP_INSTALL_FAILED.store(true, Ordering::Relaxed);
+                TAP_FAILED.store(true, Ordering::Relaxed);
                 let _ = app.emit(
                     "config:error",
                     format!(
@@ -216,8 +217,11 @@ pub(crate) fn start(app: AppHandle) {
         TAP_GENERATION.fetch_add(1, Ordering::Relaxed);
         TAP_INSTALLED.store(true, Ordering::Relaxed);
         CFRunLoop::run_current();
-        // The run loop only returns if the tap thread is ending; the tap is gone.
+        // The run loop only returns if the tap thread is ending; the tap is gone
+        // and PTT is dead — report it like a failed install.
+        eprintln!("[Verba] Push-to-Talk-Event-Tap-Runloop beendet; Push-to-Talk ist aus.");
         TAP_INSTALLED.store(false, Ordering::Relaxed);
+        TAP_FAILED.store(true, Ordering::Relaxed);
     });
 }
 

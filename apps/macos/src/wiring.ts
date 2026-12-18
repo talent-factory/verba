@@ -2,6 +2,7 @@ import { CleanupService, DEFAULT_ACTIVATION, type ApiKeyPrompt, type DetectedSur
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
+import { ResilientSecretStore } from './adapters/resilientSecretStore';
 import { TauriKeyValueStore } from './adapters/keyValueStore';
 import { TauriNotifier } from './adapters/notifier';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
@@ -52,7 +53,11 @@ export async function createDictationController(): Promise<{
 		notifier.warn('Verba: custom Push-to-Talk keys are not supported yet — using right-Command / right-Option.');
 	}
 
-	const secrets = new EnvAwareSecretStore(new TauriSecretStore());
+	// Keychain failures (denied access dialog, locked keychain) are surfaced as a
+	// notification instead of aborting the dictation — see ResilientSecretStore.
+	const secrets = new EnvAwareSecretStore(
+		new ResilientSecretStore(new TauriSecretStore(), (msg) => notifier.error(msg))
+	);
 	const deepgramPrompt: ApiKeyPrompt = () => promptForApiKey('Deepgram API key (dg-…)');
 
 	// NOTE: `transcription.provider` from the config only drives the tray
@@ -109,7 +114,10 @@ export async function createDictationController(): Promise<{
 	};
 
 	const controller = new DictationController({
-		deepgram: { transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal) },
+		deepgram: {
+			prepareApiKey: () => provider.prepareApiKey(),
+			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
+		},
 		cleanup: {
 			// Forward the AbortSignal to core. An abort *before* dispatch is honored
 			// (the SDK won't start a retry); a mid-flight abort is bridged by the

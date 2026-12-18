@@ -41,6 +41,31 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[1].audioPath, '/tmp/rec.wav');
 	});
 
+	test('prepareApiKey resolves the key once and the next transcribe reuses it', async () => {
+		// A failed Keychain save leaves the store empty; the prepared key must
+		// still be used instead of prompting a second time inside transcribe.
+		secretStorage.get.resolves(undefined);
+		invoke.resolves({ text: 'hi' });
+
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(promptForApiKey.calledOnce, true);
+		assert.strictEqual(invoke.firstCall.args[1].apiKey, 'prompted-key');
+	});
+
+	test('a prepared key is consumed by one transcribe only', async () => {
+		invoke.resolves({ text: 'hi' });
+		secretStorage.get.resolves(undefined);
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		secretStorage.get.resolves('stored-key');
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(invoke.secondCall.args[1].apiKey, 'stored-key');
+	});
+
 	test('truncates and forwards glossary terms as keyterms', async () => {
 		invoke.resolves({ text: 'hi' });
 

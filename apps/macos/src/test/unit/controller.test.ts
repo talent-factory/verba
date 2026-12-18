@@ -281,6 +281,39 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.error.called, false);
 	});
 
+	test('API key is prepared outside the transcribe timeout (slow Keychain dialog / key prompt does not discard the recording)', async () => {
+		// The key resolution waits on the user (macOS Keychain access dialog or the
+		// key prompt) for longer than the transcribe timeout; it must not count.
+		const prepareApiKey = sinon.stub().returns(new Promise<void>((resolve) => setTimeout(resolve, 30)));
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript', detectedLanguage: 'en' });
+		const slowKey = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey, transcribe },
+			transcribeTimeoutMs: 10,
+		});
+
+		await dictate(slowKey);
+
+		assert.strictEqual(prepareApiKey.calledOnce, true);
+		assert.strictEqual(prepareApiKey.calledBefore(transcribe), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
+	test('a failed API key preparation surfaces as an error and resets to Idle', async () => {
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const noKey = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey: sinon.stub().rejects(new Error('Deepgram API key required for transcription.')), transcribe },
+		});
+
+		await dictate(noKey);
+
+		assert.strictEqual(transcribe.called, false);
+		assert.strictEqual(deps.notifier.error.calledWithMatch(/API key required/), true);
+		assert.strictEqual(deps.ui.setPhase.calledWith('Idle.'), true);
+	});
+
 	test('init initializes the store', async () => {
 		await controller.init();
 

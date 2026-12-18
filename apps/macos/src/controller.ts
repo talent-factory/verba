@@ -21,7 +21,15 @@ export interface ControllerUi {
  * (same pattern as `DeepgramTauriProvider`). `wiring.ts` builds the real set.
  */
 export interface ControllerDeps {
-	deepgram: { transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }> };
+	deepgram: {
+		/**
+		 * Resolves the API key (Keychain read, possibly a macOS access dialog or the
+		 * key prompt) *before* the transcribe timeout starts, so a slow user answer
+		 * can't time out and discard the recording. Optional for test fakes.
+		 */
+		prepareApiKey?(): Promise<void>;
+		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
+	};
 	cleanup: Pick<CleanupService, 'process'>;
 	notifier: { init(): Promise<void>; info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 	store: { init(): Promise<void> };
@@ -268,6 +276,9 @@ export class DictationController {
 		this.setState('transcribing');
 		try {
 			const wavPath = await this.stopCaptureWithTimeout();
+			// Outside the transcribe timeout: a Keychain access dialog or the key
+			// prompt waits on the user and must not count against the 30s bound.
+			await this.deps.deepgram.prepareApiKey?.();
 			const { text: transcript, detectedLanguage } = await this.withTranscribeTimeout((signal) =>
 				this.deps.deepgram.transcribe(wavPath, signal)
 			);

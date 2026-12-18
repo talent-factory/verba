@@ -30,26 +30,50 @@ fn entry(key: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, key).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn secret_get(key: String) -> Result<Option<String>, String> {
-    match entry(&key)?.get_password() {
+fn get(key: &str) -> Result<Option<String>, String> {
+    match entry(key)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(KeyringError::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-#[tauri::command]
-pub fn secret_set(key: String, value: String) -> Result<(), String> {
-    entry(&key)?.set_password(&value).map_err(|e| e.to_string())
+fn set(key: &str, value: &str) -> Result<(), String> {
+    entry(key)?.set_password(value).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn secret_delete(key: String) -> Result<(), String> {
-    match entry(&key)?.delete_credential() {
+fn delete(key: &str) -> Result<(), String> {
+    match entry(key)?.delete_credential() {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Runs a Keychain call off the main thread. Keychain access can block on the
+/// macOS "allow access" dialog (e.g. after an ad-hoc rebuild changes the code
+/// signature); a sync Tauri command runs on the main thread and would freeze the
+/// event loop (HUD, tray, heartbeat) for as long as that dialog is open.
+async fn off_main<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("keychain task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn secret_get(key: String) -> Result<Option<String>, String> {
+    off_main(move || get(&key)).await
+}
+
+#[tauri::command]
+pub async fn secret_set(key: String, value: String) -> Result<(), String> {
+    off_main(move || set(&key, &value)).await
+}
+
+#[tauri::command]
+pub async fn secret_delete(key: String) -> Result<(), String> {
+    off_main(move || delete(&key)).await
 }
 
 #[cfg(all(test, target_os = "macos"))]

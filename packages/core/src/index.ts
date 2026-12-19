@@ -12,3 +12,5 @@ export * from './cleanupService';
 export * from './transcription';
 export * from './deepgramProvider';
 export * from './config';
+export * from './configObject';
+export * from './glossary';

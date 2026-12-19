@@ -27,12 +27,23 @@ export class TauriHistoryStore {
 		await this.invoke<number | null>('history_insert', { entry, policy: policyOf(cfg) });
 	}
 
-	/** Applies retention now (startup, config change). */
+	/** Applies retention now (startup, config change); skipped while pruning is not allowed. */
 	async prune(): Promise<void> {
-		await this.invoke<number>('history_prune', { policy: policyOf(this.config()) });
+		const cfg = this.config();
+		if (!cfg.pruneAllowed) {
+			console.warn('[Verba] history: config malformed or retention value invalid; not pruning');
+			return;
+		}
+		await this.invoke<number>('history_prune', { policy: policyOf(cfg) });
 	}
 }
 
-function policyOf(cfg: HistoryConfig): { retentionDays: number; maxEntries: number; saveAudio: boolean } {
-	return { retentionDays: cfg.retentionDays, maxEntries: cfg.maxEntries, saveAudio: cfg.saveAudio };
+/**
+ * The policy sent to Rust. Without {@link HistoryConfig.pruneAllowed} the
+ * limits are 0 (= none), so the prune after an insert deletes nothing either.
+ */
+export function policyOf(cfg: HistoryConfig): { retentionDays: number; maxEntries: number; saveAudio: boolean } {
+	return cfg.pruneAllowed
+		? { retentionDays: cfg.retentionDays, maxEntries: cfg.maxEntries, saveAudio: cfg.saveAudio }
+		: { retentionDays: 0, maxEntries: 0, saveAudio: cfg.saveAudio };
 }

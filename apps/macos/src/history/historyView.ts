@@ -7,11 +7,10 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { TauriNotifier } from '../adapters/notifier';
 import type { HistoryEntry, ReinsertOutcome } from './historyEntry';
 import {
-	PAGE_SIZE, SEARCH_DEBOUNCE_MS, LatestOnly, debounce, entryMeta, excerpt, formatTime,
-	moveSelection, reinsertHidesWindow, reinsertMessage,
+	PAGE_SIZE, SEARCH_DEBOUNCE_MS, LatestOnly, debounce, entryMeta, excerpt, formatTime, insertLabel,
+	moveSelection, reinsertMessage, whenSettled,
 } from './historyModel';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -34,9 +33,12 @@ const confirmText = $<HTMLParagraphElement>('confirm-text');
 const confirmYes = $<HTMLButtonElement>('confirm-yes');
 const confirmNo = $<HTMLButtonElement>('confirm-no');
 
-const notifier = new TauriNotifier();
 const latest = new LatestOnly();
 let entries: HistoryEntry[] = [];
+/** The latest search; actions await it ({@link whenSettled}). */
+let inflight: Promise<void> = Promise.resolve();
+/** Where ⌘Enter pastes: the app in front when the window was opened. */
+let targetName: string | null = null;
 let selected = -1;
 let pendingConfirm: (() => Promise<void>) | null = null;
 
@@ -48,7 +50,12 @@ function errText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-async function load(append = false): Promise<void> {
+function load(append = false): Promise<void> {
+	inflight = fetchPage(append);
+	return inflight;
+}
+
+async function fetchPage(append: boolean): Promise<void> {
 	const ticket = latest.next();
 	const offset = append ? entries.length : 0;
 	try {
@@ -94,7 +101,7 @@ function renderDetail(): void {
 	cleaned.textContent = e.cleanedText;
 	raw.textContent = e.rawTranscript;
 	meta.textContent = `${new Date(e.timestamp).toLocaleString('de-CH')} · ${entryMeta(e)}${e.detectedLanguage ? ` · ${e.detectedLanguage}` : ''}`;
-	insertBtn.textContent = `In ${e.targetAppName ?? 'Ziel-App'} einfügen (⌘↩)`;
+	insertBtn.textContent = insertLabel(targetName);
 }
 
 async function copySelected(): Promise<void> {
@@ -114,9 +121,7 @@ async function insertSelected(): Promise<void> {
 	try {
 		const outcome = await invoke<ReinsertOutcome>('history_reinsert', { id: e.id });
 		const msg = reinsertMessage(outcome);
-		if (msg) {
-			if (reinsertHidesWindow(outcome)) { notifier.warn(msg); } else { setStatus(msg); }
-		}
+		if (msg) { setStatus(msg); }
 	} catch (err) {
 		setStatus(`Einfügen fehlgeschlagen: ${errText(err)}`);
 	}
@@ -190,18 +195,31 @@ document.addEventListener('keydown', (ev) => {
 		render();
 	} else if (ev.key === 'Enter') {
 		ev.preventDefault();
+		const insert = ev.metaKey;
+		// Act on the result of what was typed, not on the list shown before it.
 		searchSoon.flush();
-		void (ev.metaKey ? insertSelected() : copySelected());
+		void whenSettled(() => inflight).then(() => (insert ? insertSelected() : copySelected()));
 	}
 });
 
 void listen('history:changed', () => { void load(); });
+async function loadTarget(): Promise<void> {
+	try {
+		targetName = await invoke<string | null>('history_target_app');
+	} catch {
+		targetName = null;
+	}
+	renderDetail();
+}
+
 void listen('history:opened', () => {
 	search.value = '';
 	closeConfirm();
 	setStatus('');
+	void loadTarget();
 	void load();
 	search.focus();
 });
 
+void loadTarget();
 void load();

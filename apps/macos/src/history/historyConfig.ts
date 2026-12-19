@@ -16,6 +16,13 @@ export interface HistoryConfig {
 	maxEntries: number;
 	/** Also keep each recording's audio. Opt-in (privacy). */
 	saveAudio: boolean;
+	/**
+	 * Whether retention may delete anything. `false` when the config file was
+	 * malformed or a retention key held an invalid value: the defaults then
+	 * stand in for a value the user did set (e.g. `retentionDays: 0` = keep
+	 * forever), and pruning with them would delete history irrecoverably.
+	 */
+	pruneAllowed: boolean;
 }
 
 export const DEFAULT_HISTORY_CONFIG: HistoryConfig = {
@@ -23,6 +30,7 @@ export const DEFAULT_HISTORY_CONFIG: HistoryConfig = {
 	retentionDays: 90,
 	maxEntries: 5000,
 	saveAudio: false,
+	pruneAllowed: true,
 };
 
 /** Same bounds as the VS Code `verba.history.maxEntries` setting. */
@@ -39,10 +47,18 @@ function int(v: unknown, def: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, Math.floor(v)));
 }
 
+/** Absent, or a usable number: anything else means the user's intent is unknown. */
+function validRetentionValue(v: unknown): boolean {
+	return v === undefined || (typeof v === 'number' && Number.isFinite(v));
+}
+
 /** Resolves `history.*` with per-key fallback to the defaults (never throws). */
 export function resolveHistoryConfig(provider: ConfigProvider): HistoryConfig {
 	const d = DEFAULT_HISTORY_CONFIG;
+	const pruneAllowed = validRetentionValue(provider.get<unknown>('history.retentionDays', undefined))
+		&& validRetentionValue(provider.get<unknown>('history.maxEntries', undefined));
 	return {
+		pruneAllowed,
 		enabled: bool(provider.get<unknown>('history.enabled', d.enabled), d.enabled),
 		retentionDays: int(provider.get<unknown>('history.retentionDays', d.retentionDays), d.retentionDays, 0, MAX_RETENTION_DAYS),
 		maxEntries: int(provider.get<unknown>('history.maxEntries', d.maxEntries), d.maxEntries, MIN_ENTRIES, MAX_ENTRIES),

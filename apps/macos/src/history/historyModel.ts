@@ -46,20 +46,43 @@ export function entryMeta(e: HistoryEntry): string {
 
 /** Whether the window was hidden by this re-insert (focus went back to the target). */
 export function reinsertHidesWindow(outcome: ReinsertOutcome): boolean {
-	return outcome === 'pasted' || outcome === 'secure-input';
+	return outcome === 'pasted' || outcome === 'secure-input' || outcome === 'paste-failed';
 }
 
 /**
- * Message after a re-insert, `null` if none is needed. When the window was
- * hidden ({@link reinsertHidesWindow}) it has to go out as a notification.
+ * Status line for the (still visible) window after a re-insert, `null` if
+ * none. Outcomes that hid the window ({@link reinsertHidesWindow}) were
+ * already reported by a native notification (`history_cmd.rs`).
  */
 export function reinsertMessage(outcome: ReinsertOutcome): string | null {
 	switch (outcome) {
-		case 'pasted': return null;
-		case 'secure-input': return 'Verba: Secure Input hat das Einfügen blockiert – Text liegt in der Zwischenablage, ⌘V drücken.';
+		case 'pasted':
+		case 'secure-input':
+		case 'paste-failed': return null;
 		case 'copied': return 'Keine Ziel-App bekannt – Text in die Zwischenablage kopiert.';
 		case 'needs-accessibility': return 'Bedienungshilfen-Freigabe fehlt – Text in die Zwischenablage kopiert.';
 		case 'focus-lost': return 'Die Ziel-App liess sich nicht aktivieren – nichts eingefügt, Text in die Zwischenablage kopiert.';
+	}
+}
+
+/**
+ * Label of the insert button. Names the app ⌘Enter really pastes into (the
+ * one in front when the window was opened), not the entry's original app.
+ */
+export function insertLabel(targetName: string | null): string {
+	return targetName ? `In ${targetName} einfügen (⌘↩)` : 'Einfügen (⌘↩)';
+}
+
+/**
+ * Waits until the search in flight has settled, including any search that
+ * started while waiting, so an action acts on the list for the current query.
+ * `current` returns the promise of the latest search.
+ */
+export async function whenSettled(current: () => Promise<void>): Promise<void> {
+	for (;;) {
+		const p = current();
+		await p;
+		if (p === current()) { return; }
 	}
 }
 

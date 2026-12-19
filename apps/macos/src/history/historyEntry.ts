@@ -55,4 +55,4 @@ export interface HistoryEntry {
 }
 
 /** Outcome of `history_reinsert`. */
-export type ReinsertOutcome = 'pasted' | 'secure-input' | 'copied' | 'needs-accessibility' | 'focus-lost';
+export type ReinsertOutcome = 'pasted' | 'secure-input' | 'paste-failed' | 'copied' | 'needs-accessibility' | 'focus-lost';

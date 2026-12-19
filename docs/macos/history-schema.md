@@ -60,4 +60,7 @@ WHERE entries_fts MATCH '"glossar"' ORDER BY h.created_at DESC LIMIT 20;
 Deleting ("Alles löschen…" in the history window) removes the database files
 and the audio directory. Single deletions remove the text from the full-text
 index (FTS5 `secure-delete`), overwrite the freed pages (`PRAGMA secure_delete`)
-and truncate the WAL.
+and truncate the WAL. While a reader keeps a read transaction open, SQLite
+cannot truncate the WAL: the app then retries after its next write and at its
+next start. **Readers should keep read transactions short** and close the
+connection when idle, or deleted text can stay in `history.sqlite-wal` until then.

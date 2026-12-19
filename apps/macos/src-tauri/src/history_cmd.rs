@@ -8,11 +8,14 @@
 //! then may ⌘V fire. Doing that from a WebView that is about to be hidden would
 //! depend on its throttled IPC (see heartbeat.rs). If focus cannot be handed
 //! back, nothing is pasted: the text goes to the clipboard and the window stays.
+//! Anything that goes wrong *after* the window is hidden is reported by a
+//! notification from here, never through the hidden WebView.
 
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::history::{Entry, HistoryState, NewEntry};
 use crate::paste::PasteOutcome;
@@ -24,10 +27,32 @@ pub const EVENT_CHANGED: &str = "history:changed";
 /// Emitted when the window is opened, so it resets and focuses the search field.
 pub const EVENT_OPENED: &str = "history:opened";
 
-/// The app that was frontmost when the history window was opened: the
-/// re-insert target (`None` if there was none, or it was Verba itself).
+/// The re-insert target: the app that was frontmost when the history window
+/// was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReinsertTarget {
+    pub pid: i32,
+    pub name: Option<String>,
+}
+
+/// The current re-insert target (`None` if there was none, or it was Verba).
 #[derive(Default)]
-pub struct HistoryWindowState(pub Mutex<Option<i32>>);
+pub struct HistoryWindowState(pub Mutex<Option<ReinsertTarget>>);
+
+/// The target after the tray opened the window again. Another app in front
+/// becomes the new target; with Verba in front (`None`) an already visible
+/// window keeps its target, because the user is just re-opening it.
+fn next_target(
+    window_visible: bool,
+    current: Option<ReinsertTarget>,
+    frontmost: Option<ReinsertTarget>,
+) -> Option<ReinsertTarget> {
+    match frontmost {
+        Some(app) => Some(app),
+        None if window_visible => current,
+        None => None,
+    }
+}
 
 /// Retention/limits from the macOS config (resolved in `verbaConfig.ts`).
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -116,41 +141,50 @@ pub async fn history_insert(
     Ok(Some(id))
 }
 
-#[tauri::command]
-pub fn history_search(
-    state: tauri::State<HistoryState>,
-    query: String,
-    limit: u32,
-    offset: u32,
-) -> Result<Vec<Entry>, String> {
-    state.with(|db| db.search(&query, limit, offset))
+/// Runs `f` on the store off the main thread: the store's mutex and SQLite's
+/// busy timeout (a reader can pin the WAL for up to 2s) must never block the
+/// UI thread, which plain sync commands run on.
+async fn on_store<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce(&HistoryState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&*history_state(&handle)?))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn history_delete(app: AppHandle, state: tauri::State<HistoryState>, id: i64) -> Result<bool, String> {
-    let deleted = state.with(|db| db.delete(id))?;
+pub async fn history_search(app: AppHandle, query: String, limit: u32, offset: u32) -> Result<Vec<Entry>, String> {
+    on_store(&app, move |s| s.with(|db| db.search(&query, limit, offset))).await
+}
+
+#[tauri::command]
+pub async fn history_delete(app: AppHandle, id: i64) -> Result<bool, String> {
+    let deleted = on_store(&app, move |s| s.with(|db| db.delete(id))).await?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(deleted)
 }
 
 /// Applies retention now (startup, after a config change).
 #[tauri::command]
-pub fn history_prune(state: tauri::State<HistoryState>, policy: HistoryPolicy) -> Result<usize, String> {
-    state.with(|db| db.prune(now_ms(), policy.retention_days, policy.max_entries))
+pub async fn history_prune(app: AppHandle, policy: HistoryPolicy) -> Result<usize, String> {
+    on_store(&app, move |s| s.with(|db| db.prune(now_ms(), policy.retention_days, policy.max_entries))).await
 }
 
 /// Deletes the whole history: entries, database files and stored audio.
 #[tauri::command]
-pub fn history_clear(app: AppHandle, state: tauri::State<HistoryState>) -> Result<(), String> {
-    state.clear_all()?;
+pub async fn history_clear(app: AppHandle) -> Result<(), String> {
+    let result = on_store(&app, |s| s.clear_all()).await;
+    // Also after a failure: the list may have changed (store reopened).
     let _ = app.emit(EVENT_CHANGED, ());
-    Ok(())
+    result
 }
 
 /// Deletes every stored recording, keeps the text.
 #[tauri::command]
-pub fn history_delete_audio(app: AppHandle, state: tauri::State<HistoryState>) -> Result<(), String> {
-    state.with(|db| db.delete_all_audio())?;
+pub async fn history_delete_audio(app: AppHandle) -> Result<(), String> {
+    on_store(&app, |s| s.with(|db| db.delete_all_audio())).await?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())
 }
@@ -170,8 +204,18 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
 /// Copies an entry's cleaned text to the clipboard.
 #[tauri::command]
-pub fn history_copy(app: AppHandle, id: i64) -> Result<(), String> {
-    copy_to_clipboard(&cleaned_text_of(&app, id)?)
+pub async fn history_copy(app: AppHandle, id: i64) -> Result<(), String> {
+    let text = on_store(&app, move |s| {
+        s.with(|db| db.get(id))?.map(|e| e.cleaned_text).ok_or_else(|| format!("history entry {id} not found"))
+    })
+    .await?;
+    copy_to_clipboard(&text)
+}
+
+/// Display name of the current re-insert target, for the window's button.
+#[tauri::command]
+pub fn history_target_app(state: tauri::State<HistoryWindowState>) -> Option<String> {
+    state.0.lock().ok().and_then(|g| g.as_ref().and_then(|t| t.name.clone()))
 }
 
 /// What [`history_reinsert`] did.
@@ -180,8 +224,12 @@ pub fn history_copy(app: AppHandle, id: i64) -> Result<(), String> {
 pub enum ReinsertOutcome {
     /// Focus handed back, window hidden, text pasted.
     Pasted,
-    /// Focus handed back, window hidden; Secure Input blocked ⌘V, text on the clipboard.
+    /// Focus handed back, window hidden; Secure Input blocked ⌘V, text on the
+    /// clipboard. Reported by a notification.
     SecureInput,
+    /// Focus handed back, window hidden; the paste failed. The text was put on
+    /// the clipboard if possible. Reported by a notification.
+    PasteFailed,
     /// No target app known: copied, window stays.
     Copied,
     /// No Accessibility permission: copied, window stays.
@@ -197,7 +245,12 @@ pub(crate) trait ReinsertPorts {
     fn hide_window(&mut self);
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String>;
     fn copy(&mut self, text: &str) -> Result<(), String>;
+    /// A system notification: the only channel once the window is hidden.
+    fn notify(&mut self, body: &str);
 }
+
+const MSG_SECURE_INPUT: &str =
+    "Secure Input hat das Einfügen blockiert – Text liegt in der Zwischenablage, ⌘V drücken.";
 
 /// The re-insert sequence: never ⌘V unless the target app is really in front.
 pub(crate) fn reinsert(
@@ -219,10 +272,23 @@ pub(crate) fn reinsert(
         return Ok(ReinsertOutcome::FocusLost);
     }
     ports.hide_window();
-    Ok(match ports.paste(text)? {
-        PasteOutcome::Pasted => ReinsertOutcome::Pasted,
-        PasteOutcome::SecureInput => ReinsertOutcome::SecureInput,
-    })
+    // From here on the window is hidden: report through notifications only.
+    match ports.paste(text) {
+        Ok(PasteOutcome::Pasted) => Ok(ReinsertOutcome::Pasted),
+        Ok(PasteOutcome::SecureInput) => {
+            ports.notify(MSG_SECURE_INPUT);
+            Ok(ReinsertOutcome::SecureInput)
+        }
+        Err(e) => {
+            eprintln!("[Verba] history: re-insert paste failed: {e}");
+            let msg = match ports.copy(text) {
+                Ok(()) => "Einfügen fehlgeschlagen – Text liegt in der Zwischenablage, ⌘V drücken.".to_string(),
+                Err(copy_err) => format!("Einfügen fehlgeschlagen ({e}); auch Kopieren ging nicht: {copy_err}"),
+            };
+            ports.notify(&msg);
+            Ok(ReinsertOutcome::PasteFailed)
+        }
+    }
 }
 
 struct NativeReinsert<'a> {
@@ -245,6 +311,11 @@ impl ReinsertPorts for NativeReinsert<'_> {
     fn copy(&mut self, text: &str) -> Result<(), String> {
         copy_to_clipboard(text)
     }
+    fn notify(&mut self, body: &str) {
+        if let Err(e) = self.app.notification().builder().title("Verba").body(body).show() {
+            eprintln!("[Verba] history: notification failed: {e}");
+        }
+    }
 }
 
 fn hide_window(app: &AppHandle) {
@@ -257,14 +328,29 @@ fn hide_window(app: &AppHandle) {
 
 fn target_pid(app: &AppHandle) -> Option<i32> {
     app.try_state::<HistoryWindowState>()
-        .and_then(|s| s.0.lock().ok().and_then(|g| *g))
+        .and_then(|s| s.0.lock().ok().and_then(|g| g.as_ref().map(|t| t.pid)))
+}
+
+/// The frontmost app as a re-insert target, `None` if there is none or it is Verba.
+fn frontmost_target() -> Option<ReinsertTarget> {
+    let pid = crate::focus::frontmost_app_pid()?;
+    use objc2_app_kit::NSRunningApplication;
+    let name = objc2::rc::autoreleasepool(|_| {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|a| a.localizedName())
+            .map(|n| n.to_string())
+    });
+    Some(ReinsertTarget { pid, name })
 }
 
 /// Pastes an entry's cleaned text into the app that was frontmost when the
 /// history window was opened (see module docs for the order of steps).
 #[tauri::command]
 pub async fn history_reinsert(app: AppHandle, id: i64) -> Result<ReinsertOutcome, String> {
-    let text = cleaned_text_of(&app, id)?;
+    let handle = app.clone();
+    let text = tauri::async_runtime::spawn_blocking(move || cleaned_text_of(&handle, id))
+        .await
+        .map_err(|e| e.to_string())??;
     let target = target_pid(&app);
     tauri::async_runtime::spawn_blocking(move || reinsert(&mut NativeReinsert { app: &app }, &text, target))
         .await
@@ -289,15 +375,17 @@ pub(crate) async fn close_window(app: AppHandle) {
 }
 
 /// Opens the history window (tray). Records the frontmost app *before*
-/// showing it: that is where a re-insert goes.
+/// showing it: that is where a re-insert goes (see [`next_target`]).
 pub(crate) fn open_window(app: &AppHandle) {
-    let pid = crate::focus::frontmost_app_pid();
+    let window = app.get_webview_window(WINDOW);
+    let visible = window.as_ref().and_then(|w| w.is_visible().ok()).unwrap_or(false);
+    let frontmost = frontmost_target();
     if let Some(state) = app.try_state::<HistoryWindowState>() {
         if let Ok(mut g) = state.0.lock() {
-            *g = pid;
+            *g = next_target(visible, g.take(), frontmost);
         }
     }
-    match app.get_webview_window(WINDOW) {
+    match window {
         Some(w) => {
             let _ = w.show();
             let _ = w.set_focus();
@@ -316,6 +404,7 @@ mod tests {
         accessibility: bool,
         restore_ok: bool,
         paste_result: Option<PasteOutcome>,
+        copy_fails: bool,
         calls: Vec<String>,
     }
 
@@ -337,7 +426,10 @@ mod tests {
         }
         fn copy(&mut self, text: &str) -> Result<(), String> {
             self.calls.push(format!("copy:{text}"));
-            Ok(())
+            if self.copy_fails { Err("no clipboard".into()) } else { Ok(()) }
+        }
+        fn notify(&mut self, body: &str) {
+            self.calls.push(format!("notify:{body}"));
         }
     }
 
@@ -374,15 +466,46 @@ mod tests {
     }
 
     #[test]
-    fn secure_input_is_reported() {
+    fn secure_input_after_hiding_is_notified() {
         let mut f = Fake { paste_result: Some(PasteOutcome::SecureInput), ..ready() };
         assert_eq!(reinsert(&mut f, "hi", Some(1)).unwrap(), ReinsertOutcome::SecureInput);
+        assert_eq!(f.calls.last().unwrap(), &format!("notify:{MSG_SECURE_INPUT}"));
     }
 
     #[test]
-    fn paste_error_propagates() {
+    fn a_paste_error_after_hiding_copies_and_notifies() {
         let mut f = Fake { paste_result: None, ..ready() };
-        assert!(reinsert(&mut f, "hi", Some(1)).is_err());
+        assert_eq!(reinsert(&mut f, "hi", Some(1)).unwrap(), ReinsertOutcome::PasteFailed);
+        assert_eq!(&f.calls[..4], ["ax", "restore:1", "hide", "paste:hi"]);
+        assert_eq!(f.calls[4], "copy:hi");
+        assert!(f.calls[5].starts_with("notify:Einfügen fehlgeschlagen – Text liegt in der Zwischenablage"));
+    }
+
+    #[test]
+    fn a_paste_and_copy_error_after_hiding_still_notifies() {
+        let mut f = Fake { paste_result: None, copy_fails: true, ..ready() };
+        assert_eq!(reinsert(&mut f, "hi", Some(1)).unwrap(), ReinsertOutcome::PasteFailed);
+        assert!(f.calls.last().unwrap().contains("auch Kopieren ging nicht"));
+    }
+
+    fn target(pid: i32, name: &str) -> Option<ReinsertTarget> {
+        Some(ReinsertTarget { pid, name: Some(name.into()) })
+    }
+
+    #[test]
+    fn reopening_a_visible_window_from_verba_keeps_the_target() {
+        assert_eq!(next_target(true, target(1, "TextEdit"), None), target(1, "TextEdit"));
+    }
+
+    #[test]
+    fn another_app_in_front_becomes_the_new_target() {
+        assert_eq!(next_target(true, target(1, "TextEdit"), target(2, "Slack")), target(2, "Slack"));
+        assert_eq!(next_target(false, target(1, "TextEdit"), target(2, "Slack")), target(2, "Slack"));
+    }
+
+    #[test]
+    fn opening_a_hidden_window_from_verba_has_no_target() {
+        assert_eq!(next_target(false, target(1, "TextEdit"), None), None);
     }
 
     #[test]
@@ -403,6 +526,7 @@ mod tests {
     #[test]
     fn outcomes_serialize_kebab_case() {
         assert_eq!(serde_json::to_string(&ReinsertOutcome::FocusLost).unwrap(), "\"focus-lost\"");
+        assert_eq!(serde_json::to_string(&ReinsertOutcome::PasteFailed).unwrap(), "\"paste-failed\"");
         assert_eq!(serde_json::to_string(&ReinsertOutcome::NeedsAccessibility).unwrap(), "\"needs-accessibility\"");
     }
 

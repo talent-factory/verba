@@ -8,7 +8,8 @@
 //!   `PRAGMA user_version`; external readers use the stable view `history_v1`.
 //! - **Privacy:** deleted text is removed from the FTS index (FTS5
 //!   `secure-delete`) and its pages overwritten (`PRAGMA secure_delete`), and
-//!   the WAL is truncated after deletes; "clear all" removes the database files (`-wal`/`-shm` included) and every stored
+//!   the WAL is truncated after deletes (if a reader pins it, retried after
+//!   the next write and at the next open); "clear all" removes the database files (`-wal`/`-shm` included) and every stored
 //!   audio file. Audio is only copied here when the user enabled
 //!   `history.saveAudio`; files are removed explicitly (SQL triggers can't).
 //! - **Policy lives in the frontend:** retention/limits/enabled come from the
@@ -205,6 +206,10 @@ pub struct HistoryDb {
     dir: PathBuf,
     /// The DB was written by a newer Verba: read, but never write.
     read_only: bool,
+    /// A delete happened but the WAL could not be truncated (a reader held
+    /// it): deleted text may still sit in `-wal`. Retried after every write
+    /// and at the next open.
+    wal_dirty: bool,
 }
 
 impl HistoryDb {
@@ -224,7 +229,16 @@ impl HistoryDb {
             conn.execute_batch(&format!("BEGIN; {MIGRATION_V1} PRAGMA user_version = 1; COMMIT;"))
                 .map_err(err)?;
         }
-        Ok(Self { conn, dir: dir.to_path_buf(), read_only })
+        let mut db = Self { conn, dir: dir.to_path_buf(), read_only, wal_dirty: false };
+        // A WAL left over from a run whose truncation failed may still hold
+        // deleted text: fold it back now.
+        db.checkpoint();
+        Ok(db)
+    }
+
+    /// Whether deleted text may still be in the WAL (see [`Self::checkpoint`]).
+    pub fn wal_dirty(&self) -> bool {
+        self.wal_dirty
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -280,6 +294,9 @@ impl HistoryDb {
                 Err(e) => eprintln!("[Verba] history: could not keep the recording for entry {id}: {e}"),
             }
         }
+        if self.wal_dirty {
+            self.checkpoint();
+        }
         Ok(id)
     }
 
@@ -307,7 +324,7 @@ impl HistoryDb {
         for f in files {
             self.remove_audio_file(&f);
         }
-        if n > 0 {
+        if n > 0 || self.wal_dirty {
             self.checkpoint();
         }
         Ok(n)
@@ -327,11 +344,30 @@ impl HistoryDb {
     }
 
     /// Folds the WAL back into the DB and truncates it, so deleted text does
-    /// not linger in `-wal`.
-    fn checkpoint(&self) {
-        if let Err(e) = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-            eprintln!("[Verba] history: WAL checkpoint failed: {e}");
-        }
+    /// not linger in `-wal`. While another connection reads (an external
+    /// reader), SQLite cannot truncate and reports `busy`: then the WAL is
+    /// marked dirty and the checkpoint is retried after the next write and at
+    /// the next open. Returns whether the WAL is clean now.
+    fn checkpoint(&mut self) -> bool {
+        // Row: (busy, frames in the WAL, frames checkpointed).
+        let row = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        });
+        let clean = match row {
+            Ok((0, _, _)) => true,
+            Ok((_, log, done)) => {
+                eprintln!(
+                    "[Verba] history: WAL not truncated, a reader holds it ({done}/{log} frames); retrying after the next write"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!("[Verba] history: WAL checkpoint failed: {e}");
+                false
+            }
+        };
+        self.wal_dirty = !clean;
+        clean
     }
 
     pub fn delete(&mut self, id: i64) -> Result<bool, String> {
@@ -438,6 +474,18 @@ pub struct HistoryState {
     pub db: Mutex<Option<HistoryDb>>,
 }
 
+/// After a failed "clear all", reopen whatever is left in `dir`, so history
+/// keeps working instead of staying unavailable until the next launch.
+fn reopen_after_failed_clear(dir: &Path, e: String) -> (Option<HistoryDb>, String) {
+    match HistoryDb::open(dir) {
+        Ok(db) => (Some(db), e),
+        Err(open_err) => {
+            eprintln!("[Verba] history: reopening after a failed clear failed: {open_err}");
+            (None, e)
+        }
+    }
+}
+
 impl HistoryState {
     /// Opens the store; on failure logs and keeps history disabled (the app
     /// still starts).
@@ -463,12 +511,17 @@ impl HistoryState {
     pub fn clear_all(&self) -> Result<(), String> {
         let mut guard = self.db.lock().map_err(|_| "history state poisoned".to_string())?;
         let db = guard.take().ok_or_else(|| "history is unavailable".to_string())?;
+        let dir = db.dir.clone();
         match db.clear_all() {
             Ok(fresh) => {
                 *guard = Some(fresh);
                 Ok(())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                let (db, e) = reopen_after_failed_clear(&dir, e);
+                *guard = db;
+                Err(e)
+            }
         }
     }
 }
@@ -631,6 +684,37 @@ mod tests {
         assert!(!files_contain(&dir, b"Passwort zqxjvwk"), "deleted text still in the DB/WAL file");
         assert!(!files_contain(&dir, b"zqx"), "a trigram of deleted text is still in the DB/WAL file");
         assert_eq!(db.search("harmless", 10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reader_blocking_the_wal_truncation_is_retried_after_the_next_write() {
+        let dir = tmp();
+        let mut db = HistoryDb::open(&dir).unwrap();
+        let id = db.insert(&entry(1, "zqxjvwk", "Passwort zqxjvwk"), None).unwrap();
+        // An external reader inside a read transaction pins the WAL.
+        let reader = Connection::open_with_flags(dir.join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let _: i64 = reader.query_row("SELECT count(*) FROM entries", [], |r| r.get(0)).unwrap();
+        db.conn.busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+        db.delete(id).unwrap();
+        assert!(db.wal_dirty(), "a pinned WAL must be reported, not ignored");
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        db.insert(&entry(2, "later", "later"), None).unwrap();
+        assert!(!db.wal_dirty());
+        assert!(!files_contain(&dir, b"Passwort zqxjvwk"));
+    }
+
+    #[test]
+    fn a_failed_clear_all_keeps_history_usable() {
+        let dir = tmp();
+        let state = HistoryState::open(Some(dir.clone()));
+        state.with(|db| db.insert(&entry(1, "a", "alpha"), None)).unwrap();
+        // A plain file where the audio *directory* is expected makes the clear fail.
+        std::fs::write(dir.join(AUDIO_DIR), b"not a dir").unwrap();
+        assert!(state.clear_all().is_err());
+        state.with(|db| db.insert(&entry(2, "b", "beta"), None)).unwrap();
+        assert_eq!(state.with(|db| db.search("beta", 10, 0)).unwrap().len(), 1);
     }
 
     #[test]

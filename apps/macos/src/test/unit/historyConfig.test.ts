@@ -7,22 +7,29 @@ const resolve = (obj: Record<string, unknown>) => resolveHistoryConfig(new Objec
 
 suite('resolveHistoryConfig (VERBA-13)', () => {
 	test('defaults: on, 90 days, 5000 entries, no audio', () => {
-		assert.deepStrictEqual(resolve({}), { enabled: true, retentionDays: 90, maxEntries: 5000, saveAudio: false });
+		assert.deepStrictEqual(resolve({}), { enabled: true, retentionDays: 90, maxEntries: 5000, saveAudio: false, pruneAllowed: true });
 		assert.deepStrictEqual(resolve({}), DEFAULT_HISTORY_CONFIG);
 	});
 
 	test('reads valid values', () => {
 		assert.deepStrictEqual(
 			resolve({ history: { enabled: false, retentionDays: 0, maxEntries: 20, saveAudio: true } }),
-			{ enabled: false, retentionDays: 0, maxEntries: 20, saveAudio: true },
+			{ enabled: false, retentionDays: 0, maxEntries: 20, saveAudio: true, pruneAllowed: true },
 		);
 	});
 
 	test('wrong types fall back per key', () => {
 		assert.deepStrictEqual(
 			resolve({ history: { enabled: 'no', retentionDays: '30', maxEntries: null, saveAudio: 'true' } }),
-			DEFAULT_HISTORY_CONFIG,
+			{ ...DEFAULT_HISTORY_CONFIG, pruneAllowed: false },
 		);
+	});
+
+	test('an invalid retention value forbids pruning; other wrong keys do not', () => {
+		assert.strictEqual(resolve({ history: { retentionDays: '0' } }).pruneAllowed, false);
+		assert.strictEqual(resolve({ history: { maxEntries: 'many' } }).pruneAllowed, false);
+		assert.strictEqual(resolve({ history: { saveAudio: 'yes', enabled: 1 } }).pruneAllowed, true);
+		assert.strictEqual(resolve({ history: { retentionDays: -5 } }).pruneAllowed, true);
 	});
 
 	test('numbers are clamped and floored', () => {
@@ -41,6 +48,8 @@ suite('resolveHistoryConfig (VERBA-13)', () => {
 		const ok = await loadConfig(sinon.stub().resolves(JSON.stringify({ history: { saveAudio: true } })));
 		assert.strictEqual(ok.history.saveAudio, true);
 		const bad = await loadConfig(sinon.stub().resolves('{ nope'));
-		assert.deepStrictEqual(bad.history, DEFAULT_HISTORY_CONFIG);
+		assert.deepStrictEqual(bad.history, { ...DEFAULT_HISTORY_CONFIG, pruneAllowed: false });
+		const unreadable = await loadConfig(sinon.stub().rejects(new Error('io')));
+		assert.strictEqual(unreadable.history.pruneAllowed, false);
 	});
 });

@@ -53,6 +53,7 @@ export async function loadConfig(
 	onMalformed?: (err: unknown) => void,
 ): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
+	let malformed = false;
 	try {
 		const parsed: unknown = JSON.parse(await readConfig());
 		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -60,10 +61,14 @@ export async function loadConfig(
 		}
 	} catch (err) {
 		console.warn('[Verba] Could not read/parse config; using defaults:', err);
+		malformed = true;
 		onMalformed?.(err);
 	}
 	const provider = new ObjectConfigProvider(obj);
-	return { ...resolveConfig(provider), history: resolveHistoryConfig(provider) };
+	const history = resolveHistoryConfig(provider);
+	// Defaults stand in for a file we could not read: never prune with them.
+	if (malformed) { history.pruneAllowed = false; }
+	return { ...resolveConfig(provider), history };
 }
 
 /** The mutable sinks a resolved config is applied to at runtime. */

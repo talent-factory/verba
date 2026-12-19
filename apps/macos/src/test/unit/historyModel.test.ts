@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import type { HistoryEntry } from '../../history/historyEntry';
 import {
-	LatestOnly, debounce, entryMeta, excerpt, formatTime, moveSelection, reinsertHidesWindow, reinsertMessage,
+	LatestOnly, debounce, entryMeta, excerpt, formatTime, insertLabel, moveSelection, reinsertHidesWindow, reinsertMessage,
+	whenSettled,
 } from '../../history/historyModel';
 
 function entry(over: Partial<HistoryEntry> = {}): HistoryEntry {
@@ -37,16 +38,37 @@ suite('historyModel (VERBA-13)', () => {
 		assert.strictEqual(entryMeta(entry({ targetAppName: null, delivery: 'shown' })), 'com.apple.TextEdit · Commit Message · nur angezeigt');
 	});
 
-	test('reinsert outcomes: only pasted is silent; hidden-window outcomes are flagged', () => {
-		assert.strictEqual(reinsertMessage('pasted'), null);
-		for (const o of ['secure-input', 'copied', 'needs-accessibility', 'focus-lost'] as const) {
+	test('reinsert outcomes: hidden-window outcomes get no status line (Rust notifies), the others do', () => {
+		for (const o of ['pasted', 'secure-input', 'paste-failed'] as const) {
+			assert.strictEqual(reinsertHidesWindow(o), true, o);
+			assert.strictEqual(reinsertMessage(o), null, o);
+		}
+		for (const o of ['copied', 'needs-accessibility', 'focus-lost'] as const) {
+			assert.strictEqual(reinsertHidesWindow(o), false, o);
 			assert.ok(reinsertMessage(o), o);
 		}
 		assert.match(reinsertMessage('focus-lost') ?? '', /nichts eingefügt/);
-		assert.strictEqual(reinsertHidesWindow('pasted'), true);
-		assert.strictEqual(reinsertHidesWindow('secure-input'), true);
-		assert.strictEqual(reinsertHidesWindow('focus-lost'), false);
-		assert.strictEqual(reinsertHidesWindow('copied'), false);
+	});
+
+	test('insert button names the real re-insert target, not the entry app', () => {
+		assert.strictEqual(insertLabel('Slack'), 'In Slack einfügen (⌘↩)');
+		assert.strictEqual(insertLabel(null), 'Einfügen (⌘↩)');
+	});
+
+	test('whenSettled waits for the latest search, also one started while waiting', async () => {
+		const log: string[] = [];
+		let resolveFirst!: () => void;
+		let current: Promise<void> = new Promise<void>((r) => { resolveFirst = r; }).then(() => { log.push('first'); });
+		let resolveSecond!: () => void;
+		const done = whenSettled(() => current).then(() => { log.push('acted'); });
+		// A newer search starts while the first is still running.
+		current = new Promise<void>((r) => { resolveSecond = r; }).then(() => { log.push('second'); });
+		resolveFirst();
+		await new Promise((r) => setTimeout(r, 0));
+		assert.deepStrictEqual(log, ['first'], 'must not act before the newer search settled');
+		resolveSecond();
+		await done;
+		assert.deepStrictEqual(log, ['first', 'second', 'acted']);
 	});
 
 	test('moveSelection clamps and starts from the ends', () => {

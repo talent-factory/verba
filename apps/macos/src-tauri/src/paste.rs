@@ -131,6 +131,11 @@ impl TextClipboard for Clipboard {
 }
 
 pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
+    // VERBA-46: while a menu Verba opened is open, the synthetic ⌘V would go to
+    // the menu, not the target app (e.g. a recording stopped with the menu open).
+    if !crate::menu_shortcut::wait_until_menu_closed(std::time::Duration::from_secs(60)) {
+        return Err("Paste failed: the Verba menu is still open".to_string());
+    }
     let mut clipboard =
         Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
     let secure_input = secure_event_input_enabled();

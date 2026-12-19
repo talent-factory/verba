@@ -14,7 +14,7 @@ async function main(): Promise<void> {
 	// a modifier-only combination is detected by the Rust event tap, a classic
 	// shortcut is registered here. Independent of the dictation hotkey below.
 	const menuShortcut = new MenuShortcutBinding({
-		setModifiers: (modifiers) => invoke<void>('set_menu_shortcut', { modifiers, holdThresholdMs: holdThresholdMs() }),
+		setModifiers: (modifiers) => invoke<void>('set_menu_shortcut', { modifiers, holdThresholdMs }),
 		register: (accelerator, onPress) => register(accelerator, (event) => {
 			if (event.state === 'Pressed') { onPress(); }
 		}),

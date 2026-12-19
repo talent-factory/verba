@@ -409,22 +409,21 @@ pub(crate) fn start(app: AppHandle) {
                 // The callback only ever runs on this tap thread, so a plain
                 // load/store pair cannot race; the atomic just makes the state
                 // usable from an `Fn` closure without a lock.
-                let prev = TrackerState::decode(tracker.load(Ordering::Relaxed));
-                let (next, ev) = step(prev, input);
+                let (next, ev) = step(TrackerState::decode(tracker.load(Ordering::Relaxed)), input);
                 tracker.store(next.encode(), Ordering::Relaxed);
-                // A clean right-⌘/⌥ press that turns into ⌃⌥⌘ only after the
-                // hold threshold may already record: no menu then (VERBA-46).
-                if let (Some(PttEvent::Chord), TapInput::Flags { now_ms, .. }) = (&ev, input) {
-                    crate::menu_shortcut::ptt_chorded_after_ms(now_ms.saturating_sub(prev.down_ms));
-                }
                 match ev {
                     Some(PttEvent::Down { intent, chorded }) => {
+                        // VERBA-46: a clean press held past the hold threshold may
+                        // record; the menu shortcut must not open over it.
+                        crate::menu_shortcut::ptt_down(!chorded);
                         let _ = handler_app.emit("ptt:down", PttDownPayload { intent: intent.as_str(), chorded });
                     }
                     Some(PttEvent::Chord) => {
+                        crate::menu_shortcut::ptt_chorded();
                         let _ = handler_app.emit("ptt:chord", ());
                     }
                     Some(PttEvent::Up { intent, chorded, secure_input, held_ms }) => {
+                        crate::menu_shortcut::ptt_up();
                         // Under Secure Event Input the tap gets no keyDown
                         // events, so a chord (e.g. ⌘V in a password field)
                         // would look clean; the frontend never *starts* a

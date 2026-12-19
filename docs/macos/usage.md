@@ -34,11 +34,12 @@ Besides `Ctrl+Alt+D`, the **right Command** key (insert) and the **right Option*
 
 Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Control + ⌥ Option + M**, which opens the same menu from the keyboard. Use the arrow keys and Return to pick an entry, Esc to close it.
 
-- **While recording** the menu opens as well; the recording keeps running. Esc that closes a menu opened with the shortcut does not discard the recording. (A menu opened by *clicking* the icon is not tracked: Esc there still discards a running recording.)
-- **Pressing the shortcut again while the menu is open** does not open it a second time.
+- **While recording** the menu opens as well; the recording keeps running. Esc that closes a menu opened with the shortcut does not discard the recording, and text of a recording that finishes while that menu is open is pasted once you close it. (A menu opened by *clicking* the icon is not tracked: Esc there still discards a running recording.)
+- **Push-to-talk first:** if you hold right ⌘ / right ⌥ *alone* longer than the push-to-talk threshold (`activation.holdThresholdMs`, 200 ms) and then press the shortcut, a push-to-talk recording may already run — the menu stays closed (its paste would otherwise land in the menu).
+- **Pressing the shortcut again while the menu is open** (also one opened by clicking) does not open it a second time.
 - **If the shortcut cannot be registered** (for example because it is already taken), Verba shows a warning and the shortcut stays inactive; pick another one.
 - **Change or switch it off** with `shortcuts.openMenu` in `~/.config/verba/config.json` — another classic shortcut (`"Ctrl+Alt+K"`, `"Cmd+Alt+M"`), a modifier-only combination (`"Ctrl+Alt+Cmd"`) or `null` to switch it off. See [Configuration](configuration.md).
-- **Modifier-only combinations** such as `"Ctrl+Alt+Cmd"` open the menu on release, and only for a clean press: all modifiers down together, no other key, modifier (Shift, Fn), mouse button, drag or scroll — so ⌃⌥⌘ + X of another app never opens it — and never under Secure Input. Right ⌘ / right ⌥ in such a combination never start or stop a toggle recording; if you hold one *alone* longer than the push-to-talk threshold (`activation.holdThresholdMs`, 200 ms) before adding the other keys, the menu stays closed (a push-to-talk recording may already run, and its paste would land in the menu).
+- **Modifier-only combinations** such as `"Ctrl+Alt+Cmd"` open the menu on release, and only for a clean press: all modifiers down together, no other key, modifier (Shift, Fn), mouse button, drag or scroll — so ⌃⌥⌘ + X normally doesn't open it — and never under Secure Input. Exception: a global hotkey another app registered (e.g. a window manager's ⌃⌥⌘ + arrow) may hide its key from Verba and then open the menu too; use a classic shortcut in that case. Right ⌘ / right ⌥ in such a combination never start or stop a toggle recording.
 
 | Item | Purpose |
 |------|---------|

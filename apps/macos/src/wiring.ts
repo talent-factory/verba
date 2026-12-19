@@ -49,8 +49,11 @@ export async function createDictationController(): Promise<{
 	notifier: TauriNotifier;
 	/** The live config's `shortcuts` section (VERBA-46), re-read after every reload. */
 	shortcuts: () => ShortcutsConfig;
-	/** The live `activation.holdThresholdMs` (VERBA-46: a right-⌘/⌥ held that long may record, so no menu). */
-	holdThresholdMs: () => number;
+	/**
+	 * The `activation.holdThresholdMs` the controller uses (read once at startup, like the controller),
+	 * rounded to whole ms (VERBA-46: a right-⌘/⌥ held that long may record, so no menu).
+	 */
+	holdThresholdMs: number;
 }> {
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
@@ -159,6 +162,8 @@ export async function createDictationController(): Promise<{
 		hasAccessibility: () => invoke<boolean>('has_accessibility_permission'),
 	};
 
+	// Read once: the controller arms push-to-talk holds with this value for the app's lifetime.
+	const holdThresholdMs = configState.current.activation.holdThresholdMs;
 	const controller = new DictationController({
 		deepgram: {
 			prepareApiKey: (signal) => provider.prepareApiKey(signal),
@@ -200,7 +205,7 @@ export async function createDictationController(): Promise<{
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
 		history,
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
-		holdThresholdMs: configState.current.activation.holdThresholdMs,
+		holdThresholdMs,
 		// Read per key event, so a tray mode change applies without a restart.
 		activationMode: () => configState.current.activation.mode,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
@@ -211,6 +216,6 @@ export async function createDictationController(): Promise<{
 		reloadConfig,
 		notifier,
 		shortcuts: () => configState.current.shortcuts,
-		holdThresholdMs: () => configState.current.activation.holdThresholdMs,
+		holdThresholdMs: Math.round(holdThresholdMs),
 	};
 }

@@ -18,6 +18,8 @@
 
 use core_graphics::event::CGEventFlags;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Runtime};
 
 use crate::activation::TapInput;
@@ -39,6 +41,16 @@ static COMBO: AtomicU64 = AtomicU64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(0);
 /// Push-to-talk hold threshold (ms) from `activation.holdThresholdMs`; see [`ptt_chorded_after_ms`].
 static HOLD_THRESHOLD_MS: AtomicU64 = AtomicU64::new(200);
+/// Start (ms on [`clock_ms`]) of a clean right-⌘/⌥ press that is still held and
+/// was not a chord before the hold threshold, so a push-to-talk hold recording
+/// may run; [`NO_PRESS`] otherwise.
+static PTT_DOWN_AT: AtomicU64 = AtomicU64::new(NO_PRESS);
+const NO_PRESS: u64 = u64::MAX;
+/// A request to open the menu that the main thread could not run within this
+/// time is dropped: the main thread was busy in another menu (e.g. one opened
+/// by a click), and the menu would reopen right after the user closed it.
+const MAX_OPEN_DELAY: Duration = Duration::from_millis(500);
+
 /// A menu opened by Verba is open (or about to open). Blocks a second opening
 /// and keeps Esc, which closes the menu, from discarding a recording.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -109,6 +121,13 @@ pub(crate) fn observe<R: Runtime>(app: &AppHandle<R>, input: TapInput) {
 /// Forgets a press in progress (the tap was re-armed and may have missed a release).
 pub(crate) fn reset() {
     STATE.store(0, Ordering::Relaxed);
+    PTT_DOWN_AT.store(NO_PRESS, Ordering::Relaxed);
+}
+
+/// Monotonic milliseconds since first use.
+fn clock_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// Pure: a clean right-⌘/⌥ press held `held_ms` before it became part of the
@@ -119,10 +138,33 @@ pub(crate) fn ptt_spoils_combo(held_ms: u64, threshold_ms: u64) -> bool {
     held_ms >= threshold_ms
 }
 
-/// Called by the tap when a clean push-to-talk press became a chord after
-/// `held_ms` (see [`ptt_spoils_combo`]).
-pub(crate) fn ptt_chorded_after_ms(held_ms: u64) {
-    if !ptt_spoils_combo(held_ms, HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+/// Pure: a push-to-talk hold recording may run — a clean press that started at
+/// `down_at` is still held and has been held at least the threshold.
+pub(crate) fn hold_may_record(down_at: u64, now: u64, threshold_ms: u64) -> bool {
+    down_at != NO_PRESS && ptt_spoils_combo(now.saturating_sub(down_at), threshold_ms)
+}
+
+/// Called by the tap on a right-⌘/⌥ press (`clean`: no chord at down).
+pub(crate) fn ptt_down(clean: bool) {
+    PTT_DOWN_AT.store(if clean { clock_ms() } else { NO_PRESS }, Ordering::Relaxed);
+}
+
+/// Called by the tap when the push-to-talk key is released.
+pub(crate) fn ptt_up() {
+    PTT_DOWN_AT.store(NO_PRESS, Ordering::Relaxed);
+}
+
+/// Called by the tap when a clean push-to-talk press became a chord. Before
+/// the hold threshold no recording starts (the controller drops a pending
+/// hold), so the press stops counting; at or after it a hold recording may
+/// run, and an active combination is spoiled (see [`ptt_spoils_combo`]).
+pub(crate) fn ptt_chorded() {
+    let down_at = PTT_DOWN_AT.load(Ordering::Relaxed);
+    if down_at == NO_PRESS {
+        return;
+    }
+    if !hold_may_record(down_at, clock_ms(), HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+        PTT_DOWN_AT.store(NO_PRESS, Ordering::Relaxed);
         return;
     }
     let state = ComboState::decode(STATE.load(Ordering::Relaxed));
@@ -147,6 +189,7 @@ fn spawn_open<R: Runtime>(app: AppHandle<R>) {
     if MENU_OPEN.swap(true, Ordering::AcqRel) {
         return;
     }
+    let requested = Instant::now();
     std::thread::spawn(move || {
         let Some(tray) = app.tray_by_id(TRAY_ID) else {
             eprintln!("[Verba] Tray-Menü: Tray-Icon nicht gefunden.");
@@ -157,8 +200,17 @@ fn spawn_open<R: Runtime>(app: AppHandle<R>) {
         // minor Tauri releases (see its docs); `show_menu` exists since tray-icon
         // 0.19 and on macOS sends `performClick` to the NSStatusItem — the same as
         // a click on the menu-bar icon.
-        if let Err(e) = tray.with_inner_tray_icon(|inner| inner.show_menu()) {
-            eprintln!("[Verba] Tray-Menü konnte nicht geöffnet werden: {e}");
+        match tray.with_inner_tray_icon(move |inner| {
+            // Runs on the main thread. Late = it was busy in another menu.
+            if requested.elapsed() > MAX_OPEN_DELAY {
+                return false;
+            }
+            inner.show_menu();
+            true
+        }) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("[Verba] Tray-Menü: Anfrage verspätet (anderes Menü offen), verworfen."),
+            Err(e) => eprintln!("[Verba] Tray-Menü konnte nicht geöffnet werden: {e}"),
         }
         // `show_menu` returns once the menu has closed.
         MENU_OPEN.store(false, Ordering::Release);
@@ -215,10 +267,30 @@ pub fn set_menu_shortcut(modifiers: Option<Vec<String>>, hold_threshold_ms: Opti
 }
 
 /// Opens the tray menu (classic shortcut path). Returns at once; the menu
-/// stays open until the user closes it.
+/// stays open until the user closes it. Not while a push-to-talk hold may
+/// record (right ⌘/⌥ held alone past the threshold, then the shortcut): its
+/// ⌘V would land in the menu — the same rule as for the combination.
 #[tauri::command]
 pub fn open_tray_menu(app: AppHandle) {
+    let down_at = PTT_DOWN_AT.load(Ordering::Relaxed);
+    if hold_may_record(down_at, clock_ms(), HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+        eprintln!("[Verba] Tray-Menü: nicht geöffnet, Push-to-Talk-Aufnahme läuft evtl.");
+        return;
+    }
     spawn_open(app);
+}
+
+/// Blocks until no menu opened by Verba is open, at most `max`. `false` if it
+/// is still open: a synthetic ⌘V now would go to the menu, not the target app.
+pub(crate) fn wait_until_menu_closed(max: Duration) -> bool {
+    let deadline = Instant::now() + max;
+    while menu_open() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 #[cfg(test)]
@@ -335,6 +407,14 @@ mod tests {
         let combo = CTRL | SHIFT;
         assert_eq!(fires(&[f(SHIFT), f(CTRL | SHIFT), f(0)], combo), 1);
         assert_eq!(fires(&[f(COMBO_DEFAULT), f(0)], combo), 0);
+    }
+
+    #[test]
+    fn hold_may_record_only_for_a_clean_press_held_past_the_threshold() {
+        assert!(!hold_may_record(NO_PRESS, 10_000, 200));
+        assert!(!hold_may_record(1_000, 1_199, 200));
+        assert!(hold_may_record(1_000, 1_200, 200));
+        assert!(hold_may_record(1_000, 5_000, 200));
     }
 
     #[test]

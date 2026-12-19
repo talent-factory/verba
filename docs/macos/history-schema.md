@@ -2,7 +2,7 @@
 
 The macOS app keeps a local history of finished dictations (VERBA-13). This
 page is the contract for tools that read it from outside the app, such as the
-planned MCP server (VERBA-14). Only the app writes; other tools only read.
+[MCP server](../mcp-server.md) (VERBA-14). Only the app writes; other tools only read.
 
 ## Location
 

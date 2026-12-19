@@ -372,6 +372,7 @@
   "scripts": {
     "vscode:prepublish": "npm run bundle",
     "compile:core": "npm --workspace @verba/core run compile",
+    "compile:mcp": "npm run compile:core && npm --workspace @verba/mcp run compile",
     "compile": "npm run compile:core && tsc -p ./",
     "bundle": "npm run compile:core && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
     "watch": "npm run compile:core && tsc -watch -p ./",
@@ -379,7 +380,8 @@
     "package:vsix": "npx @vscode/vsce package --allow-missing-repository",
     "install:local": "npm run package:vsix && node -e \"var p=require('./package.json');require('child_process').execSync('code --install-extension '+p.name+'-'+p.version+'.vsix',{stdio:'inherit'})\"",
     "test:core": "npm --workspace @verba/core run test:unit",
-    "test:unit": "npm run compile && mocha && npm run test:core",
+    "test:mcp": "npm run compile:core && npm --workspace @verba/mcp run test:unit",
+    "test:unit": "npm run compile && mocha && npm run test:core && npm run test:mcp",
     "test:integration": "npm run compile && node out/test/runIntegrationTests.js",
     "test": "npm run compile && npm run test:unit && npm run test:integration",
     "test:coverage": "npm run compile && c8 mocha"

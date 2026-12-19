@@ -70,8 +70,8 @@ compile-core:
 
 # Run the native app (builds @verba/core, starts vite, launches Tauri)
 [group('macos')]
-macos-dev: compile-core
-	cd apps/macos && npm run tauri dev
+macos-dev: compile-core mcp-compile
+	cd apps/macos && VERBA_MCP_NODE="$(command -v node || true)" npm run tauri dev
 
 # The signing identity is personal and never committed. It comes from the
 # `APPLE_SIGNING_IDENTITY` env var (read natively by the Tauri bundler) or, if
@@ -87,7 +87,7 @@ macos-dev: compile-core
 #
 # Build the native app bundle (.app + .dmg), signed with a stable identity if configured, else ad-hoc
 [group('macos')]
-macos-build: compile-core
+macos-build: compile-core mcp-compile
 	#!/usr/bin/env bash
 	set -euo pipefail
 	id_file=apps/macos/.signing-identity
@@ -134,7 +134,7 @@ macos-build: compile-core
 	else
 	  adhoc_warning
 	fi
-	(cd apps/macos && npm run tauri build)
+	(cd apps/macos && VERBA_MCP_NODE="$(command -v node || true)" npm run tauri build)
 	if [ -z "$signer" ]; then
 	  adhoc_warning
 	  exit 0
@@ -166,6 +166,31 @@ macos-build: compile-core
 [group('macos')]
 macos-typecheck: compile-core
 	cd apps/macos && npm run typecheck
+
+# ─── MCP server (packages/mcp, verba-mcp) ─────────────────────────────────────
+# The macOS app starts verba-mcp itself with `mcp.autoStart: true`; the macos-*
+# recipes compile it and bake the current `node` path into the app
+# (VERBA_MCP_NODE) because a Finder-launched app has no shell PATH.
+
+# Compile @verba/core and @verba/mcp
+[group('mcp')]
+mcp-compile:
+	npm run compile:mcp
+
+# Run the MCP server unit tests
+[group('mcp')]
+mcp-test:
+	npm run test:mcp
+
+# Run verba-mcp on stdio (what `claude mcp add verba -- node <repo>/packages/mcp/dist/cli.js` starts)
+[group('mcp')]
+mcp-stdio: mcp-compile
+	node packages/mcp/dist/cli.js
+
+# Run verba-mcp over HTTP on 127.0.0.1 (bearer token in ~/.config/verba/mcp-token)
+[group('mcp')]
+mcp-http port="7311": mcp-compile
+	node packages/mcp/dist/cli.js --http --port {{port}}
 
 # ─── Coverage ─────────────────────────────────────────────────────────────────
 

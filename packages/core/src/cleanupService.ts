@@ -50,6 +50,9 @@ export function stripOuterCodeFence(text: string): string {
 }
 
 const API_KEY_STORAGE_KEY = 'anthropic-api-key';
+/** Storage key of the Anthropic API key in a {@link SecretStore}. Exported under its own
+ *  name because `deepgramProvider.ts` already exports `API_KEY_STORAGE_KEY`. */
+export const ANTHROPIC_API_KEY_STORAGE_KEY = API_KEY_STORAGE_KEY;
 
 const COURSE_CORRECTION_INSTRUCTION = 'Erkenne und entferne Selbstkorrekturen (z.B. "nein warte", "ich meinte", "also doch", "beziehungsweise", "korrektur"). Behalte nur die finale, korrigierte Aussage.';
 

@@ -2,13 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import {
 	resolveConfig,
 	resolveActiveTemplate,
-	resolveTemplateOutputLanguage,
+	cleanupContextFor,
+	ObjectConfigProvider,
 	DEFAULT_TEMPLATES,
 	AGENT_INSTRUCTION_TEMPLATE_NAME,
-	type ConfigProvider,
 	type DetectedSurface,
 	type Expansion,
-	type PipelineContext,
 	type ResolvedConfig,
 	type SurfaceClass,
 	type Template,
@@ -16,27 +15,13 @@ import {
 
 import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConfig';
 
-export { resolveActiveTemplate, DEFAULT_TEMPLATES };
+// ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
+// MCP server, VERBA-14); re-exported so existing imports keep working.
+export { resolveActiveTemplate, cleanupContextFor, ObjectConfigProvider, DEFAULT_TEMPLATES };
 export type { ResolvedConfig, Template };
 
 /** The macOS config: core's resolved config plus macOS-only sections. */
 export type MacConfig = ResolvedConfig & { history: HistoryConfig };
-
-/** A `ConfigProvider` over a parsed JSON object; resolves dotted keys by walking it. */
-export class ObjectConfigProvider implements ConfigProvider {
-	constructor(private readonly obj: Record<string, unknown>) {}
-	get<T>(key: string, def: T): T {
-		let cur: unknown = this.obj;
-		for (const part of key.split('.')) {
-			if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {
-				cur = (cur as Record<string, unknown>)[part];
-			} else {
-				return def;
-			}
-		}
-		return (cur === undefined ? def : (cur as T));
-	}
-}
 
 /** Reads the raw config file contents; defaults to the Tauri `read_config` command. */
 export type ReadConfig = () => Promise<string>;
@@ -92,10 +77,6 @@ export function applyConfig(config: ResolvedConfig, targets: ApplyTargets): void
 	targets.setExpansions(config.expansions);
 }
 
-/**
- * Builds the pipeline context for a dictation: injects the active template's
- * prompt, and pins the cleanup language when the user chose a fixed one.
- */
 /** Picks the template for a detected surface: an agent surface → the "Agent
  *  Instruction" template (if present); otherwise the configured active template. */
 export function templateForSurface(config: ResolvedConfig, surfaceClass: SurfaceClass): Template {
@@ -130,17 +111,4 @@ export async function agentContextSnippets(
 		console.warn('[Verba] grepai scope resolution failed, proceeding without ## Scope:', err);
 		return [];
 	}
-}
-
-export function cleanupContextFor(config: ResolvedConfig, context?: PipelineContext, templateOverride?: Template): PipelineContext {
-	const template = templateOverride ?? config.activeTemplate;
-	const merged: PipelineContext = { ...context, templatePrompt: template.prompt };
-	if (config.language !== 'auto') {
-		merged.detectedLanguage = config.language;
-	}
-	const outputLanguage = resolveTemplateOutputLanguage(template.outputLanguage);
-	if (outputLanguage) {
-		merged.outputLanguage = outputLanguage;
-	}
-	return merged;
 }

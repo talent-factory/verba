@@ -3,7 +3,7 @@ import * as assert from 'assert';
 import { ANTHROPIC_API_KEY_STORAGE_KEY, NoSpeechError, ObjectConfigProvider, resolveConfig, type ResolvedConfig } from '@verba/core';
 
 import { ReadOnlySecretStore, staticKeySource, type KeySource } from '../../secrets';
-import { McpCleanupService, resolveTemplate, transcribeAudio, type Cleanup, type Transcriber } from '../../transcribe';
+import { McpCleanupService, resolveTemplate, TRANSCRIBE_MS_PER_MIB, TRANSCRIBE_TIMEOUT_MS, transcribeAudio, transcribeTimeoutFor, type Cleanup, type Transcriber } from '../../transcribe';
 
 const cfg = (raw: Record<string, unknown> = {}): ResolvedConfig => resolveConfig(new ObjectConfigProvider(raw));
 
@@ -85,8 +85,17 @@ suite('transcribeAudio', () => {
 		t.transcribe = () => new Promise(() => {});
 		await assert.rejects(
 			transcribeAudio({ file: '/a.wav' }, { config: cfg(), glossary: [], transcriber: t, cleanup: cleanup(), transcribeTimeoutMs: 50 }),
-			/transcription timed out/,
+			/transcription timed out.*may still complete and be billed/,
 		);
+	});
+
+	test('the transcription timeout grows with the file size', () => {
+		const MiB = 1024 * 1024;
+		assert.strictEqual(transcribeTimeoutFor(0), TRANSCRIBE_TIMEOUT_MS);
+		assert.strictEqual(transcribeTimeoutFor(Number.NaN), TRANSCRIBE_TIMEOUT_MS);
+		assert.strictEqual(transcribeTimeoutFor(1), TRANSCRIBE_TIMEOUT_MS + TRANSCRIBE_MS_PER_MIB);
+		assert.strictEqual(transcribeTimeoutFor(100 * MiB), TRANSCRIBE_TIMEOUT_MS + 100 * TRANSCRIBE_MS_PER_MIB);
+		assert.ok(transcribeTimeoutFor(100 * 1000 * 1000) > 4 * 60_000, 'a 100 MB file gets more than 4 minutes');
 	});
 
 	test('no speech becomes a clear error', async () => {

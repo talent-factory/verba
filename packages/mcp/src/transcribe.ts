@@ -7,9 +7,14 @@ import {
 	type TranscriptionBackend,
 } from '@verba/core';
 
+import { promises as fs } from 'node:fs';
+
 import { missingKeyMessage } from './secrets';
 
+/** Base transcription timeout; grows with the file size (`transcribeTimeoutFor`). */
 export const TRANSCRIBE_TIMEOUT_MS = 60_000;
+/** Extra time per started MiB of audio (upload plus processing of long files). */
+export const TRANSCRIBE_MS_PER_MIB = 2_000;
 export const CLEANUP_TIMEOUT_MS = 30_000;
 
 /** CleanupService that never prompts: stdin is the protocol (or the key pipe). */
@@ -73,6 +78,24 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string, contro
 	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Transcription timeout for a file of `bytes`: 60 s plus 2 s per started MiB
+ * (100 MB → about 4.3 min). Core's Deepgram call cannot be aborted, so a
+ * timeout does not cancel the request; the budget must fit large files.
+ */
+export function transcribeTimeoutFor(bytes: number): number {
+	const mib = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes / (1024 * 1024)) : 0;
+	return TRANSCRIBE_TIMEOUT_MS + mib * TRANSCRIBE_MS_PER_MIB;
+}
+
+async function fileSize(file: string): Promise<number> {
+	try {
+		return (await fs.stat(file)).size;
+	} catch {
+		return 0;
+	}
+}
+
 export function resolveTemplate(config: ResolvedConfig, name?: string): Template {
 	if (!name) {
 		return config.activeTemplate;
@@ -103,11 +126,12 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	deps.transcriber.setLanguage(language);
 	let raw: string;
 	let detectedLanguage: string | undefined;
+	const timeoutMs = deps.transcribeTimeoutMs ?? transcribeTimeoutFor(await fileSize(req.file));
 	try {
 		const result = await withTimeout(
 			deps.transcriber.transcribe(req.file, deps.glossary),
-			deps.transcribeTimeoutMs ?? TRANSCRIBE_TIMEOUT_MS,
-			'transcription timed out',
+			timeoutMs,
+			`transcription timed out after ${Math.round(timeoutMs / 1000)} s; the Deepgram request cannot be cancelled and may still complete and be billed, so do not retry the same file right away`,
 		);
 		raw = result.text;
 		detectedLanguage = result.detectedLanguage;

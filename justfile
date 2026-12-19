@@ -91,8 +91,10 @@ macos-dev: compile-core
 # bundles packages/mcp into one cli.cjs and copies the current `node` (or
 # $VERBA_MCP_NODE, >= 20), signed with the same identity (ad-hoc without one)
 # and only NodeEntitlements.plist; `tauri build --config` puts both into
-# Verba.app. A signed build is checked for the node's signer and entitlements
-# and for an intact app seal (`codesign --verify --deep --strict`).
+# Verba.app. Every build checks that both files are in the app, that the node
+# has allow-jit and no wider entitlement, and that it starts the bundled
+# server; a signed build is also checked for the node's signer and for an
+# intact app seal (`codesign --verify --deep --strict`).
 #
 # Build the native app bundle (.app + .dmg), signed with a stable identity if configured, else ad-hoc
 [group('macos')]
@@ -147,6 +149,37 @@ macos-build: compile-core
 	apps/macos/scripts/stage-mcp.sh "$mcp_stage" "$identity"
 	mcp_conf="$(cd "$mcp_stage" && pwd)/tauri.mcp.conf.json"
 	(cd apps/macos && npm run tauri -- build --config "$mcp_conf")
+	# Bundled verba-mcp, checked for signed and ad-hoc builds alike: both files
+	# present, node carries allow-jit and none of Node's wider entitlements, and
+	# the copy inside the app really starts the bundled server.
+	node="$app/Contents/MacOS/verba-mcp-node"
+	server="$app/Contents/Resources/verba-mcp/cli.cjs"
+	for f in "$node" "$server"; do
+	  if [ ! -f "$f" ]; then
+	    echo "error: $f is missing from the app bundle." >&2
+	    exit 1
+	  fi
+	done
+	if ! node_ent="$(codesign -d --entitlements - --xml "$node" 2>&1)"; then
+	  echo "error: codesign could not read the entitlements of the bundled node $node:" >&2
+	  echo "$node_ent" >&2
+	  exit 1
+	fi
+	if ! grep -qF "com.apple.security.cs.allow-jit" <<< "$node_ent"; then
+	  echo "error: the bundled node lacks com.apple.security.cs.allow-jit — it would abort at startup." >&2
+	  exit 1
+	fi
+	for forbidden in allow-dyld-environment-variables disable-library-validation allow-unsigned-executable-memory disable-executable-page-protection get-task-allow device.audio-input; do
+	  if grep -qF "$forbidden" <<< "$node_ent"; then
+	    echo "error: the bundled node carries the entitlement $forbidden; only NodeEntitlements.plist is allowed." >&2
+	    exit 1
+	  fi
+	done
+	if ! smoke="$("$node" "$server" --version 2>&1)"; then
+	  echo "error: the bundled verba-mcp does not start:" >&2
+	  echo "$smoke" >&2
+	  exit 1
+	fi
 	if [ -z "$signer" ]; then
 	  adhoc_warning
 	  exit 0
@@ -172,9 +205,8 @@ macos-build: compile-core
 	  echo "error: $app lacks the com.apple.security.device.audio-input entitlement — the microphone would record silence." >&2
 	  exit 1
 	fi
-	node="$app/Contents/MacOS/verba-mcp-node"
-	if ! node_info="$(codesign -dvv "$node" 2>&1)" || ! node_ent="$(codesign -d --entitlements - --xml "$node" 2>&1)"; then
-	  echo "error: codesign could not read the bundled node $node:" >&2
+	if ! node_info="$(codesign -dvv "$node" 2>&1)"; then
+	  echo "error: codesign could not read the signature of the bundled node $node:" >&2
 	  echo "$node_info" >&2
 	  exit 1
 	fi
@@ -182,16 +214,6 @@ macos-build: compile-core
 	  echo "error: the bundled node is not signed by \"$signer\" (check: codesign -dvv \"$node\")." >&2
 	  exit 1
 	fi
-	if ! grep -qF "com.apple.security.cs.allow-jit" <<< "$node_ent"; then
-	  echo "error: the bundled node lacks com.apple.security.cs.allow-jit — it would abort at startup." >&2
-	  exit 1
-	fi
-	for forbidden in allow-dyld-environment-variables disable-library-validation allow-unsigned-executable-memory get-task-allow device.audio-input; do
-	  if grep -qF "$forbidden" <<< "$node_ent"; then
-	    echo "error: the bundled node carries the entitlement $forbidden; only NodeEntitlements.plist is allowed." >&2
-	    exit 1
-	  fi
-	done
 	if ! seal="$(codesign --verify --deep --strict "$app" 2>&1)"; then
 	  echo "error: the signature of $app does not verify:" >&2
 	  echo "$seal" >&2

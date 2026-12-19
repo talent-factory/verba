@@ -75,7 +75,7 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
   Hardened Runtime with only the JIT entitlement. The app starts exactly these
   two files; the Node installation on the Mac and the checkout no longer
   matter after the build. The former `mcp.nodePath` / `mcp.serverPath` keys are
-  ignored (`mcp.log` says so).
+  ignored (with `mcp.autoStart` on, `mcp.log` says so).
 - `just macos-dev` runs the app without a bundle, so `mcp.autoStart` does
   nothing there; start the server with `just mcp-http` instead.
 - Keys changed in the app take effect for the server after an app restart.
@@ -89,7 +89,7 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
   `codesign --verify --deep --strict /Applications/Verba.app`; the app does not
   check the seal itself before it starts the server. It starts the files only
   if each is owned by you or root and neither it nor any parent folder is
-  writable by other users (the `admin` group excepted); otherwise `mcp.log`
+  writable by other users (the `wheel` and `admin` groups excepted); otherwise `mcp.log`
   names the offending path. A program running as you that can write into
   `Verba.app` remains out of reach of these checks.
 

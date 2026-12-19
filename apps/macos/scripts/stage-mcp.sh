@@ -13,7 +13,8 @@
 #
 # The source node is $VERBA_MCP_NODE, else `node` on PATH (>= 20). Tauri copies
 # `bundle.macOS.files` verbatim and does not re-sign them, so the signature made
-# here is the one in the app (the recipe verifies that after the build).
+# here is the one in the app (the recipe checks the bundled node's entitlements
+# after every build, its signer only for signed builds).
 set -euo pipefail
 
 out="${1:?usage: stage-mcp.sh <out-dir> [signing-identity]}"
@@ -67,9 +68,13 @@ chmod 755 "$node"
 codesign --force --options runtime --entitlements "$entitlements" \
   --sign "${identity:--}" "$node"
 
-# 4. Smoke test the signed copy: without allow-jit V8 aborts right here.
-"$node" --version > /dev/null
-"$node" "$out/cli.cjs" --version > /dev/null 2>&1
+# 4. Smoke test the signed copy: loading cli.cjs runs V8 under Hardened
+# Runtime, which aborts without allow-jit (and catches a broken bundle).
+if ! smoke="$("$node" "$out/cli.cjs" --version 2>&1)"; then
+  echo "error: the signed node could not run cli.cjs:" >&2
+  echo "$smoke" >&2
+  exit 1
+fi
 
 cat > "$out/tauri.mcp.conf.json" <<EOF
 {

@@ -3,8 +3,8 @@
 //! package `packages/mcp`) as a child process.
 //!
 //! - **Keys over stdin, never argv or env.** The app reads the keys like the
-//!   dictation flow does (env allowlist, then Keychain; the app owns the Keychain
-//!   ACL, so no access dialog) and writes them as one JSON line to the child's
+//!   dictation flow does (env allowlist, then Keychain; a signed build owns the
+//!   Keychain ACL, so no access dialog) and writes them as one JSON line to the child's
 //!   stdin. The child's environment is cleared down to `PATH`/`HOME`/
 //!   `XDG_CONFIG_HOME`, so `VERBA_*_API_KEY` from the app's env never leak into it.
 //! - **Lifecycle without a PID file.** stdin stays open after the key line; the
@@ -12,7 +12,7 @@
 //!   (no drop handlers), but the OS closes the pipe on quit *and* on a crash.
 //! - **Bundled, signed server only (VERBA-44).** `just macos-build` puts a
 //!   Node runtime at `Contents/MacOS/verba-mcp-node` (signed with the app's
-//!   identity, Hardened Runtime, only `com.apple.security.cs.allow-jit` from
+//!   identity, ad-hoc without one; Hardened Runtime, only `com.apple.security.cs.allow-jit` from
 //!   `NodeEntitlements.plist`) and the esbuild bundle of `packages/mcp` at
 //!   `Contents/Resources/verba-mcp/cli.cjs` (covered by the app's seal). The
 //!   app derives both paths from its own executable ([`bundled_paths`]) and
@@ -52,8 +52,9 @@ pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
 /// Port-in-use retries before giving up (covers the restart overlap).
 pub const PORT_RETRIES: usize = 5;
 pub const PORT_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Group `admin`: may write e.g. `/opt/homebrew/bin` (mode 775) but can use sudo
-/// anyway, so its write access is no escalation.
+/// Group `admin`: may write e.g. `/Applications` (`root:admin`, mode 775), where
+/// the bundled server normally lives, but can use sudo anyway, so its write
+/// access is no escalation.
 const ADMIN_GID: u32 = 80;
 const MIN_NODE_MAJOR: u32 = 20;
 /// Node runtime next to the app executable (`Contents/MacOS/`).
@@ -290,14 +291,25 @@ fn read_key(env_names: [&str; 2], storage_key: &str) -> Option<String> {
         .or_else(|| crate::secret::get(storage_key).ok().flatten())
 }
 
-fn node_version_ok(node: &Path, env: &[(String, OsString)]) -> bool {
-    build_command(node, &["--version".into()], env)
+/// Runs `node --version`; `Err` says why the node is unusable (spawn error,
+/// crash or exit status with stderr — e.g. a signing or JIT problem — or a
+/// too old / unparsable version), so mcp.log can tell these apart.
+fn check_node(node: &Path, env: &[(String, OsString)]) -> Result<(), String> {
+    let out = build_command(node, &["--version".into()], env)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
-        .ok()
-        .and_then(|o| node_major(&String::from_utf8_lossy(&o.stdout)))
-        .is_some_and(|major| major >= MIN_NODE_MAJOR)
+        .map_err(|e| format!("cannot run it: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: String = stderr.trim().chars().take(300).collect();
+        return Err(format!("`--version` failed ({}): {tail}", out.status));
+    }
+    match node_major(&stdout) {
+        Some(major) if major >= MIN_NODE_MAJOR => Ok(()),
+        Some(major) => Err(format!("Node {major} is older than {MIN_NODE_MAJOR}")),
+        None => Err(format!("unexpected `--version` output {:?}", stdout.trim())),
+    }
 }
 
 /// Starts the supervisor thread if `mcp.autoStart` is on; returns at once.
@@ -341,28 +353,42 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
             return;
         }
     };
-    let Some((node, server)) = bundled_paths(&exe).filter(|(n, s)| n.is_file() && s.is_file())
-    else {
+    let Some((node, server)) = bundled_paths(&exe) else {
         log(
             &mut log_file,
             &format!(
-                "{} has no bundled verba-mcp; build the app with `just macos-build` (verba-mcp not started)",
+                "{} is not inside an app bundle, so there is no bundled verba-mcp; build the app with `just macos-build` (verba-mcp not started)",
                 exe.display()
             ),
         );
         return;
     };
+    let missing: Vec<String> = [&node, &server]
+        .into_iter()
+        .filter(|p| !p.is_file())
+        .map(|p| p.display().to_string())
+        .collect();
+    if !missing.is_empty() {
+        log(
+            &mut log_file,
+            &format!(
+                "bundled verba-mcp incomplete, missing {}; build the app with `just macos-build` (verba-mcp not started)",
+                missing.join(", ")
+            ),
+        );
+        return;
+    }
     // Checked before running it: even `--version` would run it with Verba's
     // grants.
     if let Some(reason) = untrusted_reason(&node, uid).or_else(|| untrusted_reason(&server, uid)) {
         log(&mut log_file, &format!("{reason}; verba-mcp not started"));
         return;
     }
-    if !node_version_ok(&node, &env) {
+    if let Err(reason) = check_node(&node, &env) {
         log(
             &mut log_file,
             &format!(
-                "{} is not a usable Node >= {MIN_NODE_MAJOR} (verba-mcp not started)",
+                "{} is not a usable Node >= {MIN_NODE_MAJOR}: {reason} (verba-mcp not started)",
                 node.display()
             ),
         );
@@ -448,7 +474,13 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
                 );
             }
         }
-        let code = child.wait().ok().and_then(|s| s.code());
+        let code = match child.wait() {
+            Ok(status) => status.code(),
+            Err(e) => {
+                log(&mut log_file, &format!("waiting for verba-mcp failed: {e}"));
+                None
+            }
+        };
         drop(lifeline);
 
         let now = Instant::now();

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
-import { buildHistorySql, ftsPhrase, sanitizeQuery, sqlLiteral, SqliteCliHistoryReader, type SqliteExec } from '../../history';
+import { buildHistorySql, foldCase, ftsPhrase, sanitizeQuery, sqlLiteral, SqliteCliHistoryReader, type SqliteExec } from '../../history';
 import { PACKAGE_ROOT, REPO_ROOT, tmpDir } from '../helpers';
 
 const SQLITE = '/usr/bin/sqlite3';
@@ -30,8 +30,13 @@ suite('history SQL building', () => {
 	});
 
 	test('queries under 3 characters use the substring scan', () => {
-		assert.match(buildHistorySql('ab', 5, 0), /instr\(lower\(h\.raw_transcript\), lower\('ab'\)\)/);
+		assert.match(buildHistorySql('AB', 5, 0), /instr\(replace\(.*lower\(h\.raw_transcript\).*, 'ab'\) > 0/);
 		assert.match(buildHistorySql('abc', 5, 0), /entries_fts MATCH/);
+	});
+
+	test('foldCase lowers A–Z and Latin-1 letters, nothing else', () => {
+		assert.strictEqual(foldCase('ÜBER Äpfel ÉCOLE ŒUVRE ß'), 'über äpfel école œuvre ß');
+		assert.strictEqual(foldCase('ΑΒΓ × Ж'), 'ΑΒΓ × Ж', 'other scripts and × stay as they are');
 	});
 
 	test('the reader always runs sqlite3 read-only, in safe mode, with the SQL as one argument', async () => {
@@ -70,7 +75,31 @@ suite('history SQL building', () => {
 		const page = await new SqliteCliHistoryReader(db, exec).search('glossar', 5, 0);
 		assert.deepStrictEqual(page.entries.map((e) => e.id), [7]);
 		assert.match(page.notice ?? '', /without the full-text index/);
-		assert.match(sqls[sqls.length - 1], /instr\(lower\(h\.raw_transcript\), lower\('glossar'\)\)/);
+		assert.match(sqls[sqls.length - 1], /lower\(h\.raw_transcript\).*, 'glossar'\) > 0/);
+	});
+
+	test('a sqlite3 without -safe (SQLite < 3.37) is retried once without it', async () => {
+		const dir = await tmpDir();
+		const db = path.join(dir, 'h.sqlite');
+		await fs.writeFile(db, '');
+		const calls: (readonly string[])[] = [];
+		const orig = console.error;
+		console.error = () => {};
+		try {
+			const exec: SqliteExec = async (args) => {
+				calls.push(args);
+				if (args.includes('-safe')) {
+					throw new Error('sqlite3: Error: unknown option: -safe');
+				}
+				return args[args.length - 1].startsWith('PRAGMA') ? '[{"user_version":1}]' : '[]';
+			};
+			const page = await new SqliteCliHistoryReader(db, exec).list(5, 0);
+			assert.deepStrictEqual(page.entries, []);
+		} finally {
+			console.error = orig;
+		}
+		assert.strictEqual(calls.length, 3, 'one failed -safe call, then both statements without it');
+		assert.ok(calls.slice(1).every((a) => !a.includes('-safe') && a[0] === '-readonly'));
 	});
 
 	test('other search errors are not masked by the fallback', async () => {
@@ -164,6 +193,20 @@ const haveSqlite = process.platform === 'darwin' && existsSync(SQLITE);
 	test('a query under 3 characters falls back to the substring scan', async () => {
 		const page = await new SqliteCliHistoryReader(db).search('ab', 10, 0);
 		assert.deepStrictEqual(page.entries.map((e) => e.id), [4]);
+	});
+
+	test('the substring scan folds umlauts like the trigram index does', async () => {
+		const udb = path.join(dir, 'umlaut.sqlite');
+		execFileSync(SQLITE, [udb], { input: readFileSync(FIXTURE, 'utf-8') });
+		execFileSync(SQLITE, [udb], {
+			input: `INSERT INTO entries (id, created_at, raw_transcript, cleaned_text, template_name, cleanup_status, delivery, intent, target_bundle_id, target_app_name)
+				VALUES (1, 1, 'Überweisung an ÉCOLE', 'Überweisung.', NULL, 'cleaned', 'pasted', 'insert', NULL, NULL);`,
+		});
+		const scan = (q: string): string => execFileSync(SQLITE, ['-readonly', '-json', udb, buildHistorySql(q, 10, 0, true)], { encoding: 'utf-8' });
+		for (const q of ['über', 'ÜBER', 'école', 'üb']) {
+			assert.match(scan(q), /"id":1/, q);
+		}
+		assert.deepStrictEqual((await new SqliteCliHistoryReader(udb).search('über', 10, 0)).entries.map((e) => e.id), [1]);
 	});
 
 	test('quoting attacks are taken literally: no execution, no error', async () => {

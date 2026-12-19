@@ -8,7 +8,8 @@ import * as path from 'node:path';
  *
  * Contract: `docs/macos/history-schema.md` — read the view `history_v1` (never
  * the tables), check `PRAGMA user_version`, keep read transactions short. Each
- * query runs in its own short-lived `/usr/bin/sqlite3 -readonly -safe` process,
+ * query runs in its own short-lived `/usr/bin/sqlite3 -readonly -safe` process
+ * (without `-safe` on a sqlite3 older than 3.37),
  * so no read transaction outlives the call.
  */
 
@@ -105,6 +106,35 @@ export function usesFts(query: string): boolean {
 const FTS_UNREADABLE = /fts5|file format|no such module|malformed/i;
 
 /**
+ * Upper → lower case pairs beyond ASCII that the substring scan folds: Latin-1
+ * (À–Þ without ×, so Ä/Ö/Ü/É/Ç …) plus Œ and Ÿ. SQLite's `lower()` folds only
+ * A–Z (no ICU in /usr/bin/sqlite3), while the FTS5 trigram index folds all of
+ * Unicode; this narrows the gap for the languages Verba dictates in.
+ */
+const EXTRA_CASE_PAIRS: readonly (readonly [string, string])[] = [
+	...Array.from({ length: 0xde - 0xc0 + 1 }, (_, i) => 0xc0 + i)
+		.filter((cp) => cp !== 0xd7)
+		.map((cp) => [String.fromCodePoint(cp), String.fromCodePoint(cp + 0x20)] as const),
+	['\u0152', '\u0153'], // Œ œ
+	['\u0178', '\u00ff'], // Ÿ ÿ
+];
+const EXTRA_LOWER = new Map(EXTRA_CASE_PAIRS);
+
+/** JS side of the scan's case folding: exactly what {@link foldSql} does in SQL. */
+export function foldCase(value: string): string {
+	let out = '';
+	for (const ch of value) {
+		out += ch >= 'A' && ch <= 'Z' ? ch.toLowerCase() : (EXTRA_LOWER.get(ch) ?? ch);
+	}
+	return out;
+}
+
+/** SQL side: `lower()` for A–Z, then one `replace()` per extra pair. */
+function foldSql(column: string): string {
+	return EXTRA_CASE_PAIRS.reduce((expr, [upper, lower]) => `replace(${expr}, '${upper}', '${lower}')`, `lower(${column})`);
+}
+
+/**
  * Builds the SELECT for a list or search; numbers are clamped, text is quoted.
  * `scan` forces the substring scan even for FTS-length queries.
  */
@@ -117,8 +147,8 @@ export function buildHistorySql(query: string, limit: number, offset: number, sc
 	if (!scan && [...q].length >= MIN_FTS_CHARS) {
 		return `SELECT ${COLUMNS} FROM history_v1 h JOIN entries_fts f ON f.rowid = h.id WHERE entries_fts MATCH ${sqlLiteral(ftsPhrase(q))} ${ORDER} ${page};`;
 	}
-	const lit = sqlLiteral(q);
-	return `SELECT ${COLUMNS} FROM history_v1 h WHERE instr(lower(h.raw_transcript), lower(${lit})) > 0 OR instr(lower(h.cleaned_text), lower(${lit})) > 0 ${ORDER} ${page};`;
+	const lit = sqlLiteral(foldCase(q));
+	return `SELECT ${COLUMNS} FROM history_v1 h WHERE instr(${foldSql('h.raw_transcript')}, ${lit}) > 0 OR instr(${foldSql('h.cleaned_text')}, ${lit}) > 0 ${ORDER} ${page};`;
 }
 
 function parseJsonRows(stdout: string): Record<string, unknown>[] {
@@ -161,10 +191,29 @@ export class SqliteCliHistoryReader implements HistoryReader {
 		return this.run(query, limit, offset);
 	}
 
+	/** False once this sqlite3 rejected `-safe` (added in SQLite 3.37; early macOS 12 ships older). */
+	private safe = true;
+
 	private args(sql: string): string[] {
-		// -safe blocks .shell/.system/.output/ATTACH/load_extension at CLI level;
-		// the SQL is one argv entry (no shell) and starts with SELECT/PRAGMA.
-		return ['-readonly', '-safe', '-bail', '-json', '-cmd', '.timeout 2000', this.dbPath, sql];
+		// -safe blocks .shell/.system/.output/ATTACH/load_extension at CLI level.
+		// It is defence in depth only: the SQL is one argv entry (no shell), starts
+		// with SELECT/PRAGMA, and user text only ever appears inside quoted literals.
+		return ['-readonly', ...(this.safe ? ['-safe'] : []), '-bail', '-json', '-cmd', '.timeout 2000', this.dbPath, sql];
+	}
+
+	/** Runs one statement; drops `-safe` once if this sqlite3 does not know it. */
+	private async exec1(sql: string): Promise<string> {
+		try {
+			return await this.exec(this.args(sql));
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			if (!this.safe || !/unknown option/i.test(message) || !message.includes('safe')) {
+				throw err;
+			}
+			console.error('[verba-mcp] this sqlite3 has no -safe option (SQLite < 3.37); reading history without it');
+			this.safe = false;
+			return this.exec(this.args(sql));
+		}
 	}
 
 	private async run(query: string, limit: number, offset: number): Promise<HistoryPage> {
@@ -173,13 +222,13 @@ export class SqliteCliHistoryReader implements HistoryReader {
 		} catch {
 			return { entries: [], notice: 'No dictation history found (the Verba macOS app has not stored any yet, or it was cleared).' };
 		}
-		const versionRows = parseJsonRows(await this.exec(this.args('PRAGMA user_version;')));
+		const versionRows = parseJsonRows(await this.exec1('PRAGMA user_version;'));
 		const version = Number(versionRows[0]?.user_version ?? 0);
 		if (version === 0) {
 			return { entries: [], notice: 'The history database is not initialised yet.' };
 		}
 		try {
-			const rows = parseJsonRows(await this.exec(this.args(buildHistorySql(query, limit, offset))));
+			const rows = parseJsonRows(await this.exec1(buildHistorySql(query, limit, offset)));
 			return { entries: rows.map(toEntry) };
 		} catch (err) {
 			if (version > SUPPORTED_SCHEMA_VERSION) {
@@ -191,10 +240,10 @@ export class SqliteCliHistoryReader implements HistoryReader {
 			}
 			// The system sqlite3 cannot read the app's FTS5 index: same results
 			// (case-insensitive substring), just without the index.
-			const rows = parseJsonRows(await this.exec(this.args(buildHistorySql(query, limit, offset, true))));
+			const rows = parseJsonRows(await this.exec1(buildHistorySql(query, limit, offset, true)));
 			return {
 				entries: rows.map(toEntry),
-				notice: 'Searched without the full-text index (this macOS sqlite3 cannot read it); matching is the same case-insensitive substring search, just slower.',
+				notice: 'Searched without the full-text index (this macOS sqlite3 cannot read it): a substring search that ignores case only for A–Z and Latin-1 letters (Ä/ä, É/é …), so it can miss entries the index would find, and it is slower.',
 			};
 		}
 	}

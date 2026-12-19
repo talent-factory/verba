@@ -62,6 +62,8 @@ const BAKED_SERVER: &str = concat!(
     "/../../../packages/mcp/dist/cli.js"
 );
 const LOG_FILE: &str = "mcp.log";
+/// mcp.log holds transcript excerpts: emptied at launch once it is larger.
+pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 /// The `mcp.*` settings the app needs (the server reads the rest itself).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,10 +271,14 @@ pub fn restart_decision(
     Decision::Restart(Duration::from_secs(1 << recent_restarts))
 }
 
-/// Opens (appending) the 0600 log file; tightens an existing looser file.
+/// Opens (appending) the 0600 log file; tightens an existing looser file and
+/// empties it once it exceeds [`MAX_LOG_BYTES`] (no unbounded transcript trail).
 fn open_log(dir: &Path) -> std::io::Result<File> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(LOG_FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        std::fs::remove_file(&path)?;
+    }
     let file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -413,6 +419,22 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         }
     };
 
+    // Read once: every Keychain read can show an access dialog (always on ad-hoc
+    // builds), and port retries and restarts must not repeat it.
+    let deepgram = read_key(
+        ["VERBA_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"],
+        "verba.deepgramApiKey",
+    );
+    let anthropic = read_key(
+        ["VERBA_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
+        "anthropic-api-key",
+    );
+    if deepgram.is_none() || anthropic.is_none() {
+        log(
+            &mut log_file,
+            "a Deepgram or Anthropic key is missing; verba_transcribe will report it",
+        );
+    }
     let mut restarts: Vec<Instant> = Vec::new();
     let mut port_retries = 0;
     loop {
@@ -422,20 +444,6 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         {
             log(&mut log_file, &format!("{reason}; verba-mcp not started"));
             return;
-        }
-        let deepgram = read_key(
-            ["VERBA_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"],
-            "verba.deepgramApiKey",
-        );
-        let anthropic = read_key(
-            ["VERBA_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
-            "anthropic-api-key",
-        );
-        if deepgram.is_none() || anthropic.is_none() {
-            log(
-                &mut log_file,
-                "a Deepgram or Anthropic key is missing; verba_transcribe will report it",
-            );
         }
         let stderr = log_file
             .as_ref()
@@ -794,6 +802,29 @@ mod tests {
         );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         drop(open_log(&dir).unwrap());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_log_empties_a_file_above_the_cap() {
+        let dir = std::env::temp_dir().join(format!("verba-mcp-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOG_FILE);
+        std::fs::write(&path, vec![b'x'; 10]).unwrap();
+        drop(open_log(&dir).unwrap());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            10,
+            "small file kept"
+        );
+        std::fs::write(&path, vec![b'x'; MAX_LOG_BYTES as usize + 1]).unwrap();
+        drop(open_log(&dir).unwrap());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600

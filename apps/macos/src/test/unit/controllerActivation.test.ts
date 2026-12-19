@@ -97,11 +97,52 @@ suite('DictationController activation modes (VERBA-11)', () => {
 			assert.strictEqual(t.calls('start_capture'), 0);
 		});
 
-		test('Secure Input: a release never starts, but may stop a latched recording', async () => {
+		test('Secure Input: a release neither starts nor stops a latched recording (right-⌘+V looks clean)', async () => {
 			const t = setup('toggle');
 			await t.controller.handlePttUp(secure());
 			assert.strictEqual(t.calls('start_capture'), 0, 'no start: a chord may have gone unseen');
 			await t.controller.handlePttUp(clean());
+			await t.controller.handlePttUp(secure());
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 0, 'no stop: right-⌘+V under Secure Input must not end it');
+			assert.strictEqual(t.lastLatched(), true, 'still recording');
+			await t.controller.handlePttUp(clean()); // a tap outside Secure Input stops
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 1);
+		});
+
+		test('Secure Input: the hotkey and Esc still end a latched recording', async () => {
+			const t = setup('toggle');
+			await t.controller.handlePttUp(clean());
+			await t.controller.handlePttUp(secure());
+			await t.controller.handleHotkey();
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 1, 'Ctrl+Alt+D stops');
+			const u = setup('toggle');
+			await u.controller.handlePttUp(clean());
+			await u.controller.handleCancel();
+			await tick();
+			assert.strictEqual(u.calls('discard_capture'), 1, 'Esc discards');
+		});
+
+		test('Secure Input: a release during the start round-trip does not queue a stop', async () => {
+			let release: () => void = () => {};
+			const deps = createDeps();
+			const invoke = deps.invoke as unknown as sinon.SinonStub;
+			invoke.withArgs('start_capture').callsFake(() => new Promise<void>((r) => { release = r; }));
+			const t = setup('toggle', { invoke: invoke as unknown as ControllerDeps['invoke'] });
+			const starting = t.controller.handleHotkey();
+			await t.controller.handlePttUp(secure());
+			release();
+			await starting;
+			await tick();
+			assert.strictEqual(invoke.withArgs('stop_capture').callCount, 0);
+		});
+
+		test('Secure Input: a held push-to-talk recording still ends on release', async () => {
+			const t = setup('push-to-talk');
+			await t.controller.handlePttDown('insert');
+			await t.fireArm();
 			await t.controller.handlePttUp(secure());
 			await tick();
 			assert.strictEqual(t.calls('stop_capture'), 1);
@@ -327,5 +368,164 @@ suite('DictationController activation modes (VERBA-11)', () => {
 			await t.controller.handlePttUp(clean());
 			assert.strictEqual(invoke.withArgs('start_capture').callCount, 2, 'usable again afterwards');
 		});
+	});
+});
+
+suite('DictationController activation edge cases (VERBA-11 review)', () => {
+	const timed = (heldMs: number, intent: Intent = 'insert'): PttRelease => ({ intent, chorded: false, secureInput: false, heldMs });
+
+	/** `start_capture` stays pending until `release()`. */
+	function slowStart(mode: ActivationMode) {
+		let release: () => void = () => {};
+		const deps = createDeps();
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		invoke.withArgs('start_capture').callsFake(() => new Promise<void>((r) => { release = r; }));
+		const t = setup(mode, { invoke: invoke as unknown as ControllerDeps['invoke'] });
+		return { t, invoke, release: () => release() };
+	}
+
+	suite('hotkey start in flight', () => {
+		test('Esc during the start round-trip discards the hotkey recording', async () => {
+			const { t, invoke, release } = slowStart('toggle');
+			const starting = t.controller.handleHotkey();
+			await t.controller.handleCancel();
+			release();
+			await starting;
+			await tick();
+			assert.strictEqual(invoke.withArgs('discard_capture').callCount, 1);
+			assert.strictEqual(t.deps.deepgram.transcribe.callCount, 0);
+		});
+
+		test('a toggle tap during the start round-trip stops it instead of starting a second capture', async () => {
+			const { t, invoke, release } = slowStart('toggle');
+			const starting = t.controller.handleHotkey();
+			await t.controller.handlePttUp(clean());
+			release();
+			await starting;
+			await tick();
+			assert.strictEqual(invoke.withArgs('start_capture').callCount, 1);
+			assert.strictEqual(invoke.withArgs('stop_capture').callCount, 1);
+		});
+
+		test('a second hotkey press during the start round-trip stops the recording once started', async () => {
+			const { t, invoke, release } = slowStart('push-to-talk');
+			const starting = t.controller.handleHotkey();
+			await t.controller.handleHotkey();
+			release();
+			await starting;
+			await tick();
+			assert.strictEqual(invoke.withArgs('start_capture').callCount, 1);
+			assert.strictEqual(invoke.withArgs('stop_capture').callCount, 1);
+		});
+	});
+
+	suite('both: hold vs. tap by measured duration', () => {
+		test('a long press whose (throttled) timer never fired starts nothing', async () => {
+			const t = setup('both');
+			await t.controller.handlePttDown('insert');
+			await t.controller.handlePttUp(timed(600));
+			assert.strictEqual(t.calls('start_capture'), 0, 'a hold must never become a latched recording');
+		});
+
+		test('a short clean press still latches', async () => {
+			const t = setup('both');
+			await t.controller.handlePttDown('insert');
+			await t.controller.handlePttUp(timed(120));
+			assert.strictEqual(t.calls('start_capture'), 1);
+			assert.strictEqual(t.lastLatched(), true);
+		});
+
+		test('a short press whose timer fired late keeps recording, latched', async () => {
+			const t = setup('both');
+			await t.controller.handlePttDown('insert');
+			await t.fireArm();
+			await t.controller.handlePttUp(timed(150));
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 0, 'a tap does not stop');
+			assert.strictEqual(t.lastLatched(), true, 'HUD switches to latched');
+			await t.controller.handlePttUp(clean());
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 1, 'the next tap stops');
+		});
+
+		test('a short press released while the hold start is in flight latches', async () => {
+			const { t, invoke, release } = slowStart('both');
+			await t.controller.handlePttDown('insert');
+			const fired = t.fireArm();
+			await t.controller.handlePttUp(timed(150));
+			release();
+			await fired;
+			await tick();
+			assert.strictEqual(invoke.withArgs('stop_capture').callCount, 0);
+			assert.strictEqual(t.lastLatched(), true);
+		});
+
+		test('a real hold still stops on release', async () => {
+			const t = setup('both');
+			await t.controller.handlePttDown('insert');
+			await t.fireArm();
+			await t.controller.handlePttUp(timed(800));
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 1);
+		});
+
+		test('push-to-talk mode ignores the duration: release always stops a hold', async () => {
+			const t = setup('push-to-talk');
+			await t.controller.handlePttDown('insert');
+			await t.fireArm();
+			await t.controller.handlePttUp(timed(150));
+			await tick();
+			assert.strictEqual(t.calls('stop_capture'), 1);
+		});
+	});
+});
+
+suite('DictationController activation edge cases (VERBA-11 review 2)', () => {
+	test('Esc: a WAV that arrives after the stop timeout is still deleted', async () => {
+		let lateStop: (path: string) => void = () => {};
+		const deps = createDeps();
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		invoke.withArgs('stop_capture').returns(new Promise<string>((r) => { lateStop = r; }));
+		const t = setup('toggle', { invoke: invoke as unknown as ControllerDeps['invoke'], stopCaptureTimeoutMs: 20 });
+		await t.controller.handlePttUp(clean());
+		await t.controller.handleCancel(); // times out
+		assert.strictEqual(invoke.withArgs('discard_capture').callCount, 0);
+		lateStop('/tmp/late.wav');
+		await tick();
+		assert.ok(invoke.calledWith('discard_capture', { path: '/tmp/late.wav' }), 'the discarded audio must not stay on disk');
+	});
+
+	test('toggle: a press that began while busy does not start a recording when released after the flow', async () => {
+		let releaseTranscribe: (v: { text: string }) => void = () => {};
+		const t = setup('toggle');
+		t.deps.deepgram.transcribe = sinon.stub().returns(new Promise((r) => { releaseTranscribe = r; }));
+		await t.controller.handlePttUp(clean()); // start
+		const flow = t.controller.handlePttUp(clean()); // stop → transcribing
+		await tick();
+		await t.controller.handlePttDown('insert'); // pressed while busy
+		releaseTranscribe({ text: 'hallo' });
+		await flow;
+		await tick();
+		await t.controller.handlePttUp(clean()); // released after the flow ended
+		assert.strictEqual(t.calls('start_capture'), 1, 'no unexpected recording after the paste');
+		// The next normal tap works again.
+		await t.controller.handlePttDown('insert');
+		await t.controller.handlePttUp(clean());
+		assert.strictEqual(t.calls('start_capture'), 2);
+	});
+
+	test('toggle: a press that began during an Esc cancel does not start a recording', async () => {
+		let lateStop: (path: string) => void = () => {};
+		const deps = createDeps();
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		invoke.withArgs('stop_capture').returns(new Promise<string>((r) => { lateStop = r; }));
+		const t = setup('toggle', { invoke: invoke as unknown as ControllerDeps['invoke'] });
+		await t.controller.handlePttUp(clean());
+		const cancelling = t.controller.handleCancel();
+		await t.controller.handlePttDown('insert'); // pressed during the cancel
+		lateStop('/tmp/x.wav');
+		await cancelling;
+		await t.controller.handlePttUp(clean());
+		assert.strictEqual(invoke.withArgs('start_capture').callCount, 1);
 	});
 });

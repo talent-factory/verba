@@ -38,6 +38,7 @@ async function main(): Promise<void> {
 			// recording, but never toggles one.
 			chorded: p.chorded !== false,
 			secureInput: p.secureInput === true,
+			heldMs: typeof p.heldMs === 'number' ? p.heldMs : undefined,
 		});
 	});
 	void listen('verba:escape', () => { void controller.handleCancel(); });

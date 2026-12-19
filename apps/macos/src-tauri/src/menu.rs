@@ -314,20 +314,28 @@ mod tests {
 
     #[test]
     fn every_permission_notice_action_id_is_handled() {
+        use crate::tap_liveness::TapVerdict;
         // Enumerate every grant combination so a new `NoticeItem::Action` can't
         // ship with an id that `parse_menu_id` drops (a dead menu entry).
         let mut seen = 0;
         for input_monitoring in [false, true] {
             for accessibility in [false, true] {
                 for input_monitoring_at_start in [false, true] {
-                    let view = permissions::PermissionView {
-                        status: permissions::PermissionStatus { input_monitoring, accessibility },
-                        input_monitoring_at_start,
-                    };
-                    for item in permissions::notice_items(view) {
-                        if let NoticeItem::Action { id, .. } = item {
-                            seen += 1;
-                            assert!(parse_menu_id(id).is_some(), "notice action id {id:?} is not handled");
+                    for ptt_tap_raw in [TapVerdict::Ok, TapVerdict::Silent, TapVerdict::Failed] {
+                        let view = permissions::PermissionView {
+                            status: permissions::PermissionStatus { input_monitoring, accessibility },
+                            input_monitoring_at_start,
+                            ptt_tap_raw,
+                        };
+                        let mut ids = Vec::new();
+                        for item in permissions::notice_items(view) {
+                            if let NoticeItem::Action { id, .. } = item {
+                                seen += 1;
+                                assert!(parse_menu_id(id).is_some(), "notice action id {id:?} is not handled");
+                                // Tray menu ids must be unique within one menu.
+                                assert!(!ids.contains(&id), "duplicate notice action id {id:?}");
+                                ids.push(id);
+                            }
                         }
                     }
                 }

@@ -14,15 +14,20 @@
 //! off, dev binary). Nothing here shows or focuses a window, so the dictation
 //! flow's ⌘V is unaffected.
 //!
+//! A third case (VERBA-38): the grant is reported but the push-to-talk tap
+//! receives nothing (`tap_liveness.rs`); it feeds the same notice.
+//!
 //! The text/menu derivation is pure ([`notice_items`], [`decorate_tray`]) and
-//! unit-tested; the FFI checks and the polling thread are UAT-verified.
+//! unit-tested; the FFI checks and the polling thread are UAT-verified on a
+//! machine with the grants (the VERBA-38 part via the `tap-silent` simulation).
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::paste::{has_accessibility_permission, open_settings_url, ACCESSIBILITY_SETTINGS_URL};
+use crate::tap_liveness::{LivenessTracker, Sample, TapVerdict};
 
 /// System Settings → Privacy & Security → Input Monitoring.
 pub(crate) const INPUT_MONITORING_SETTINGS_URL: &str =
@@ -34,7 +39,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Debug-only override to show the notice on a machine that has the grants
 /// (a dev binary launched from a terminal inherits the terminal's TCC grants).
-/// Values: `input`, `accessibility`, `all`. Ignored in release builds.
+/// Values: `input`, `accessibility`, `all`, and `tap-silent` (freezes the PTT
+/// tap's event counter so the VERBA-38 liveness notice appears after a few
+/// real modifier presses). Ignored in release builds.
 const SIMULATE_ENV: &str = "VERBA_SIMULATE_MISSING_PERMISSIONS";
 
 // Menu item ids (handled in `menu.rs`).
@@ -64,6 +71,11 @@ pub(crate) struct PermissionStatus {
 pub(crate) struct PermissionView {
     pub status: PermissionStatus,
     pub input_monitoring_at_start: bool,
+    /// Raw liveness verdict (VERBA-38, see `tap_liveness.rs`): the PTT tap
+    /// receives no `flagsChanged` events although the HID system saw modifier
+    /// presses, or the tap could not be installed. Read it through
+    /// [`PermissionView::ptt_tap`], which applies the applicability gate.
+    pub ptt_tap_raw: TapVerdict,
 }
 
 impl PermissionView {
@@ -71,9 +83,30 @@ impl PermissionView {
         self.status.input_monitoring && !self.input_monitoring_at_start
     }
 
-    fn needs_attention(self) -> bool {
-        !self.status.input_monitoring || !self.status.accessibility || self.restart_needed()
+    /// Only meaningful while Input Monitoring is granted and was at launch;
+    /// otherwise the missing-grant / restart notice already covers PTT.
+    fn ptt_tap(self) -> TapVerdict {
+        if ptt_check_applicable(self.status, self.input_monitoring_at_start) {
+            self.ptt_tap_raw
+        } else {
+            TapVerdict::Ok
+        }
     }
+
+    fn needs_attention(self) -> bool {
+        !self.status.input_monitoring
+            || !self.status.accessibility
+            || self.restart_needed()
+            || self.ptt_tap() != TapVerdict::Ok
+    }
+}
+
+/// The PTT liveness check (VERBA-38) only applies while Input Monitoring is
+/// granted now *and* was at launch; otherwise the VERBA-36 missing-grant or
+/// restart notice already covers push-to-talk. Single source for both the
+/// sampler and [`PermissionView::ptt_tap`].
+pub(crate) fn ptt_check_applicable(status: PermissionStatus, input_monitoring_at_start: bool) -> bool {
+    status.input_monitoring && input_monitoring_at_start
 }
 
 /// One tray-menu line of the notice.
@@ -131,6 +164,38 @@ pub(crate) fn notice_items(view: PermissionView) -> Vec<NoticeItem> {
             label: "⚠ Eingabeüberwachung erteilt – Verba neu starten",
         });
     }
+    match view.ptt_tap() {
+        TapVerdict::Ok => {}
+        TapVerdict::Silent => {
+            // TCC says "granted", yet the tap stays deaf (typically after a macOS
+            // update): re-adding the grant and restarting is the expected remedy.
+            items.push(NoticeItem::Action {
+                id: MENU_ID_OPEN_INPUT_MONITORING,
+                label: "⚠ Push-to-Talk empfängt keine Tastatur-Events – Einstellungen öffnen…",
+            });
+            items.push(NoticeItem::Info(
+                "Eingabeüberwachung: Verba mit «–» entfernen, mit «+» neu hinzufügen,",
+            ));
+            items.push(NoticeItem::Info("dann Verba neu starten. Ausweg: Ctrl+Alt+D (Start/Stopp)."));
+            items.push(NoticeItem::Action { id: MENU_ID_RESTART, label: "Verba neu starten" });
+        }
+        TapVerdict::Failed => {
+            // The tap could not be created or its thread ended: a restart is the
+            // first step; the grant is only a suspect if that does not help.
+            items.push(NoticeItem::Action {
+                id: MENU_ID_RESTART,
+                label: "⚠ Push-to-Talk konnte nicht gestartet werden – Verba neu starten",
+            });
+            items.push(NoticeItem::Info(
+                "Hilft das nicht: Verba in der Eingabeüberwachung mit «–» entfernen, «+» neu hinzufügen.",
+            ));
+            items.push(NoticeItem::Action {
+                id: MENU_ID_OPEN_INPUT_MONITORING,
+                label: "Eingabeüberwachung öffnen…",
+            });
+            items.push(NoticeItem::Info("Ausweg: Ctrl+Alt+D (Start/Stopp)."));
+        }
+    }
     items
 }
 
@@ -146,6 +211,11 @@ pub(crate) fn tooltip_warning(view: PermissionView) -> Option<String> {
     }
     if view.restart_needed() {
         parts.push("Verba neu starten, damit Push-to-Talk greift");
+    }
+    match view.ptt_tap() {
+        TapVerdict::Ok => {}
+        TapVerdict::Silent => parts.push("Push-to-Talk empfängt keine Tastatur-Events (Ctrl+Alt+D geht)"),
+        TapVerdict::Failed => parts.push("Push-to-Talk konnte nicht gestartet werden (Ctrl+Alt+D geht)"),
     }
     if parts.is_empty() {
         None
@@ -234,6 +304,7 @@ impl PermissionState {
             view: PermissionView {
                 status: initial,
                 input_monitoring_at_start: initial.input_monitoring,
+                ptt_tap_raw: TapVerdict::Ok,
             },
             base_tooltip: "Verba".to_string(),
             base_title: String::new(),
@@ -279,10 +350,24 @@ impl PermissionState {
         true
     }
 
+    /// Records the PTT tap liveness verdict (VERBA-38); returns whether it
+    /// changed. Like a status change, a change marks the menu stale.
+    fn update_ptt_tap(&self, verdict: TapVerdict) -> bool {
+        let mut inner = self.lock();
+        if inner.view.ptt_tap_raw == verdict {
+            return false;
+        }
+        inner.view.ptt_tap_raw = verdict;
+        inner.menu_stale = true;
+        true
+    }
+
     /// Records a poll result; returns whether the tray must be redrawn — on a
-    /// status change, or while an earlier rebuild is still outstanding.
-    fn poll(&self, status: PermissionStatus) -> bool {
+    /// grant or tap-liveness change, or while an earlier rebuild is still
+    /// outstanding.
+    fn poll(&self, status: PermissionStatus, ptt_tap: TapVerdict) -> bool {
         self.update(status);
+        self.update_ptt_tap(ptt_tap);
         self.lock().menu_stale
     }
 
@@ -343,16 +428,104 @@ pub(crate) fn report_startup(app: &AppHandle) {
 /// Tray/menu calls are dispatched to the main thread by Tauri, so this thread
 /// is safe.
 pub(crate) fn start_polling(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(POLL_INTERVAL);
-        let state = app.state::<PermissionState>();
-        if state.poll(check()) {
-            if crate::menu::rebuild_menu(&app) {
-                state.menu_rebuilt();
+    std::thread::spawn(move || {
+        let simulate_silent_tap = cfg!(debug_assertions)
+            && simulates_silent_tap(std::env::var(SIMULATE_ENV).ok().as_deref());
+        let mut liveness = LivenessTracker::default();
+        let mut prev_poll: Option<SystemTime> = None;
+        let mut prev_verdict = TapVerdict::Ok;
+        let mut consecutive_panics: u32 = 0;
+        let mut bad_probe_logged = false;
+        loop {
+            std::thread::sleep(POLL_INTERVAL);
+            // A panic here would silently end both the VERBA-36 and the
+            // VERBA-38 checks for the rest of the session; log and go on.
+            let tick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let state = app.state::<PermissionState>();
+                let status = check();
+                let now = SystemTime::now();
+                let (hid_secs, secure_input) = crate::tap_liveness::probe();
+                if !bad_probe_logged && !(hid_secs.is_finite() && hid_secs >= 0.0) {
+                    // The liveness check can never fire on such readings.
+                    eprintln!("[Verba] PTT liveness: implausible HID probe value {hid_secs}; check inactive.");
+                    bad_probe_logged = true;
+                }
+                let sample = build_sample(
+                    status,
+                    state.view().input_monitoring_at_start,
+                    prev_poll.and_then(|p| now.duration_since(p).ok()),
+                    hid_secs,
+                    secure_input,
+                    crate::activation::tap_counters(),
+                    simulate_silent_tap,
+                );
+                let verdict = liveness.observe(sample);
+                if verdict != prev_verdict {
+                    eprintln!("[Verba] PTT liveness verdict: {verdict:?} ({sample:?}; {liveness:?})");
+                    prev_verdict = verdict;
+                }
+                prev_poll = Some(now);
+                if state.poll(status, verdict) {
+                    if crate::menu::rebuild_menu(&app) {
+                        state.menu_rebuilt();
+                    }
+                    schedule_tray_text(&app);
+                }
+            }));
+            consecutive_panics = next_panic_count(consecutive_panics, tick.is_err());
+            if should_log_panic(consecutive_panics) {
+                eprintln!(
+                    "[Verba] Permission poll panicked ({consecutive_panics} in a row); continuing."
+                );
             }
-            schedule_tray_text(&app);
         }
     });
+}
+
+/// Assembles one PTT-tap liveness sample (VERBA-38) from the probe readings
+/// and the tap's lock-free counters. Pure, so the applicability gate and the
+/// debug simulation are unit-tested. With the simulation the tap's event
+/// counter is frozen at 0, so the real heuristic trips after a few real
+/// modifier presses (UAT on a healthy machine).
+fn build_sample(
+    status: PermissionStatus,
+    input_monitoring_at_start: bool,
+    since_prev_poll: Option<Duration>,
+    hid_secs: f64,
+    secure_input: bool,
+    mut tap: crate::activation::TapCounters,
+    simulate_silent_tap: bool,
+) -> Sample {
+    if simulate_silent_tap {
+        tap.events = 0;
+    }
+    Sample {
+        since_prev_poll,
+        hid_secs_since_flags_changed: hid_secs,
+        secure_input,
+        tap,
+        applicable: ptt_check_applicable(status, input_monitoring_at_start),
+    }
+}
+
+/// Consecutive-panic counter of the poller: +1 on a panicked tick, 0 otherwise.
+fn next_panic_count(previous: u32, panicked: bool) -> u32 {
+    if panicked {
+        previous.saturating_add(1)
+    } else {
+        0
+    }
+}
+
+/// Logs the first panic of a streak and then every 100th (~5 min at 3 s), so a
+/// panic that repeats every tick cannot flood the log.
+fn should_log_panic(consecutive: u32) -> bool {
+    consecutive == 1 || (consecutive > 0 && consecutive % 100 == 0)
+}
+
+/// Debug simulation value that freezes the tap's event counter (VERBA-38).
+fn simulates_silent_tap(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("tap-silent")
 }
 
 #[cfg(test)]
@@ -363,7 +536,12 @@ mod tests {
         PermissionView {
             status: PermissionStatus { input_monitoring: input, accessibility: ax },
             input_monitoring_at_start: input_at_start,
+            ptt_tap_raw: TapVerdict::Ok,
         }
+    }
+
+    fn silent_tap_view() -> PermissionView {
+        PermissionView { ptt_tap_raw: TapVerdict::Silent, ..view(true, true, true) }
     }
 
     fn labels(items: &[NoticeItem]) -> String {
@@ -510,14 +688,14 @@ mod tests {
         let revoked = PermissionStatus { input_monitoring: true, accessibility: false };
         let state = PermissionState::new(granted);
         // Steady state: nothing to redraw.
-        assert!(!state.poll(granted));
+        assert!(!state.poll(granted, TapVerdict::Ok));
         // Change detected → redraw; the rebuild fails (no `menu_rebuilt`).
-        assert!(state.poll(revoked));
+        assert!(state.poll(revoked, TapVerdict::Ok));
         // Same status again, but the menu is still stale → retry.
-        assert!(state.poll(revoked));
+        assert!(state.poll(revoked, TapVerdict::Ok));
         // Rebuild succeeds → back to steady state.
         state.menu_rebuilt();
-        assert!(!state.poll(revoked));
+        assert!(!state.poll(revoked, TapVerdict::Ok));
     }
 
     #[test]
@@ -535,6 +713,144 @@ mod tests {
         assert!(state.0.is_poisoned());
         state.set_base("Verba — bereit", "");
         assert_eq!(state.tray_text(), ("Verba — bereit".to_string(), String::new()));
+    }
+
+    #[test]
+    fn silent_tap_shows_remedy_with_settings_restart_and_fallback() {
+        let v = silent_tap_view();
+        let items = notice_items(v);
+        assert_eq!(action_ids(&items), vec![MENU_ID_OPEN_INPUT_MONITORING, MENU_ID_RESTART]);
+        let text = labels(&items);
+        assert!(text.contains("Push-to-Talk empfängt keine Tastatur-Events"));
+        assert!(text.contains("«–» entfernen"));
+        assert!(text.contains("«+» neu hinzufügen"));
+        assert!(text.contains("neu starten"));
+        assert!(text.contains("Ctrl+Alt+D"));
+        // Not the missing-grant wording — the grant *is* reported.
+        assert!(!text.contains("fehlt"));
+        let tip = tooltip_warning(v).unwrap();
+        assert!(tip.contains("keine Tastatur-Events"));
+        assert_eq!(decorate_tray("Verba — bereit", "", v).1, "⚠");
+    }
+
+    #[test]
+    fn silent_tap_flag_is_ignored_while_a_grant_notice_covers_ptt() {
+        // Missing grant: only the VERBA-36 wording, no second PTT notice.
+        let missing = PermissionView { ptt_tap_raw: TapVerdict::Silent, ..view(false, true, false) };
+        assert!(!labels(&notice_items(missing)).contains("keine Tastatur-Events"));
+        // Granted after launch: the restart notice wins.
+        let late = PermissionView { ptt_tap_raw: TapVerdict::Silent, ..view(true, true, false) };
+        assert_eq!(action_ids(&notice_items(late)), vec![MENU_ID_RESTART]);
+        assert!(!tooltip_warning(late).unwrap().contains("keine Tastatur-Events"));
+    }
+
+    #[test]
+    fn tap_liveness_change_triggers_a_redraw_and_clears_again() {
+        let granted = PermissionStatus { input_monitoring: true, accessibility: true };
+        let state = PermissionState::new(granted);
+        state.set_base("Verba — bereit", "");
+        assert!(!state.poll(granted, TapVerdict::Ok));
+        // Verdict flips to silent with an unchanged grant status → redraw.
+        assert!(state.poll(granted, TapVerdict::Silent));
+        state.menu_rebuilt();
+        assert!(!state.poll(granted, TapVerdict::Silent));
+        assert_eq!(state.tray_text().1, "⚠");
+        // Tap proves alive → notice disappears.
+        assert!(state.poll(granted, TapVerdict::Ok));
+        state.menu_rebuilt();
+        assert_eq!(state.tray_text(), ("Verba — bereit".to_string(), String::new()));
+    }
+
+    #[test]
+    fn failed_tap_has_its_own_wording_and_restart_first() {
+        let v = PermissionView { ptt_tap_raw: TapVerdict::Failed, ..view(true, true, true) };
+        let items = notice_items(v);
+        assert_eq!(action_ids(&items), vec![MENU_ID_RESTART, MENU_ID_OPEN_INPUT_MONITORING]);
+        let text = labels(&items);
+        assert!(text.contains("konnte nicht gestartet werden"));
+        assert!(!text.contains("keine Tastatur-Events"));
+        assert!(text.contains("Ctrl+Alt+D"));
+        assert!(tooltip_warning(v).unwrap().contains("konnte nicht gestartet werden"));
+        // Gated like the silent case.
+        let missing = PermissionView { ptt_tap_raw: TapVerdict::Failed, ..view(false, true, false) };
+        assert!(!labels(&notice_items(missing)).contains("konnte nicht gestartet"));
+    }
+
+    #[test]
+    fn poller_panic_log_is_rate_limited() {
+        let mut n = 0;
+        let mut logged = 0;
+        for _ in 0..250 {
+            n = next_panic_count(n, true);
+            if should_log_panic(n) {
+                logged += 1;
+            }
+        }
+        assert_eq!(n, 250);
+        assert_eq!(logged, 3, "first, 100th and 200th of a streak");
+        // A healthy tick ends the streak; the next panic is logged again.
+        n = next_panic_count(n, false);
+        assert_eq!(n, 0);
+        assert!(!should_log_panic(n));
+        assert!(should_log_panic(next_panic_count(n, true)));
+    }
+
+    #[test]
+    fn silent_tap_and_missing_accessibility_show_both_notices() {
+        let v = PermissionView { ptt_tap_raw: TapVerdict::Silent, ..view(true, false, true) };
+        let items = notice_items(v);
+        assert_eq!(
+            action_ids(&items),
+            vec![MENU_ID_OPEN_ACCESSIBILITY, MENU_ID_OPEN_INPUT_MONITORING, MENU_ID_RESTART]
+        );
+        let text = labels(&items);
+        assert!(text.contains("Bedienungshilfen fehlen"));
+        assert!(text.contains("keine Tastatur-Events"));
+        let tip = tooltip_warning(v).unwrap();
+        assert!(tip.contains("Bedienungshilfen"));
+        assert!(tip.contains("keine Tastatur-Events"));
+    }
+
+    fn counters(events: u64) -> crate::activation::TapCounters {
+        crate::activation::TapCounters { installed: true, failed: false, events, generation: 1 }
+    }
+
+    #[test]
+    fn build_sample_applies_the_shared_applicability_gate() {
+        let granted = PermissionStatus { input_monitoring: true, accessibility: true };
+        let missing = PermissionStatus { input_monitoring: false, accessibility: true };
+        let gap = Some(Duration::from_secs(3));
+        assert!(build_sample(granted, true, gap, 2.0, false, counters(5), false).applicable);
+        assert!(!build_sample(granted, false, gap, 2.0, false, counters(5), false).applicable);
+        assert!(!build_sample(missing, true, gap, 2.0, false, counters(5), false).applicable);
+        // Accessibility does not matter for PTT.
+        let no_ax = PermissionStatus { input_monitoring: true, accessibility: false };
+        assert!(build_sample(no_ax, true, gap, 2.0, false, counters(5), false).applicable);
+    }
+
+    #[test]
+    fn build_sample_passes_readings_through_and_simulation_freezes_only_events() {
+        let granted = PermissionStatus { input_monitoring: true, accessibility: true };
+        let s = build_sample(granted, true, None, 2.5, true, counters(7), false);
+        assert_eq!(s.tap.events, 7);
+        assert_eq!(s.hid_secs_since_flags_changed, 2.5);
+        assert!(s.secure_input);
+        assert_eq!(s.since_prev_poll, None);
+        let sim = build_sample(granted, true, None, 2.5, false, counters(7), true);
+        assert_eq!(sim.tap.events, 0);
+        assert_eq!(sim.tap.generation, 1);
+        assert!(sim.tap.installed);
+    }
+
+    #[test]
+    fn silent_tap_simulation_value_is_recognised() {
+        assert!(simulates_silent_tap(Some("tap-silent")));
+        assert!(simulates_silent_tap(Some(" tap-silent ")));
+        assert!(!simulates_silent_tap(Some("input")));
+        assert!(!simulates_silent_tap(None));
+        // It does not fake a missing grant.
+        let ok = PermissionStatus { input_monitoring: true, accessibility: true };
+        assert_eq!(apply_simulation(ok, Some("tap-silent")), ok);
     }
 
     #[test]

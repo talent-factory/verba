@@ -15,6 +15,7 @@ mod paste;
 mod permissions;
 mod secret;
 mod store;
+mod tap_liveness;
 mod transcribe;
 mod tray;
 

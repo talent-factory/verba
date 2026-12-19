@@ -23,7 +23,9 @@
 //! - **Trusted files only.** Each bundled file must still be owned by root or
 //!   the user, and neither it nor any parent directory may be writable by other
 //!   users ([`untrusted_reason`]); the resolved paths are spawned and re-checked
-//!   before every restart.
+//!   before every restart. The app's code seal is not verified before the
+//!   spawn; a process of the same user that can write into the bundle is out
+//!   of reach of these checks.
 //! - **Restarts.** Exit code 3 (port in use) is retried [`PORT_RETRIES`] times
 //!   [`PORT_RETRY_DELAY`] apart, because after "Verba neu starten" the old
 //!   instance's child frees the port only when it sees EOF; then it gives up (a

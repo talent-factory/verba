@@ -85,11 +85,13 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
   start a second one. Diagnostics: `~/Library/Logs/ch.talent-factory.verba/mcp.log`.
 - The bundled `node` and `cli.cjs` receive the API keys and run with Verba's
   privacy permissions (microphone, Accessibility, Input Monitoring). A signed
-  build's code seal covers both; in addition the app starts them only if each
-  file is owned by you or root and neither it nor any parent folder is
+  build's code seal covers both, so a change is detectable with
+  `codesign --verify --deep --strict /Applications/Verba.app`; the app does not
+  check the seal itself before it starts the server. It starts the files only
+  if each is owned by you or root and neither it nor any parent folder is
   writable by other users (the `admin` group excepted); otherwise `mcp.log`
-  names the offending path. An ad-hoc build has no stable seal: there a
-  program running as you could still replace the files inside the app.
+  names the offending path. A program running as you that can write into
+  `Verba.app` remains out of reach of these checks.
 
 ## API keys
 

@@ -14,7 +14,7 @@ dictation in the hosts.
 
 | Tool | What it does |
 |------|--------------|
-| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
+| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (e.g. `de`, `es-419`, or `multi`/`auto` to detect it; for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
 | `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (project first). |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
@@ -63,7 +63,9 @@ With `mcp.autoStart: true` in `~/.config/verba/config.json` the macOS app
 starts `verba-mcp --http` itself when it launches and stops it when it quits.
 Connect with the HTTP command above (same port and token). The app hands the
 API keys from its Keychain to the server over a pipe, so no keys in the
-environment are needed and no Keychain dialog appears. Requirements and limits
+environment are needed. It reads them once at launch; a signed build shows no
+Keychain dialog for this, an unsigned (ad-hoc) build may ask once per key at
+launch, because macOS forgets its Keychain permission on every rebuild. Requirements and limits
 (the app is build-from-source):
 
 - Node ≥ 20 and a compiled `packages/mcp` in the checkout the app was built
@@ -99,7 +101,9 @@ your app's Keychain entry). Sources:
    dialog for this; allowing "Always" grants every caller of `security` access,
    so prefer "Allow" or the app-started mode. A key read once stays in the
    server's memory until it exits, so "Allow" is asked at most once per key
-   and server start (a denied dialog is asked again on the next call).
+   and server start (a denied dialog is asked again on the next call). The
+   keys are read before the transcription and cleanup timeouts start, so
+   taking your time with the dialog does not time out the call.
 3. App-started mode: keys come from the app over stdin only.
 
 !!! warning "Do not put keys into `.mcp.json`"
@@ -107,8 +111,9 @@ your app's Keychain entry). Sources:
     or into a project's `.mcp.json` that can end up in Git. Export the keys in
     your shell instead, or use the app-started mode.
 
-Keys never appear in tool output or logs; tool output is additionally scrubbed
-of any key value the server has read.
+Keys are never written to tool output or logs on purpose; in addition, tool
+output and everything the server writes to stderr (in the app-started mode:
+`mcp.log`) is scrubbed of any key value the server has read.
 
 ## History (opt-in)
 
@@ -142,3 +147,9 @@ The VS Code `verba.glossary` setting is not read.
 In stdio mode stdout is the protocol channel; everything else, including
 core's log lines with transcript excerpts, goes to stderr, which MCP clients
 may store in their own log files.
+
+In the app-started mode stderr goes to
+`~/Library/Logs/ch.talent-factory.verba/mcp.log` (mode 0600). It can hold
+transcript excerpts; the app empties it at launch once it is larger than 1 MB.
+Clearing the dictation history does not touch it: delete the file yourself if
+you want those excerpts gone.

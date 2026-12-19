@@ -45,7 +45,7 @@ Full guide: [VS Code Installation](docs/vscode/installation.md)
 
 *System-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.*
 
-**Beta -- build from source.** There is no packaged download yet; run it via `just macos-dev` (or `npm run tauri dev` from `apps/macos`).
+**Beta -- build from source.** There is no packaged download yet; run it via `just macos-dev` (or `npm run tauri dev` from `apps/macos`). To build an installable `Verba.app`, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)).
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->
 

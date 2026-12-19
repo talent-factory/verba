@@ -324,6 +324,12 @@ pub(crate) fn reinsert(
             ports.notify(MSG_SECURE_INPUT);
             Ok(ReinsertOutcome::SecureInput)
         }
+        // A Verba tray menu was open at paste time and focus moved (VERBA-46):
+        // the text is already on the clipboard.
+        Ok(PasteOutcome::FocusChanged) => {
+            ports.notify("Fokus hat gewechselt – Text liegt in der Zwischenablage, ⌘V drücken.");
+            Ok(ReinsertOutcome::FocusLost)
+        }
         Err(e) => {
             eprintln!("[Verba] history: re-insert paste failed: {e}");
             let msg = match ports.copy(text) {

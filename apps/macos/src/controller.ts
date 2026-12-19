@@ -681,7 +681,7 @@ export class DictationController {
 				const outcome = await deliver(text, this.intent, this.deps.delivery);
 				// Secure Input often means a password field: never keep that text.
 				if (outcome !== 'secure-input') {
-					recordAs(outcome === 'needs-accessibility' ? 'shown' : outcome);
+					recordAs(outcome === 'needs-accessibility' ? 'shown' : outcome === 'focus-changed' ? 'failed' : outcome);
 				}
 				if (outcome === 'needs-accessibility') {
 					// Only the paste path needs Accessibility — deliver() already
@@ -697,6 +697,11 @@ export class DictationController {
 					// the user to paste manually. Warn distinctly so it doesn't look like
 					// a normal paste that silently did nothing.
 					this.deps.notifier.warn('Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.');
+					this.pendingHudMessage = HUD_MESSAGES.secureInput;
+				} else if (outcome === 'focus-changed') {
+					// A Verba menu was open when the text was ready; after it closed, another
+					// window was in front (e.g. one a menu entry opened). Not pasted blind.
+					this.deps.notifier.warn('Verba: focus changed while the menu was open — transcript left on the clipboard, press ⌘V to insert.');
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'not-submitted') {
 					// The text landed (herdr send-text, or paste) but the Enter/submit

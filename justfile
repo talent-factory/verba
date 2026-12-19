@@ -82,9 +82,10 @@ macos-dev: compile-core
 # cdhash every time and macOS forgets them. Without an identity the build falls
 # back to ad-hoc signing and warns (before and after the build). A signed build
 # is checked afterwards for the expected signer and the microphone entitlement
-# (without it Hardened Runtime records silence). See docs/macos/installation.md.
+# (without it the app records silence under Hardened Runtime). See
+# docs/macos/installation.md.
 #
-# Build the native app bundle (.app + .dmg), signed with a stable identity
+# Build the native app bundle (.app + .dmg), signed with a stable identity if configured, else ad-hoc
 [group('macos')]
 macos-build: compile-core
 	#!/usr/bin/env bash
@@ -96,9 +97,10 @@ macos-build: compile-core
 	  echo "warning: built AD-HOC signed — macOS forgets Input Monitoring, Accessibility," >&2
 	  echo "warning: Microphone and Keychain access after every rebuild. See docs/macos/installation.md." >&2
 	}
-	identity="${APPLE_SIGNING_IDENTITY:-}"
+	trim() { tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+	identity="$(printf '%s' "${APPLE_SIGNING_IDENTITY:-}" | trim)"
 	if [ -z "$identity" ] && [ -f "$id_file" ]; then
-	  identity="$(tr -d '\r\n' < "$id_file" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+	  identity="$(trim < "$id_file")"
 	  if [ -z "$identity" ]; then
 	    echo "error: $id_file exists but is empty. Put one identity on one line, or delete the file to build ad-hoc." >&2
 	    exit 1
@@ -110,10 +112,12 @@ macos-build: compile-core
 	    echo "error: 'security find-identity -v -p codesigning' failed (locked or unreadable keychain?)." >&2
 	    exit 1
 	  fi
+	  # One line per distinct certificate: the same certificate in two keychains
+	  # is listed twice with the same SHA-1 and must not count as ambiguous.
 	  if [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
-	    matches="$(grep -iE "^[[:space:]]*[0-9]+\) $identity \"" <<< "$ids" || true)"
+	    matches="$(grep -iE "^[[:space:]]*[0-9]+\) $identity \"" <<< "$ids" | awk '!seen[$2]++' || true)"
 	  else
-	    matches="$(grep -F "\"$identity\"" <<< "$ids" || true)"
+	    matches="$(grep -F "\"$identity\"" <<< "$ids" | awk '!seen[$2]++' || true)"
 	  fi
 	  count="$(grep -c . <<< "$matches" || true)"
 	  if [ "$count" -eq 0 ]; then
@@ -136,9 +140,18 @@ macos-build: compile-core
 	  exit 0
 	fi
 	# Capture first, then grep: `cmd | grep -q` under pipefail can fail with
-	# SIGPIPE when grep exits on the first match.
-	sig_info="$(codesign -dvv "$app" 2>&1 || true)"
-	entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
+	# SIGPIPE when grep exits on the first match. A failing codesign is reported
+	# with its own output instead of a misleading "not signed" message.
+	if ! sig_info="$(codesign -dvv "$app" 2>&1)"; then
+	  echo "error: codesign could not read the signature of $app:" >&2
+	  echo "$sig_info" >&2
+	  exit 1
+	fi
+	if ! entitlements="$(codesign -d --entitlements - --xml "$app" 2>&1)"; then
+	  echo "error: codesign could not read the entitlements of $app:" >&2
+	  echo "$entitlements" >&2
+	  exit 1
+	fi
 	if ! grep -qxF "Authority=$signer" <<< "$sig_info"; then
 	  echo "error: $app is not signed by \"$signer\" (check: codesign -dvv \"$app\")." >&2
 	  exit 1

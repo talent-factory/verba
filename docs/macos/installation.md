@@ -77,7 +77,8 @@ Permissions granted to an earlier ad-hoc build are bound to that build's signatu
 1. Quit Verba (tray menu → Quit). Steps 2–4 must happen while Verba is not running.
 2. **System Settings → Privacy & Security → Input Monitoring:** select Verba, remove it with **–**, add `/Applications/Verba.app` again with **+**, make sure the switch is on.
 3. **System Settings → Privacy & Security → Accessibility:** the same — remove Verba with **–**, add it again with **+**, switch on.
-   (Alternative to steps 2–3 in Terminal: `tccutil reset ListenEvent ch.talent-factory.verba` and `tccutil reset Accessibility ch.talent-factory.verba`; macOS then asks again, or you add Verba with **+**.)
+
+    Instead of removing with **–** you can reset both entries in Terminal: `tccutil reset ListenEvent ch.talent-factory.verba` and `tccutil reset Accessibility ch.talent-factory.verba`. Verba never triggers these system prompts itself, so afterwards add `/Applications/Verba.app` with **+** in both lists (the tray entry "⚠ … fehlt – Einstellungen öffnen…" opens the right pane).
 4. **Microphone:** this list has no **+**/**–**. Optionally reset it in Terminal with `tccutil reset Microphone ch.talent-factory.verba`, so that macOS asks again on the first recording.
 5. Start Verba with `open -a Verba` and dictate once:
     - If macOS asks for microphone access, allow it. If it does not ask and recordings stay empty ("no speech"), quit Verba, run the `tccutil reset Microphone …` command from step 4 and try again.

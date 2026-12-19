@@ -25,7 +25,7 @@ export async function ensureToken(file: string): Promise<string> {
 			console.error(`[verba-mcp] tightened permissions of ${file} to 0600`);
 		}
 		const token = (await fs.readFile(file, 'utf-8')).trim();
-		if (token.length >= 32) {
+		if (token.length >= MIN_TOKEN_CHARS) {
 			return token;
 		}
 		console.error(`[verba-mcp] token in ${file} is too short; generating a new one`);
@@ -37,19 +37,64 @@ export async function ensureToken(file: string): Promise<string> {
 	return rotateToken(file);
 }
 
-/** Writes a fresh random token (mode 0600) and returns it. */
+/**
+ * Writes a fresh random token (mode 0600) and returns it. Written to a temp
+ * file and renamed, so a running server never reads a half-written token.
+ */
 export async function rotateToken(file: string): Promise<string> {
 	await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
 	const token = randomBytes(32).toString('hex');
-	await fs.writeFile(file, `${token}\n`, { mode: 0o600 });
-	await fs.chmod(file, 0o600);
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+	try {
+		await fs.writeFile(tmp, `${token}\n`, { mode: 0o600 });
+		await fs.chmod(tmp, 0o600);
+		await fs.rename(tmp, file);
+	} catch (err) {
+		await fs.rm(tmp, { force: true });
+		throw err;
+	}
 	return token;
+}
+
+/** Minimum length of an accepted token (the generated ones have 64). */
+const MIN_TOKEN_CHARS = 32;
+
+/**
+ * The current token of `file`, re-read whenever the file changes, so
+ * `verba-mcp rotate-token` takes effect in a running server: the old token is
+ * refused from the next request on. A missing, unreadable or too short file
+ * refuses every request (fail closed) until a valid token is written.
+ */
+export function fileTokenSource(file: string, initial: string): () => Promise<string> {
+	let token = initial;
+	let stamp: string | undefined;
+	return async () => {
+		try {
+			const st = await fs.stat(file);
+			const now = `${st.mtimeMs}:${st.size}:${st.ino}`;
+			if (now !== stamp) {
+				stamp = now;
+				const next = (await fs.readFile(file, 'utf-8')).trim();
+				token = next.length >= MIN_TOKEN_CHARS ? next : '';
+				if (!token) {
+					console.error(`[verba-mcp] token in ${file} is too short; refusing requests until it is fixed`);
+				}
+			}
+		} catch {
+			stamp = '';
+			token = '';
+		}
+		return token;
+	};
 }
 
 /** Constant-time check of `Authorization: Bearer <token>`. */
 export function hasValidBearer(header: string | undefined, token: string): boolean {
 	const match = /^Bearer\s+(\S+)\s*$/i.exec(header ?? '');
 	if (!match) {
+		return false;
+	}
+	if (!token) {
 		return false;
 	}
 	const given = Buffer.from(match[1]);
@@ -59,7 +104,8 @@ export function hasValidBearer(header: string | undefined, token: string): boole
 
 export interface HttpOptions {
 	port: number;
-	token: string;
+	/** The token, or a source asked per request (see `fileTokenSource`). */
+	token: string | (() => Promise<string>);
 	/** A fresh MCP server per request (stateless transport). */
 	createMcpServer: () => McpServer;
 }
@@ -82,7 +128,8 @@ export function startHttpServer(opts: HttpOptions): Promise<Server> {
 		if (!validateHost(req, res) || !validateOrigin(req, res)) {
 			return; // the guard already answered 403
 		}
-		if (!hasValidBearer(req.headers.authorization, opts.token)) {
+		const token = typeof opts.token === 'string' ? opts.token : await opts.token();
+		if (!hasValidBearer(req.headers.authorization, token)) {
 			res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
 			return;
 		}

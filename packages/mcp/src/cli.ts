@@ -14,7 +14,7 @@ import { DeepgramProvider } from '@verba/core';
 import { readAudioBytes } from './audioFile';
 import { configDir, loadVerbaConfig } from './configFile';
 import { SqliteCliHistoryReader } from './history';
-import { DEFAULT_PORT, ensureToken, EXIT_PORT_IN_USE, MCP_PATH, rotateToken, startHttpServer, HTTP_HOST } from './http';
+import { DEFAULT_PORT, ensureToken, EXIT_PORT_IN_USE, fileTokenSource, MCP_PATH, rotateToken, startHttpServer, HTTP_HOST } from './http';
 import {
 	chainKeySources,
 	envKeySource,
@@ -140,7 +140,7 @@ async function main(): Promise<void> {
 	if (opts.command === 'version') { console.error(version); return; }
 	if (opts.command === 'rotate-token') {
 		await rotateToken(tokenFile);
-		console.error(`[verba-mcp] new token written to ${tokenFile} (update your MCP client's Authorization header)`);
+		console.error(`[verba-mcp] new token written to ${tokenFile} (update your MCP client's Authorization header; a running verba-mcp refuses the old token from its next request on)`);
 		return;
 	}
 
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
 	const port = opts.port ?? startup.mcp.port ?? DEFAULT_PORT;
 	const token = await ensureToken(tokenFile);
 	try {
-		await startHttpServer({ port, token, createMcpServer: () => createServer(deps) });
+		await startHttpServer({ port, token: fileTokenSource(tokenFile, token), createMcpServer: () => createServer(deps) });
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
 			console.error(`[verba-mcp] port ${port} on ${HTTP_HOST} is already in use (is another verba-mcp running?)`);

@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 import { ObjectConfigProvider, resolveConfig } from '@verba/core';
 
-import { ensureToken, hasValidBearer, rotateToken, startHttpServer } from '../../http';
+import { ensureToken, fileTokenSource, hasValidBearer, rotateToken, startHttpServer } from '../../http';
 import { createServer } from '../../server';
 import { httpPost, rpcMessages, tmpDir } from '../helpers';
 
@@ -104,11 +104,60 @@ suite('token file', () => {
 		assert.notStrictEqual(a, b);
 	});
 
+	test('a running server picks up rotate-token: old token refused, new one accepted', async () => {
+		const file = path.join(await tmpDir(), 'mcp-token');
+		const first = await ensureToken(file);
+		const current = fileTokenSource(file, first);
+		assert.strictEqual(await current(), first);
+		const second = await rotateToken(file);
+		assert.notStrictEqual(second, first);
+		assert.strictEqual(await current(), second);
+		assert.strictEqual(hasValidBearer(`Bearer ${first}`, await current()), false);
+		assert.strictEqual(hasValidBearer(`Bearer ${second}`, await current()), true);
+	});
+
+	test('a missing or too short token file refuses every request (fail closed)', async () => {
+		const file = path.join(await tmpDir(), 'mcp-token');
+		const first = await ensureToken(file);
+		const current = fileTokenSource(file, first);
+		await fs.rm(file);
+		assert.strictEqual(await current(), '');
+		const orig = console.error;
+		console.error = () => {};
+		try {
+			await fs.writeFile(file, 'short\n', { mode: 0o600 });
+			assert.strictEqual(await current(), '');
+		} finally {
+			console.error = orig;
+		}
+		const fresh = await rotateToken(file);
+		assert.strictEqual(await current(), fresh);
+	});
+
+	test('the HTTP server checks the token source on every request', async () => {
+		const file = path.join(await tmpDir(), 'mcp-token');
+		const first = await ensureToken(file);
+		const srv = await startHttpServer({
+			port: 0,
+			token: fileTokenSource(file, first),
+			createMcpServer: () => { throw new Error('not reached in this test'); },
+		});
+		try {
+			const p = (srv.address() as AddressInfo).port;
+			await rotateToken(file);
+			const res = await httpPost(p, listTools, { authorization: `Bearer ${first}` });
+			assert.strictEqual(res.status, 401);
+		} finally {
+			await new Promise<void>((resolve) => srv.close(() => resolve()));
+		}
+	});
+
 	test('hasValidBearer is strict', () => {
 		assert.strictEqual(hasValidBearer(`Bearer ${TOKEN}`, TOKEN), true);
 		assert.strictEqual(hasValidBearer(`bearer ${TOKEN}`, TOKEN), true);
 		assert.strictEqual(hasValidBearer(`Bearer ${TOKEN}x`, TOKEN), false);
 		assert.strictEqual(hasValidBearer(undefined, TOKEN), false);
 		assert.strictEqual(hasValidBearer('Bearer', TOKEN), false);
+		assert.strictEqual(hasValidBearer('Bearer x', ''), false, 'an empty token refuses everything');
 	});
 });

@@ -62,7 +62,7 @@ export async function createDictationController(): Promise<{
 	// to defaults; on a menu-bar (Accessory) app console warnings are invisible,
 	// so surface it as a notification the user can actually see and act on.
 	const notifyMalformedConfig = (): void =>
-		notifier.warn('Verba: config.json has a syntax error and was ignored — using defaults. Fix it via the tray menu.');
+		notifier.warn('Verba: config.json has a syntax error and was ignored — using defaults; tray changes are not saved until it is fixed (tray → Konfiguration öffnen…).');
 
 	const configState = { current: await loadConfig(undefined, notifyMalformedConfig) };
 

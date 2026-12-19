@@ -8,7 +8,12 @@ The macOS app reads its settings from a single JSON file:
 
 This follows the XDG convention: if `$XDG_CONFIG_HOME` is set, Verba uses `$XDG_CONFIG_HOME/verba/config.json` instead. If the file doesn't exist, Verba behaves as if it were `{}` and falls back to defaults for everything.
 
-You can open it directly from the tray menu (**Konfiguration öffnen…**), which creates the file first if it's missing. After editing it by hand, use **Konfiguration neu laden** to apply the changes without restarting the app.
+You can open it directly from the tray menu (**Konfiguration öffnen…**), which creates the file first if it's missing (an existing file is never touched). After editing it by hand, use **Konfiguration neu laden** to apply the changes without restarting the app.
+
+!!! info "How tray changes are written"
+    A tray setting rewrites the file with only that key changed, as pretty-printed JSON (comments and key order from hand edits are not kept). The write is atomic — a temp file in the same folder is written, flushed to disk and renamed over `config.json`, keeping its permissions — so a crash or a full disk never leaves a half-written file. If `config.json` is a symlink (e.g. into a dotfiles repo), the link target is updated and the link stays.
+
+    If the file is not valid JSON, its top level is not an object, it cannot be read, it is read-only, or it is a symlink to a missing file, Verba **does not write it at all**: the setting is not saved, a notification names the file and the reason, and the tray menu shows "⚠ ~/.config/verba/config.json fehlerhaft – Tray-Änderungen werden nicht gespeichert (öffnen…)" (click it to open the file) until the file is fixed and reloaded (**Konfiguration neu laden**). While the file is malformed, the app runs on defaults.
 
 !!! warning "Bare top-level keys — no `verba.` prefix"
     Unlike the VS Code extension's `settings.json` (which namespaces everything under `verba.*`, e.g. `verba.glossary`), the macOS config file uses **bare top-level keys**: `glossary`, not `verba.glossary`. A VS Code–style key here is simply ignored — the corresponding default is used instead, silently.

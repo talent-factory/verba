@@ -1,8 +1,12 @@
 //! Reads the user's JSON config file (`~/.config/verba/config.json`, honoring
-//! `$XDG_CONFIG_HOME`) for the frontend. Parsing and validation happen on the
-//! frontend, so this stays a dumb reader that never fails.
+//! `$XDG_CONFIG_HOME`) for the frontend, and writes single keys for the tray
+//! menu. Parsing and validation of settings happen on the frontend. Writes
+//! never destroy the user's file (VERBA-43): a file that is unreadable, not
+//! valid JSON or not an object is left untouched; a valid one is replaced
+//! atomically (temp file + fsync + rename, permissions kept), through a
+//! symlink to its target.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The bundled default templates — the same file the frontend imports.
 pub const DEFAULT_TEMPLATES_JSON: &str =
@@ -83,19 +87,122 @@ pub fn set_json_key(root: &mut serde_json::Value, dotted: &str, value: serde_jso
     }
 }
 
+/// The file a write to `path` must change (VERBA-43). A symlinked config (e.g.
+/// into a dotfiles repo) is resolved to its target, so the target is updated
+/// in place and the link survives — replacing the link by a plain file would
+/// silently detach the user's config from where they keep it. A dangling link
+/// is an error: writing would either fail or create a stray file elsewhere.
+fn write_target(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(e) => Err(format!("{} is not accessible ({e}); not writing it", path.display())),
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|e| {
+            format!("{} is a symlink whose target is missing or unreachable ({e}); not writing it", path.display())
+        }),
+        Ok(_) => Ok(path.to_path_buf()),
+    }
+}
+
+/// The parsed object at `path` that a change would be written into, plus the
+/// file to write. Errors name the path and mean: nothing may be written.
+fn prepare_write(path: &Path) -> Result<(PathBuf, serde_json::Value), String> {
+    let target = write_target(path)?;
+    // `rename` only needs a writable directory, so it would replace a file the
+    // user made read-only on purpose (a plain write used to fail with EACCES).
+    if std::fs::metadata(&target).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(format!("{} is read-only; not writing it", target.display()));
+    }
+    let root = root_for_write(std::fs::read_to_string(&target))
+        .map_err(|e| format!("{e} ({})", target.display()))?;
+    Ok((target, root))
+}
+
+/// Why a tray change to the config file would be refused right now, or `None`
+/// if it would be written. Drives the tray warning entry (VERBA-43).
+pub fn config_write_blocked() -> Option<String> {
+    prepare_write(&config_path()?).err()
+}
+
+/// Replaces `target` with `bytes` atomically: a temp file in the same
+/// directory (same file system, so `rename` is atomic), written and fsynced,
+/// carrying the original file's permission bits, then renamed over `target`.
+/// A crash or full disk leaves either the old or the new file, never a
+/// truncated one; the temp file is removed on every error path.
+fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    let dir = target.parent().ok_or_else(|| format!("{} has no parent directory", target.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {} ({e})", dir.display()))?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let original_perms = std::fs::metadata(target).ok().map(|m| m.permissions());
+
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if let Some(perms) = original_perms {
+            f.set_permissions(perms)?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, target)?;
+        // Persist the rename itself; best effort (the data is already safe).
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("could not write {} ({e}); the file was not changed", target.display())
+    })
+}
+
+/// [`write_config_key`] against an explicit path (tests use a temp dir; never
+/// set `XDG_CONFIG_HOME` in tests — env vars are process-wide).
+fn write_config_key_at(path: &Path, dotted: &str, value: serde_json::Value) -> Result<(), String> {
+    let (target, mut root) = prepare_write(path)?;
+    set_json_key(&mut root, dotted, value);
+    let mut pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    pretty.push('\n');
+    write_atomically(&target, pretty.as_bytes())
+}
+
 /// Reads the config file (or `{}` if absent), sets `dotted` to `value`, and
 /// writes the result back as pretty JSON (creating `~/.config/verba/` if
-/// needed). Refuses (error) when the existing file is unreadable or malformed,
-/// see [`root_for_write`]. Comments in the original file are lost (JSON round-trip).
+/// needed), atomically and through a symlink to its target (VERBA-43).
+/// Refuses (error naming the path) when the existing file is unreadable or
+/// malformed, see [`root_for_write`] — the file is then left byte-for-byte
+/// unchanged. Comments in the original file are lost (JSON round-trip).
 pub fn write_config_key(dotted: &str, value: serde_json::Value) -> Result<(), String> {
     let path = config_path().ok_or_else(|| "no HOME/XDG_CONFIG_HOME".to_string())?;
-    let mut root = root_for_write(std::fs::read_to_string(&path))?;
-    set_json_key(&mut root, dotted, value);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    write_config_key_at(&path, dotted, value)
+}
+
+/// Creates `path` as `{}` only if nothing exists there (not even a dangling
+/// symlink): `create_new` is O_EXCL, so an existing file is never truncated,
+/// even if it appeared after a check. Used before opening the file in an editor.
+pub fn ensure_config_exists_at(path: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(());
     }
-    let pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    std::fs::write(&path, pretty).map_err(|e| e.to_string())
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {} ({e})", dir.display()))?;
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut f) => {
+            use std::io::Write;
+            f.write_all(b"{}\n").map_err(|e| format!("could not write {} ({e})", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("could not create {} ({e})", path.display())),
+    }
 }
 
 /// Returns the string at `dotted` in `root`, or `default` if the key is missing
@@ -205,6 +312,168 @@ mod tests {
         assert!(root_for_write(Ok("[1, 2]".into())).is_err());
         assert!(root_for_write(io_err(std::io::ErrorKind::PermissionDenied)).is_err());
         assert!(root_for_write(io_err(std::io::ErrorKind::InvalidData)).is_err());
+    }
+
+    /// A fresh directory per call (tests run in parallel: a counter, not a clock).
+    fn tmp() -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "verba-config-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Names in `dir` other than `keep` (leftover temp files).
+    fn others(dir: &Path, keep: &[&str]) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !keep.contains(&n.as_str()))
+            .collect()
+    }
+
+    fn read_json(p: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_absent_file_and_directory_are_created() {
+        let dir = tmp();
+        let path = dir.join("verba").join("config.json");
+        write_config_key_at(&path, "transcription.language", serde_json::json!("de")).unwrap();
+        assert_eq!(read_json(&path), serde_json::json!({ "transcription": { "language": "de" } }));
+        assert!(others(path.parent().unwrap(), &["config.json"]).is_empty());
+    }
+
+    #[test]
+    fn a_valid_file_keeps_its_other_keys() {
+        let dir = tmp();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{ "glossary": ["Verba"], "language": "auto" }"#).unwrap();
+        write_config_key_at(&path, "language", serde_json::json!("de")).unwrap();
+        assert_eq!(read_json(&path), serde_json::json!({ "glossary": ["Verba"], "language": "de" }));
+        assert!(others(&dir, &["config.json"]).is_empty());
+    }
+
+    #[test]
+    fn invalid_or_non_object_files_stay_byte_for_byte_unchanged() {
+        for original in ["{ \"language\": \"de\", }", "[1, 2]", "\"text\"", "{ broken"] {
+            let dir = tmp();
+            let path = dir.join("config.json");
+            std::fs::write(&path, original).unwrap();
+            let err = write_config_key_at(&path, "language", serde_json::json!("en")).unwrap_err();
+            assert!(err.contains(&path.display().to_string()), "error names the path: {err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert!(others(&dir, &["config.json"]).is_empty());
+            assert!(config_write_blocked_at(&path).is_some());
+        }
+    }
+
+    fn config_write_blocked_at(path: &Path) -> Option<String> {
+        prepare_write(path).err()
+    }
+
+    #[test]
+    fn a_directory_in_place_of_the_file_is_refused() {
+        let dir = tmp();
+        let path = dir.join("config.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_config_key_at(&path, "language", serde_json::json!("de")).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn permissions_of_the_original_file_are_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_config_key_at(&path, "language", serde_json::json!("de")).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"a":1}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let err = write_config_key_at(&path, "language", serde_json::json!("de")).unwrap_err();
+        assert!(err.contains("read-only") && err.contains(&path.display().to_string()), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"a":1}"#);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o444);
+        assert!(others(&dir, &["config.json"]).is_empty());
+        assert!(config_write_blocked_at(&path).is_some());
+    }
+
+    #[test]
+    fn a_symlinked_config_updates_the_target_and_keeps_the_link() {
+        let dir = tmp();
+        let real = dir.join("dotfiles").join("verba.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, r#"{ "glossary": ["x"] }"#).unwrap();
+        let link = dir.join("config.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_config_key_at(&link, "language", serde_json::json!("de")).unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(read_json(&real), serde_json::json!({ "glossary": ["x"], "language": "de" }));
+        assert!(others(real.parent().unwrap(), &["verba.json"]).is_empty());
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_refused_and_left_alone() {
+        let dir = tmp();
+        let link = dir.join("config.json");
+        std::os::unix::fs::symlink(dir.join("missing.json"), &link).unwrap();
+        let err = write_config_key_at(&link, "language", serde_json::json!("de")).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(!dir.join("missing.json").exists());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temp_file_and_the_original_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let sub = dir.join("ro");
+        std::fs::create_dir(&sub).unwrap();
+        let path = sub.join("config.json");
+        std::fs::write(&path, r#"{"a":1}"#).unwrap();
+        // A read-only directory: the temp file cannot be created.
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let res = write_config_key_at(&path, "language", serde_json::json!("de"));
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(res.unwrap_err().contains("not changed"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"a":1}"#);
+        assert!(others(&sub, &["config.json"]).is_empty());
+    }
+
+    #[test]
+    fn ensure_config_exists_never_overwrites() {
+        let dir = tmp();
+        let path = dir.join("verba").join("config.json");
+        ensure_config_exists_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+
+        std::fs::write(&path, "{ invalid but mine").unwrap();
+        ensure_config_exists_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ invalid but mine");
+
+        // A dangling symlink is left alone too (no file created at its target).
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(dir.join("nowhere.json"), &link).unwrap();
+        ensure_config_exists_at(&link).unwrap();
+        assert!(!dir.join("nowhere.json").exists());
     }
 
     #[test]

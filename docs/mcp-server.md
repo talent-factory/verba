@@ -14,11 +14,11 @@ dictation in the hosts.
 
 | Tool | What it does |
 |------|--------------|
-| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB), optional `template`, `cleanup` (`false` = raw transcript), `language`, `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
+| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language`, `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
 | `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (project first). |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
-| `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). |
+| `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). If the system `sqlite3` cannot read the app's full-text index (macOS before 14 ships sqlite3 < 3.42), it searches without the index and says so in `notice`. |
 
 `verba_transcribe` uses your own API keys, so Deepgram and Anthropic charge
 you for each call; there is no cost tracking in the server. If the cleanup
@@ -53,7 +53,8 @@ claude mcp add --transport http verba http://127.0.0.1:7311/mcp \
 The server binds to `127.0.0.1` only, rejects foreign `Host`/`Origin` headers
 (DNS rebinding) and requires the bearer token. The token is created on first
 start in `~/.config/verba/mcp-token` (mode 0600); `verba-mcp rotate-token`
-replaces it. Note that `claude mcp add --header` stores the token in plain text
+replaces it, and a running server (also the one the app started) refuses the
+old token from its next request on. Note that `claude mcp add --header` stores the token in plain text
 in `~/.claude.json` — acceptable for a local, rotatable token, not for API keys.
 
 ### Started by the macOS app

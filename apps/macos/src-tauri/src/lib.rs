@@ -14,6 +14,7 @@ pub mod history;
 mod history_cmd;
 mod http;
 mod hud;
+mod mcp_host;
 mod menu;
 mod paste;
 mod permissions;
@@ -181,6 +182,10 @@ pub fn run() {
             // and keep re-checking so it clears once the user grants access.
             permissions::report_startup(app.handle());
             permissions::start_polling(app.handle().clone());
+
+            // MCP server (VERBA-14): with `mcp.autoStart: true` start verba-mcp
+            // --http as a child on its own thread (keys over stdin; see mcp_host.rs).
+            mcp_host::start(app.handle().clone());
 
             Ok(())
         })

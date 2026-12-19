@@ -30,7 +30,8 @@ fn entry(key: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, key).map_err(|e| e.to_string())
 }
 
-fn get(key: &str) -> Result<Option<String>, String> {
+/// Also used by `mcp_host.rs` to hand the keys to the app-hosted verba-mcp.
+pub(crate) fn get(key: &str) -> Result<Option<String>, String> {
     match entry(key)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(KeyringError::NoEntry) => Ok(None),

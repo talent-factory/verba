@@ -68,7 +68,7 @@ export async function loadConfig(
 		onMalformed?.(err);
 	}
 	const provider = new ObjectConfigProvider(obj);
-	const history = resolveHistoryConfig(provider);
+	const history = resolveHistoryConfig(provider, obj);
 	// Defaults stand in for a file we could not read: never prune with them,
 	// and never record either (the user may have switched history off).
 	if (malformed) {

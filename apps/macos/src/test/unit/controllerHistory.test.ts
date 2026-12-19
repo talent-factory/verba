@@ -97,6 +97,32 @@ suite('DictationController history (VERBA-13)', () => {
 		assert.strictEqual(deps.history.record.called, false);
 	});
 
+	test('a slow target read never keeps the microphone running: stop_capture comes first', async () => {
+		let resolveTarget!: (t: TargetApp) => void;
+		const history = { ...historyFake(), captureTarget: sinon.stub().returns(new Promise<TargetApp>((r) => { resolveTarget = r; })) };
+		const deps = { ...depsWithHistory(history), historyTimeoutMs: 5_000 };
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+		await controller.handleHotkey();
+		const stopping = controller.handleHotkey();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.ok(invoke.calledWith('stop_capture'), 'stop_capture must not wait for the target read');
+		resolveTarget(TEXTEDIT);
+		await stopping;
+		assert.strictEqual(recorded(history).targetBundleId, 'com.apple.TextEdit');
+	});
+
+	test('the recording is deleted on every path, also when no entry is written', async () => {
+		const secure = depsWithHistory(historyFake({ ...TEXTEDIT, secureInput: true }));
+		await dictate(new DictationController(secure as unknown as ControllerDeps));
+		assert.ok((secure.invoke as unknown as sinon.SinonStub).calledWith('discard_capture', { path: '/tmp/rec.wav' }));
+		const normal = depsWithHistory();
+		await dictate(new DictationController(normal as unknown as ControllerDeps));
+		const inv = normal.invoke as unknown as sinon.SinonStub;
+		assert.ok(inv.calledWith('discard_capture', { path: '/tmp/rec.wav' }));
+		assert.ok(normal.history.record.calledBefore(inv.withArgs('discard_capture')), 'the entry takes the audio first');
+	});
+
 	test('Secure Input on at recording stop: nothing recorded on any delivery path', async () => {
 		const secureTarget: TargetApp = { ...TEXTEDIT, secureInput: true };
 		const paths: ((d: ReturnType<typeof depsWithHistory>) => void)[] = [

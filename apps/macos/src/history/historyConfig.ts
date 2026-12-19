@@ -61,7 +61,8 @@ function validMaxEntries(v: unknown): boolean {
 	if (v === undefined) { return true; }
 	if (typeof v !== 'number' || !Number.isFinite(v)) { return false; }
 	const n = Math.floor(v);
-	return n === 0 || n >= MIN_ENTRIES;
+	// Above the maximum is invalid too: lowering it would delete entries.
+	return n === 0 || (n >= MIN_ENTRIES && n <= MAX_ENTRIES);
 }
 
 function maxEntriesOf(v: unknown, def: number): number {
@@ -69,14 +70,50 @@ function maxEntriesOf(v: unknown, def: number): number {
 	return int(v, def, MIN_ENTRIES, MAX_ENTRIES);
 }
 
-/** Resolves `history.*` with per-key fallback to the defaults (never throws). */
-export function resolveHistoryConfig(provider: ConfigProvider): HistoryConfig {
+/**
+ * `history.enabled`: absent → on; a boolean → as written. Anything else
+ * (`"false"`, `0`, …) is read as an attempted opt-out: off. History records
+ * private text, so an unclear setting must never mean "on".
+ */
+function enabledOf(v: unknown, def: boolean): boolean {
+	if (v === undefined) { return def; }
+	return typeof v === 'boolean' ? v : false;
+}
+
+/**
+ * Whether the `history` section is written in a form this resolver cannot
+ * read: `history` present but not an object, or flat keys like
+ * `"history.enabled"` (VS Code settings style, which the macOS schema does
+ * not use). Then the user's intent is unknown: off, and no pruning.
+ */
+function unreadableSection(raw: Record<string, unknown> | undefined): boolean {
+	if (!raw) { return false; }
+	const section = raw['history'];
+	const badSection = section !== undefined && (section === null || typeof section !== 'object' || Array.isArray(section));
+	return badSection || Object.keys(raw).some((k) => k.startsWith('history.'));
+}
+
+/**
+ * Resolves `history.*` with per-key fallback to the defaults (never throws).
+ * `raw` is the parsed config object, used to spot a `history` section the
+ * provider cannot see (see {@link unreadableSection}).
+ */
+export function resolveHistoryConfig(provider: ConfigProvider, raw?: Record<string, unknown>): HistoryConfig {
 	const d = DEFAULT_HISTORY_CONFIG;
-	const pruneAllowed = validRetentionValue(provider.get<unknown>('history.retentionDays', undefined))
+	const unreadable = unreadableSection(raw);
+	if (unreadable) {
+		console.warn('[Verba] history: config section `history` not readable (not an object, or flat "history.*" keys); history off, no pruning');
+	}
+	const enabledRaw = provider.get<unknown>('history.enabled', undefined);
+	if (enabledRaw !== undefined && typeof enabledRaw !== 'boolean') {
+		console.warn('[Verba] history: `history.enabled` is not true/false; treating it as off');
+	}
+	const pruneAllowed = !unreadable
+		&& validRetentionValue(provider.get<unknown>('history.retentionDays', undefined))
 		&& validMaxEntries(provider.get<unknown>('history.maxEntries', undefined));
 	return {
 		pruneAllowed,
-		enabled: bool(provider.get<unknown>('history.enabled', d.enabled), d.enabled),
+		enabled: !unreadable && enabledOf(enabledRaw, d.enabled),
 		retentionDays: int(provider.get<unknown>('history.retentionDays', d.retentionDays), d.retentionDays, 0, MAX_RETENTION_DAYS),
 		maxEntries: maxEntriesOf(provider.get<unknown>('history.maxEntries', d.maxEntries), d.maxEntries),
 		saveAudio: bool(provider.get<unknown>('history.saveAudio', d.saveAudio), d.saveAudio),

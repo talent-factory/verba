@@ -384,15 +384,17 @@ export class DictationController {
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] could not capture the key-prompt target app: ${errText(err)}`);
 			});
-			// The app this dictation goes to, for its history entry. Same moment and
-			// reason as above; bounded and never rejecting, so it can't hold up
-			// `stop_capture`.
-			const target = await this.captureHistoryTarget();
+			// The app this dictation goes to, for its history entry, read at the
+			// same moment as above. Only *started* here and awaited after
+			// `stop_capture`: a slow read must never keep the microphone running.
+			// Bounded and never rejecting.
+			const targetRead = this.captureHistoryTarget();
+			const wavPath = await this.stopCaptureWithTimeout();
+			historyAudioPath = wavPath;
+			const target = await targetRead;
 			// A failed or stalled read leaves the Secure Input state unknown:
 			// privacy first (N5), no entry rather than a possible password.
 			historyTargetSecure = target === null || target.secureInput;
-			const wavPath = await this.stopCaptureWithTimeout();
-			historyAudioPath = wavPath;
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
 			// but it has its own, longer bound so an unanswered dialog can't freeze
@@ -555,6 +557,10 @@ export class DictationController {
 			// target: keep nothing, whatever the delivery path (Rust checks again
 			// at write time).
 			if (historyEntry && !historyTargetSecure) { await this.recordHistory(historyEntry, historyAudioPath); }
+			// The recording is not needed any more, whether or not an entry was
+			// written (Secure Input, history off, no text): delete it now instead
+			// of leaving it in the cache until the next recording.
+			if (historyAudioPath) { await this.discardCapture(historyAudioPath); }
 			// Flow done — stop the heartbeat so it doesn't tick while idle.
 			this.deps.setDictationActive?.(false);
 			if (this.pendingHudMessage) {
@@ -598,6 +604,15 @@ export class DictationController {
 	 * Stores the finished dictation. A failure or stall costs only the entry,
 	 * never the flow: logged, and surfaced once per session.
 	 */
+	/** Deletes this dictation's recording (`discard_capture`); bounded, never throws. */
+	private async discardCapture(path: string): Promise<void> {
+		try {
+			await withTimeout(Promise.resolve(this.deps.invoke('discard_capture', { path })), this.historyTimeoutMs, 'deleting the recording');
+		} catch (err) {
+			console.warn(`[Verba] ${errText(err)}`);
+		}
+	}
+
 	private async recordHistory(entry: HistoryEntryInput, audioPath: string | null): Promise<void> {
 		const history = this.deps.history;
 		if (!history) { return; }

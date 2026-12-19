@@ -120,6 +120,7 @@ pub fn run() {
             history_cmd::history_reinsert,
             history_cmd::history_close,
             history_cmd::history_target_app,
+            history_cmd::discard_capture,
             http::anthropic_fetch,
             hud::set_hud_state,
             hud::set_hud_message,

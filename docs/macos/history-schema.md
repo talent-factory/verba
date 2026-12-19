@@ -54,7 +54,7 @@ WHERE entries_fts MATCH '"glossar"' ORDER BY h.created_at DESC LIMIT 20;
 
 - Dictations made while Secure Event Input was on (often a password field, or Terminal's Secure Keyboard Entry), checked when recording stops and again before writing. If the state could not be read at stop, nothing is stored either.
 - Dictations without text (no speech, transcription failure).
-- With `history.enabled: false` nothing new is written, and neither while `config.json` cannot be read or parsed.
+- With `history.enabled: false` nothing new is written, and neither while `config.json` cannot be read or parsed or `history.enabled` holds anything but `true`/`false`.
 - Audio only with `history.saveAudio: true`.
 
 Deleting ("Alles löschen…" in the history window) removes the database files

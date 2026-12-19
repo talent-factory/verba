@@ -43,9 +43,9 @@ For the bundled `Verba.app`, store them in the Keychain: launch the app and dict
 | `templates` | Template[] | 9 bundled defaults | Post-processing templates — see [Templates](#templates) below. |
 | `activeTemplate` | String | first template's name | Name of the currently active template (set via the tray's **Vorlage** submenu). |
 | `audioDevice` | String | `""` (system default) | Input device name; empty/blank uses the system default microphone. |
-| `history.enabled` | Boolean | `true` | Store finished dictations in the local history (existing entries are kept when off). |
+| `history.enabled` | Boolean | `true` | Store finished dictations in the local history (existing entries are kept when off). Any value other than `true`/`false`, a `history` section that is not an object, or flat keys like `"history.enabled"` switch history **off** (and stop pruning). |
 | `history.retentionDays` | Number | `90` | Delete history entries older than this many days; `0` keeps them forever. |
-| `history.maxEntries` | Number | `5000` | Keep at most this many history entries; the oldest go first. `0` = no limit; values from 1 to 9 are invalid (nothing is pruned). While `config.json` is malformed or unreadable, no new entries are written either. While it is malformed or `history.retentionDays`/`history.maxEntries` holds a non-number, nothing is pruned. |
+| `history.maxEntries` | Number | `5000` | Keep at most this many history entries; the oldest go first. `0` = no limit; values from 1 to 9 or above 100000 are invalid (nothing is pruned). While `config.json` is malformed or unreadable, no new entries are written either. While it is malformed or `history.retentionDays`/`history.maxEntries` holds a non-number, nothing is pruned. |
 | `history.saveAudio` | Boolean | `false` | Also keep each recording's audio (opt-in; tray: **Audio in Historie speichern**). Turning it off keeps existing recordings until they expire. |
 
 Every key is optional and independently defaulted — a malformed or missing value never crashes the app, it just falls back (see `resolveConfig` in `packages/core/src/config.ts`, shared with the VS Code extension).

@@ -93,7 +93,16 @@ fn now_ms() -> i64 {
 /// read in every case. Read when recording stops (the controller), while the
 /// user's app is still in front.
 #[tauri::command]
-pub fn frontmost_app_info() -> TargetApp {
+pub async fn frontmost_app_info() -> Result<TargetApp, String> {
+    // Off the main thread: read right before `stop_capture`, so a busy main
+    // thread must not delay it (the controller also no longer waits for it
+    // before stopping the microphone).
+    tauri::async_runtime::spawn_blocking(read_frontmost_app)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn read_frontmost_app() -> TargetApp {
     use objc2_app_kit::NSWorkspace;
     let secure_input = crate::paste::secure_event_input_enabled();
     let (bundle_id, name) = objc2::rc::autoreleasepool(|_| {
@@ -106,6 +115,22 @@ pub fn frontmost_app_info() -> TargetApp {
         }
     });
     TargetApp { bundle_id, name, secure_input }
+}
+
+/// Deletes this dictation's recording when the flow ends (also when no
+/// history entry is written: Secure Input, history off, no text), so it does
+/// not stay in the cache until the next recording. Only our own recordings in
+/// the cache dir are accepted; a missing file is fine (the insert took it).
+#[tauri::command]
+pub fn discard_capture(app: AppHandle, path: String) {
+    let Ok(dir) = app.path().app_cache_dir() else { return };
+    if let Some(p) = crate::audio::own_capture_file(&dir, &path) {
+        if let Err(e) = std::fs::remove_file(&p) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[Verba] could not delete the recording {p:?}: {e}");
+            }
+        }
+    }
 }
 
 /// Whether an entry may be written now. Secure Event Input means a password

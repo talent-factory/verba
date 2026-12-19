@@ -404,8 +404,16 @@ impl HistoryDb {
 
     /// Deletes everything: closes the connection, removes the DB with its
     /// `-wal`/`-shm` files and the audio dir, and opens a fresh, empty DB.
-    pub fn clear_all(self) -> Result<Self, String> {
+    pub fn clear_all(mut self) -> Result<Self, String> {
         let dir = self.dir.clone();
+        // Empty the DB *before* unlinking it: a reader that keeps the old
+        // files open (VERBA-14) must not go on reading the cleared text from
+        // the orphaned inode. Deletes are overwritten (`secure_delete`, FTS5
+        // `secure-delete`) and the WAL is folded back.
+        if !self.read_only {
+            self.conn.execute("DELETE FROM entries", []).map_err(err)?;
+            self.checkpoint();
+        }
         self.conn.close().map_err(|(_, e)| err(e))?;
         for suffix in ["", "-wal", "-shm"] {
             let path = dir.join(format!("{DB_FILE}{suffix}"));
@@ -714,6 +722,17 @@ mod tests {
         db.delete(newest).unwrap();
         let next = db.insert(&entry(3, "c", "gamma"), None).unwrap();
         assert!(next > newest, "id {newest} was handed out again");
+    }
+
+    #[test]
+    fn a_reader_that_stays_open_sees_nothing_after_clear_all() {
+        let dir = tmp();
+        let state = HistoryState::open(Some(dir.clone()));
+        state.with(|db| db.insert(&entry(1, "geheim", "Geheimtext"), None)).unwrap();
+        let reader = HistoryReader::open_read_only(&dir.join(DB_FILE)).unwrap();
+        assert_eq!(reader.search("Geheim", 10, 0).unwrap().len(), 1);
+        state.clear_all().unwrap();
+        assert_eq!(reader.search("Geheim", 10, 0).unwrap_or_default().len(), 0, "old handle still shows cleared text");
     }
 
     #[test]

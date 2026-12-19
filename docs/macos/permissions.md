@@ -3,7 +3,7 @@
 The macOS app needs two macOS permissions to function: **Microphone** (to capture your dictation) and **Accessibility** (to paste the result into other apps).
 
 !!! note "Permissions and rebuilds"
-    macOS ties these permissions to the app's code signature. Build `Verba.app` with a stable signing identity so they survive rebuilds, and migrate once from an ad-hoc build — see [Stable signing](installation.md#stable-signing).
+    macOS ties these permissions — and Input Monitoring, which push-to-talk needs — to the app's code signature. Build `Verba.app` with a stable signing identity so they survive rebuilds, and migrate once from an ad-hoc build — see [Stable signing](installation.md#stable-signing).
 
 ## Microphone
 

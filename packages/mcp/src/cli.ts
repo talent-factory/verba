@@ -23,7 +23,9 @@ import {
 	missingKeyMessage,
 	parseKeyPayload,
 	ReadOnlySecretStore,
+	redactConsole,
 	staticKeySource,
+	type KeyName,
 	type KeySource,
 } from './secrets';
 import { createServer, type ServerDeps } from './server';
@@ -149,7 +151,9 @@ async function main(): Promise<void> {
 	const source: KeySource = opts.keysFromStdin
 		? await readKeysFromStdin()
 		: useKeychain ? chainKeySources(envKeySource(), keychainKeySource()) : envKeySource();
-	const secrets = new ReadOnlySecretStore(redactor.wrap(source));
+	redactConsole((text) => redactor.redact(text));
+	const keys = redactor.wrap(source);
+	const secrets = new ReadOnlySecretStore(keys);
 
 	const startup = await loadVerbaConfig();
 	for (const w of startup.warnings) {
@@ -165,6 +169,15 @@ async function main(): Promise<void> {
 		createCleanup: () => new McpCleanupService(secrets),
 		history: startup.mcp.exposeHistory ? new SqliteCliHistoryReader() : undefined,
 		redact: (text) => redactor.redact(text),
+		prepareKeys: async (names) => {
+			const have = new Set<KeyName>();
+			for (const name of names) {
+				if (await keys(name)) {
+					have.add(name);
+				}
+			}
+			return have;
+		},
 	};
 	console.error(`[verba-mcp] history tools ${deps.history ? 'enabled' : 'disabled (set mcp.exposeHistory: true to enable)'}`);
 

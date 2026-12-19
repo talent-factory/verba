@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { format } from 'node:util';
 
 import { ANTHROPIC_API_KEY_STORAGE_KEY, API_KEY_STORAGE_KEY, type SecretStore } from '@verba/core';
 
@@ -192,5 +193,17 @@ export class KeyRedactor {
 			out = out.split(key).join('[redacted]');
 		}
 		return out;
+	}
+}
+
+/**
+ * Routes `console.error`/`console.warn` through `redact`, so known key values
+ * never reach stderr (in the app-hosted mode: mcp.log). The stdout guard sends
+ * every other console method through `console.error`, so this covers them too.
+ */
+export function redactConsole(redact: (text: string) => string, target: Pick<Console, 'error' | 'warn'> = console): void {
+	for (const method of ['error', 'warn'] as const) {
+		const original = target[method].bind(target);
+		target[method] = (...args: unknown[]): void => original(redact(format(...args)));
 	}
 }

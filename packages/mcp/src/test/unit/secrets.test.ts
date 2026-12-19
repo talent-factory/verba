@@ -6,6 +6,7 @@ import {
 	chainKeySources,
 	envKeySource,
 	keychainKeySource,
+	redactConsole,
 	KeyRedactor,
 	missingKeyMessage,
 	parseKeyPayload,
@@ -152,5 +153,17 @@ suite('KeyRedactor / missingKeyMessage', () => {
 	test('the missing-key message names the env variables', () => {
 		assert.match(missingKeyMessage('deepgram'), /VERBA_DEEPGRAM_API_KEY/);
 		assert.match(missingKeyMessage('anthropic'), /--keychain/);
+	});
+});
+
+suite('redactConsole', () => {
+	test('console.error and console.warn output is scrubbed of known keys', () => {
+		const out: string[] = [];
+		const target = { error: (...a: unknown[]) => { out.push(a.join(' ')); }, warn: (...a: unknown[]) => { out.push(a.join(' ')); } };
+		redactConsole((t) => t.split('sk-secret').join('[redacted]'), target);
+		target.error('failed with %s', 'sk-secret', new Error('key sk-secret rejected'));
+		target.warn({ key: 'sk-secret' });
+		assert.ok(!out.join('\n').includes('sk-secret'), out.join('\n'));
+		assert.strictEqual(out.length, 2);
 	});
 });

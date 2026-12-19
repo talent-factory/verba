@@ -1,0 +1,46 @@
+import * as assert from 'assert';
+import * as sinon from 'sinon';
+import { DEFAULT_HISTORY_CONFIG, resolveHistoryConfig } from '../../history/historyConfig';
+import { loadConfig, ObjectConfigProvider } from '../../config/verbaConfig';
+
+const resolve = (obj: Record<string, unknown>) => resolveHistoryConfig(new ObjectConfigProvider(obj));
+
+suite('resolveHistoryConfig (VERBA-13)', () => {
+	test('defaults: on, 90 days, 5000 entries, no audio', () => {
+		assert.deepStrictEqual(resolve({}), { enabled: true, retentionDays: 90, maxEntries: 5000, saveAudio: false });
+		assert.deepStrictEqual(resolve({}), DEFAULT_HISTORY_CONFIG);
+	});
+
+	test('reads valid values', () => {
+		assert.deepStrictEqual(
+			resolve({ history: { enabled: false, retentionDays: 0, maxEntries: 20, saveAudio: true } }),
+			{ enabled: false, retentionDays: 0, maxEntries: 20, saveAudio: true },
+		);
+	});
+
+	test('wrong types fall back per key', () => {
+		assert.deepStrictEqual(
+			resolve({ history: { enabled: 'no', retentionDays: '30', maxEntries: null, saveAudio: 'true' } }),
+			DEFAULT_HISTORY_CONFIG,
+		);
+	});
+
+	test('numbers are clamped and floored', () => {
+		const c = resolve({ history: { retentionDays: -5, maxEntries: 3.7 } });
+		assert.strictEqual(c.retentionDays, 0);
+		assert.strictEqual(c.maxEntries, 10);
+		assert.strictEqual(resolve({ history: { maxEntries: 1e12 } }).maxEntries, 100_000);
+		assert.strictEqual(resolve({ history: { retentionDays: Number.NaN } }).retentionDays, 90);
+	});
+
+	test('a VS Code style verba.history key is ignored (macOS schema has no prefix)', () => {
+		assert.strictEqual(resolve({ 'verba.history': { saveAudio: true } }).saveAudio, false);
+	});
+
+	test('loadConfig carries the history section, also for a malformed file', async () => {
+		const ok = await loadConfig(sinon.stub().resolves(JSON.stringify({ history: { saveAudio: true } })));
+		assert.strictEqual(ok.history.saveAudio, true);
+		const bad = await loadConfig(sinon.stub().resolves('{ nope'));
+		assert.deepStrictEqual(bad.history, DEFAULT_HISTORY_CONFIG);
+	});
+});

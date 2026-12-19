@@ -35,6 +35,13 @@ pub struct Running {
     _handle: JoinHandle<()>,
 }
 
+/// The single WAV every recording is written to (overwritten by the next
+/// one). The history copies it from here when audio keeping is enabled.
+pub(crate) fn capture_wav_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("verba-capture.wav"))
+}
+
 #[tauri::command]
 pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Result<(), String> {
     let mut guard = state
@@ -45,9 +52,10 @@ pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Resul
         return Err("Recording already in progress.".into());
     }
 
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("verba-capture.wav");
+    let path = capture_wav_path(&app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
 
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let (done_tx, done_rx) = mpsc::channel::<Result<PathBuf, String>>();

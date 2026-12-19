@@ -52,7 +52,7 @@ pub async fn restore_focus(pid: i32) -> bool {
 /// autoreleased objects, so each AppKit step runs in its own
 /// [`autoreleasepool`]: otherwise every poll would leak them onto the thread
 /// for its whole lifetime (VERBA-41).
-fn restore_focus_blocking(pid: i32) -> bool {
+pub(crate) fn restore_focus_blocking(pid: i32) -> bool {
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
     let requested = autoreleasepool(|_| {

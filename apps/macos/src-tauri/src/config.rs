@@ -90,6 +90,29 @@ pub fn read_config_value(dotted: &str, default: &str) -> String {
     value_at(&root, dotted, default)
 }
 
+/// Returns the bool at `dotted` in `root`, or `default` if the key is missing
+/// or not a JSON bool. Pure, like [`value_at`].
+fn bool_at(root: &serde_json::Value, dotted: &str, default: bool) -> bool {
+    let mut cur = root;
+    for part in dotted.split('.') {
+        match cur.get(part) {
+            Some(v) => cur = v,
+            None => return default,
+        }
+    }
+    cur.as_bool().unwrap_or(default)
+}
+
+/// Returns the bool at `dotted` in the config file (for tray checkmarks), or
+/// `default` if the file is absent/malformed or the key is missing/not-a-bool.
+pub fn read_config_bool(dotted: &str, default: bool) -> bool {
+    let root: serde_json::Value = config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    bool_at(&root, dotted, default)
+}
+
 /// A JSON value counts as a valid template entry only if it is an object with
 /// a non-empty string `name` and a string `prompt` — mirrors the per-entry
 /// check inside the TS `isTemplateArray` predicate in
@@ -140,6 +163,16 @@ pub fn read_template_choices() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bool_at_reads_nested_bools_and_falls_back() {
+        let root = serde_json::json!({ "history": { "saveAudio": true, "s": "true" } });
+        assert!(bool_at(&root, "history.saveAudio", false));
+        // a string "true" is not a bool → default
+        assert!(!bool_at(&root, "history.s", false));
+        assert!(bool_at(&root, "history.missing", true));
+        assert!(!bool_at(&root, "nope.saveAudio", false));
+    }
 
     #[test]
     fn read_config_never_panics_and_returns_nonempty() {

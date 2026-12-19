@@ -1,0 +1,103 @@
+import type { HistoryEntry, ReinsertOutcome } from './historyEntry';
+
+/** Entries per page in the history window. */
+export const PAGE_SIZE = 50;
+/** Wait after the last keystroke before searching. */
+export const SEARCH_DEBOUNCE_MS = 150;
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+
+/**
+ * Short, German time label for the list: "gerade eben", "vor N Min.", "HH:MM"
+ * (today), "gestern HH:MM", otherwise "TT.MM.JJJJ".
+ */
+export function formatTime(timestamp: number, now: number = Date.now()): string {
+	const diffSec = Math.floor((now - timestamp) / 1000);
+	if (diffSec < 60) { return 'gerade eben'; }
+	if (diffSec < 3600) { return `vor ${Math.floor(diffSec / 60)} Min.`; }
+	const d = new Date(timestamp);
+	const today = new Date(now);
+	const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+	const sameDay = (a: Date, b: Date): boolean =>
+		a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+	if (sameDay(d, today)) { return hm; }
+	const yesterday = new Date(now);
+	yesterday.setDate(yesterday.getDate() - 1);
+	if (sameDay(d, yesterday)) { return `gestern ${hm}`; }
+	return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+}
+
+/** First `max` characters on one line, with an ellipsis if cut. */
+export function excerpt(text: string, max = 90): string {
+	const oneLine = text.replace(/\s+/g, ' ').trim();
+	return oneLine.length <= max ? oneLine : `${oneLine.slice(0, max - 1)}…`;
+}
+
+/** Secondary list line: app · template · delivery note. */
+export function entryMeta(e: HistoryEntry): string {
+	const parts = [e.targetAppName ?? e.targetBundleId ?? 'unbekannte App'];
+	parts.push(e.templateName ?? (e.cleanupStatus === 'cleaned' ? 'Cleanup' : 'Rohtext'));
+	if (e.delivery === 'failed') { parts.push('nicht eingefügt'); }
+	if (e.delivery === 'shown') { parts.push('nur angezeigt'); }
+	if (e.delivery === 'not-submitted') { parts.push('nicht abgeschickt'); }
+	if (e.hasAudio) { parts.push('🎙'); }
+	return parts.join(' · ');
+}
+
+/** Whether the window was hidden by this re-insert (focus went back to the target). */
+export function reinsertHidesWindow(outcome: ReinsertOutcome): boolean {
+	return outcome === 'pasted' || outcome === 'secure-input';
+}
+
+/**
+ * Message after a re-insert, `null` if none is needed. When the window was
+ * hidden ({@link reinsertHidesWindow}) it has to go out as a notification.
+ */
+export function reinsertMessage(outcome: ReinsertOutcome): string | null {
+	switch (outcome) {
+		case 'pasted': return null;
+		case 'secure-input': return 'Verba: Secure Input hat das Einfügen blockiert – Text liegt in der Zwischenablage, ⌘V drücken.';
+		case 'copied': return 'Keine Ziel-App bekannt – Text in die Zwischenablage kopiert.';
+		case 'needs-accessibility': return 'Bedienungshilfen-Freigabe fehlt – Text in die Zwischenablage kopiert.';
+		case 'focus-lost': return 'Die Ziel-App liess sich nicht aktivieren – nichts eingefügt, Text in die Zwischenablage kopiert.';
+	}
+}
+
+/** Moves a list selection by `delta`, clamped; `-1` = nothing selected. */
+export function moveSelection(current: number, delta: number, count: number): number {
+	if (count === 0) { return -1; }
+	if (current < 0) { return delta > 0 ? 0 : count - 1; }
+	return Math.min(count - 1, Math.max(0, current + delta));
+}
+
+/**
+ * Debounces `fn`; `flush` runs a pending call now. `schedule` is injectable
+ * for tests (returns a canceller).
+ */
+export function debounce(
+	fn: () => void,
+	ms: number,
+	schedule: (f: () => void, ms: number) => () => void = (f, t) => { const h = setTimeout(f, t); return () => clearTimeout(h); },
+): { trigger(): void; flush(): void } {
+	let cancel: (() => void) | null = null;
+	const run = (): void => { cancel = null; fn(); };
+	return {
+		trigger(): void {
+			cancel?.();
+			cancel = schedule(run, ms);
+		},
+		flush(): void {
+			if (cancel) { cancel(); run(); }
+		},
+	};
+}
+
+/**
+ * Guards against out-of-order search results: only the reply to the latest
+ * request may update the list.
+ */
+export class LatestOnly {
+	private seq = 0;
+	next(): number { return ++this.seq; }
+	isLatest(n: number): boolean { return n === this.seq; }
+}

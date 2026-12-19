@@ -53,7 +53,7 @@ pub(crate) fn secure_event_input_enabled() -> bool {
 /// paste from the secure-input case where the transcript was left on the
 /// clipboard for the user to paste manually. Serializes to `"pasted"` /
 /// `"secure-input"`.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PasteOutcome {
     Pasted,
@@ -130,7 +130,7 @@ impl TextClipboard for Clipboard {
     }
 }
 
-fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
+pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     let mut clipboard =
         Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
     let secure_input = secure_event_input_enabled();

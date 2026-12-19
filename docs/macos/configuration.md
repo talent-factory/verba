@@ -43,6 +43,10 @@ For the bundled `Verba.app`, store them in the Keychain: launch the app and dict
 | `templates` | Template[] | 9 bundled defaults | Post-processing templates — see [Templates](#templates) below. |
 | `activeTemplate` | String | first template's name | Name of the currently active template (set via the tray's **Vorlage** submenu). |
 | `audioDevice` | String | `""` (system default) | Input device name; empty/blank uses the system default microphone. |
+| `history.enabled` | Boolean | `true` | Store finished dictations in the local history (existing entries are kept when off). |
+| `history.retentionDays` | Number | `90` | Delete history entries older than this many days; `0` keeps them forever. |
+| `history.maxEntries` | Number | `5000` | Keep at most this many history entries (minimum 10); the oldest go first. |
+| `history.saveAudio` | Boolean | `false` | Also keep each recording's audio (opt-in; tray: **Audio in Historie speichern**). Turning it off keeps existing recordings until they expire. |
 
 Every key is optional and independently defaulted — a malformed or missing value never crashes the app, it just falls back (see `resolveConfig` in `packages/core/src/config.ts`, shared with the VS Code extension).
 

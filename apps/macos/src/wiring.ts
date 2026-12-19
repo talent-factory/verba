@@ -5,6 +5,7 @@ import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
 import { ResilientSecretStore } from './adapters/resilientSecretStore';
 import { TauriKeyValueStore } from './adapters/keyValueStore';
 import { TauriNotifier } from './adapters/notifier';
+import { TauriHistoryStore } from './adapters/historyStore';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
@@ -111,6 +112,14 @@ export async function createDictationController(): Promise<{
 	cleanup.setGlossary(configState.current.glossary);
 	cleanup.setExpansions(configState.current.expansions);
 
+	// Local dictation history (VERBA-13). The policy is read per call from the
+	// live config; retention also runs at startup and after a config change.
+	const history = new TauriHistoryStore(invoke, () => configState.current.history);
+	const pruneHistory = (): void => {
+		history.prune().catch((err: unknown) => console.warn('[Verba] history prune failed:', err));
+	};
+	pruneHistory();
+
 	const visualization = createVisualization(invoke);
 	visualization.setState('idle');
 
@@ -124,6 +133,7 @@ export async function createDictationController(): Promise<{
 				setGlossary: (g) => cleanup.setGlossary(g),
 				setExpansions: (e) => cleanup.setExpansions(e),
 			});
+			pruneHistory();
 		} catch (err) {
 			console.warn('[Verba] reloadConfig failed:', err);
 		}
@@ -160,7 +170,7 @@ export async function createDictationController(): Promise<{
 			// native Rust fetch to the `cancel_request` command, which stops the
 			// in-flight reqwest (TF-521, see anthropicTauriFetch.ts). The
 			// controller's `withCleanupTimeout` still bounds the user-visible wait.
-			process: async (transcript, context, signal) => {
+			process: async (transcript, context, signal, meta) => {
 				const cfg = configState.current;
 				let surface: DetectedSurface = { class: 'generic' };
 				try {
@@ -173,6 +183,8 @@ export async function createDictationController(): Promise<{
 					console.warn('[Verba] surface detection failed, using active template:', err);
 				}
 				const template = templateForSurface(cfg, surface.class);
+				// For the history entry (VERBA-13): the template this cleanup used.
+				if (meta) { meta.templateName = template.name; }
 				const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
 				return cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
 			},
@@ -183,6 +195,7 @@ export async function createDictationController(): Promise<{
 		delivery,
 		setDictationActive: (active) => { void invoke('set_dictation_active', { active }); },
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
+		history,
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
 		holdThresholdMs: configState.current.activation.holdThresholdMs,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },

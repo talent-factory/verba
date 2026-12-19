@@ -50,6 +50,11 @@ objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
 # `rc::autoreleasepool` for the focus-restore polling thread (focus.rs, VERBA-41).
 # Already in the tree via objc2-app-kit; listed so it can be named directly.
 objc2 = "0.6"
+# Dictation history (VERBA-13): SQLite with FTS5. `bundled` compiles SQLite
+# from source with FTS5 enabled, independent of the system library. One SQLite
+# stack only (libsqlite3-sys is `links = "sqlite3"`): the MCP server (VERBA-14)
+# reuses this via `history::HistoryReader`. See history.rs.
+rusqlite = { version = "0.44", features = ["bundled"] }
 accessibility = "0.1"
 # core-foundation pinned to 0.9 to match the `accessibility` crate's CFType/CFString.
 core-foundation = "0.9"

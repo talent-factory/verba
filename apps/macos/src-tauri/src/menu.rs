@@ -6,8 +6,82 @@
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-use crate::config::{config_path, read_config_bool, read_config_value, read_template_choices, write_config_key};
+use std::path::Path;
+use std::sync::Mutex;
+
+use crate::config::{
+    config_path, config_write_blocked, ensure_config_exists_at, read_config_bool, read_config_value,
+    read_template_choices, write_config_key, WriteRefusal,
+};
 use crate::permissions::{self, NoticeItem, PermissionState};
+
+/// Warning entry while tray changes cannot be saved (VERBA-43); a click opens
+/// the file like "Konfiguration öffnen…".
+const MENU_ID_CONFIG_BLOCKED: &str = "config:blocked";
+
+/// The last tray write that failed although the file passed every check
+/// (folder not writable, disk full, rename failed). Such a failure cannot be
+/// re-derived from the file, so it is remembered for the tray warning until a
+/// write succeeds or the user reloads. Refusals that come from the file itself
+/// (invalid JSON, read-only, …) are not stored: they are re-checked live.
+static LAST_WRITE_FAILURE: Mutex<Option<WriteRefusal>> = Mutex::new(None);
+
+/// The warning label the installed menu shows: `None` = unknown (no menu yet,
+/// or the last rebuild failed), `Some(None)` = no warning. Lets the 3 s poll
+/// rebuild the menu only when the warning would change.
+static SHOWN_WARNING: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+fn last_write_failure() -> Option<WriteRefusal> {
+    *LAST_WRITE_FAILURE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_last_write_failure(v: Option<WriteRefusal>) {
+    *LAST_WRITE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// The reason the tray warns about: a refusal the file causes right now wins
+/// over a remembered write failure.
+fn warning_reason(blocked: Option<WriteRefusal>, last_failure: Option<WriteRefusal>) -> Option<WriteRefusal> {
+    blocked.or(last_failure)
+}
+
+/// The tray warning label: the file (`~` for `$HOME`) and the reason, so the
+/// user sees what to fix even when notifications are off.
+fn config_blocked_label(path: &Path, home: Option<&Path>, reason: WriteRefusal) -> String {
+    let shown = match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    };
+    format!("⚠ {shown}: {} – Tray-Änderungen werden nicht gespeichert (öffnen…)", reason.label())
+}
+
+/// The warning label for the current state, or `None` if tray changes are saved.
+fn current_config_warning() -> Option<String> {
+    let path = config_path()?;
+    let reason = warning_reason(config_write_blocked().map(|e| e.reason), last_write_failure())?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    Some(config_blocked_label(&path, home.as_deref(), reason))
+}
+
+/// Whether the installed menu's config warning is out of date (the file was
+/// broken or fixed outside Verba). Called by the 3 s permission poll.
+pub(crate) fn config_warning_changed() -> bool {
+    let shown = SHOWN_WARNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    shown.as_ref() != Some(&current_config_warning())
+}
+
+/// The menu title of a config key, for the "not saved" notification.
+fn setting_title(key: &str) -> &str {
+    match key {
+        "transcription.language" => "Transkriptionssprache",
+        "language" => "Cleanup-Sprache",
+        "transcription.provider" => "Provider",
+        "activeTemplate" => "Vorlage",
+        "activation.mode" => "Aktivierung",
+        SAVE_AUDIO_KEY => "Audio in Historie speichern",
+        other => other,
+    }
+}
 
 /// Opens the dictation history window (VERBA-13).
 const MENU_ID_OPEN_HISTORY: &str = "history:open";
@@ -144,12 +218,24 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         })
         .collect::<Result<_, _>>()?;
     let notice_sep = PredefinedMenuItem::separator(app)?;
+    // VERBA-43: while tray changes cannot be saved, say so (and why) where the
+    // user looks — notifications may be off. For an invalid or unreadable file
+    // the checkmarks below also show defaults, not the user's values.
+    let warning = current_config_warning();
+    let config_blocked = match &warning {
+        Some(label) => Some(MenuItem::with_id(app, MENU_ID_CONFIG_BLOCKED, label, true, None::<&str>)?),
+        None => None,
+    };
+    *SHOWN_WARNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(warning);
 
     let mut items: Vec<&dyn IsMenuItem<Wry>> = Vec::new();
     for item in &notice_items {
         items.push(item);
     }
-    if !notice_items.is_empty() {
+    if let Some(item) = &config_blocked {
+        items.push(item);
+    }
+    if !notice_items.is_empty() || config_blocked.is_some() {
         items.push(&notice_sep);
     }
     items.extend([
@@ -198,7 +284,7 @@ enum MenuAction {
 fn parse_menu_id(id: &str) -> Option<MenuAction> {
     match id {
         "quit" => Some(MenuAction::Quit),
-        "open-config" => Some(MenuAction::OpenConfig),
+        "open-config" | MENU_ID_CONFIG_BLOCKED => Some(MenuAction::OpenConfig),
         "reload-config" => Some(MenuAction::ReloadConfig),
         permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
         MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
@@ -226,8 +312,12 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
 pub fn handle_menu_event(app: &AppHandle, id: &str) {
     match parse_menu_id(id) {
         Some(MenuAction::Quit) => app.exit(0),
-        Some(MenuAction::OpenConfig) => open_config(),
-        Some(MenuAction::ReloadConfig) => rebuild_and_reload(app),
+        Some(MenuAction::OpenConfig) => open_config(app),
+        Some(MenuAction::ReloadConfig) => {
+            // The user asks to start over: forget a remembered write failure.
+            set_last_write_failure(None);
+            rebuild_and_reload(app);
+        }
         Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(app, &id),
         Some(MenuAction::Restart) => app.restart(),
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
@@ -245,18 +335,43 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
-/// Persists a config key, then rebuilds the menu and reloads the frontend. On a
-/// write failure the value is NOT persisted, so the rebuilt menu correctly keeps
-/// the old checkmark; the failure is additionally surfaced to the user. A bare
-/// `eprintln!` is invisible in a bundled `.app`, so we emit `config:error` for
-/// `main.ts` to turn into a notification — otherwise a failed save looks like the
-/// setting silently snapping back for no reason.
+/// Persists a config key, then rebuilds the menu and reloads the frontend.
+///
+/// On a refused or failed write (VERBA-43) the value is NOT persisted and the
+/// file is left unchanged. The rebuilt menu then restores the old checkmark
+/// (macOS flips a clicked `CheckMenuItem` itself) and shows the
+/// `MENU_ID_CONFIG_BLOCKED` warning with the reason — the signal the user
+/// reliably sees. A native notification is sent as well, best effort. No
+/// `config:changed`: nothing changed on disk, and a frontend reload would only
+/// add a second "syntax error" warning.
 fn write_or_notify(app: &AppHandle, key: &str, value: serde_json::Value) {
-    if let Err(e) = write_config_key(key, value) {
-        eprintln!("[Verba] write_config_key failed for {key}: {e}");
-        let _ = app.emit("config:error", format!("Could not save setting “{key}”: {e}"));
+    match write_config_key(key, value) {
+        Ok(()) => {
+            set_last_write_failure(None);
+            rebuild_and_reload(app);
+        }
+        Err(e) => {
+            eprintln!("[Verba] write_config_key failed for {key}: {e}");
+            if e.reason == WriteRefusal::WriteFailed {
+                set_last_write_failure(Some(e.reason));
+            }
+            let mut body = format!("„{}“ nicht gespeichert: {e}", setting_title(key));
+            if !rebuild_menu(app) {
+                body.push_str(" Das Menü zeigt eventuell noch den nicht gespeicherten Wert.");
+            }
+            notify(app, &body);
+        }
     }
-    rebuild_and_reload(app);
+}
+
+/// A native notification, best effort. On macOS the plugin queues the banner
+/// and reports success even when the user has turned Verba's notifications
+/// off, so callers must not rely on it: the tray menu is the reliable channel.
+fn notify(app: &AppHandle, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(e) = app.notification().builder().title("Verba").body(body).show() {
+        eprintln!("[Verba] notification failed: {e}");
+    }
 }
 
 /// Rebuilds the tray menu (updated checkmarks) and tells the frontend to reload.
@@ -276,21 +391,43 @@ pub(crate) fn rebuild_menu(app: &AppHandle) -> bool {
         Ok(()) => true,
         Err(e) => {
             eprintln!("[Verba] Could not rebuild tray menu: {e}");
+            // The installed menu is unknown now; let the poll try again.
+            *SHOWN_WARNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
             false
         }
     }
 }
 
-/// Ensures the config file exists (creating an empty one) and opens it.
-fn open_config() {
+/// Ensures the config file exists (creating `{}` only if nothing is there —
+/// never truncating an existing file, VERBA-43) and opens it. If it cannot be
+/// opened (e.g. a symlink whose target is missing), says why and reveals it in
+/// the Finder instead, so a click on the tray warning never does nothing.
+fn open_config(app: &AppHandle) {
     let Some(path) = config_path() else { return };
-    if !path.exists() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, "{}\n");
+    if let Err(e) = ensure_config_exists_at(&path) {
+        eprintln!("[Verba] open-config: {e}");
+        notify(app, &format!("Konfiguration konnte nicht angelegt werden: {e}"));
+        let _ = std::process::Command::new("open").arg("-R").arg(&path).status();
+        return;
     }
-    let _ = std::process::Command::new("open").arg(&path).status();
+    let opened = std::process::Command::new("open").arg(&path).status();
+    if matches!(opened, Ok(status) if status.success()) {
+        return;
+    }
+    let why = match (config_write_blocked(), opened) {
+        (Some(e), _) => e.message,
+        (None, Ok(status)) => format!("open beendet mit {status}"),
+        (None, Err(e)) => e.to_string(),
+    };
+    eprintln!("[Verba] open-config: {} could not be opened: {why}", path.display());
+    notify(app, &format!("{} konnte nicht geöffnet werden ({why}); im Finder angezeigt.", path.display()));
+    // Reveal the entry itself (also works for a dangling symlink), else its folder.
+    let revealed = std::process::Command::new("open").arg("-R").arg(&path).status();
+    if !matches!(revealed, Ok(status) if status.success()) {
+        if let Some(dir) = path.parent() {
+            let _ = std::process::Command::new("open").arg(dir).status();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -408,9 +545,43 @@ mod tests {
     }
 
     #[test]
+    fn the_config_warning_names_the_file_and_the_reason() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            config_blocked_label(Path::new("/Users/me/.config/verba/config.json"), Some(home), WriteRefusal::InvalidJson),
+            "⚠ ~/.config/verba/config.json: ungültiges JSON – Tray-Änderungen werden nicht gespeichert (öffnen…)"
+        );
+        let other = config_blocked_label(Path::new("/xdg/verba/config.json"), Some(home), WriteRefusal::ReadOnly);
+        assert!(other.contains("/xdg/verba/config.json: schreibgeschützt"), "{other}");
+        let no_home = config_blocked_label(Path::new("/xdg/verba/config.json"), None, WriteRefusal::DanglingSymlink);
+        assert!(no_home.contains("/xdg/verba/config.json: Symlink-Ziel fehlt"), "{no_home}");
+    }
+
+    #[test]
+    fn a_live_refusal_wins_over_a_remembered_write_failure() {
+        assert_eq!(warning_reason(None, None), None);
+        assert_eq!(warning_reason(None, Some(WriteRefusal::WriteFailed)), Some(WriteRefusal::WriteFailed));
+        assert_eq!(
+            warning_reason(Some(WriteRefusal::InvalidJson), Some(WriteRefusal::WriteFailed)),
+            Some(WriteRefusal::InvalidJson)
+        );
+        assert_eq!(warning_reason(Some(WriteRefusal::ReadOnly), None), Some(WriteRefusal::ReadOnly));
+    }
+
+    #[test]
+    fn notifications_name_settings_by_their_menu_title() {
+        assert_eq!(setting_title("language"), "Cleanup-Sprache");
+        assert_eq!(setting_title("transcription.language"), "Transkriptionssprache");
+        assert_eq!(setting_title(SAVE_AUDIO_KEY), "Audio in Historie speichern");
+        assert_eq!(setting_title("unknown.key"), "unknown.key");
+    }
+
+    #[test]
     fn returns_none_for_unknown_or_malformed_ids() {
         assert_eq!(parse_menu_id("bogus"), None);
         // `set:` with no value separator is malformed and ignored.
         assert_eq!(parse_menu_id("set:novalue"), None);
+        // The config warning entry opens the file.
+        assert_eq!(parse_menu_id(MENU_ID_CONFIG_BLOCKED), Some(MenuAction::OpenConfig));
     }
 }

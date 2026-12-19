@@ -470,6 +470,10 @@ pub(crate) fn start_polling(app: AppHandle) {
                         state.menu_rebuilt();
                     }
                     schedule_tray_text(&app);
+                } else if crate::menu::config_warning_changed() {
+                    // VERBA-43: config.json was broken or fixed outside Verba;
+                    // keep the tray warning current (one stat + one read).
+                    crate::menu::rebuild_menu(&app);
                 }
             }));
             consecutive_panics = next_panic_count(consecutive_panics, tick.is_err());

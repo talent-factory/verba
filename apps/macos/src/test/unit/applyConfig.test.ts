@@ -23,6 +23,7 @@ suite('applyConfig', () => {
 				agentMarkers: [],
 				terminalApps: [],
 				editorApps: [],
+				shortcuts: { openMenu: null },
 			},
 			targets,
 		);

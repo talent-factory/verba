@@ -16,6 +16,7 @@ mod http;
 mod hud;
 mod mcp_host;
 mod menu;
+mod menu_shortcut;
 mod paste;
 mod permissions;
 mod secret;
@@ -125,6 +126,8 @@ pub fn run() {
             http::anthropic_fetch,
             hud::set_hud_state,
             hud::set_hud_message,
+            menu_shortcut::open_tray_menu,
+            menu_shortcut::set_menu_shortcut,
             paste::has_accessibility_permission,
             paste::open_accessibility_settings,
             paste::paste_text,

@@ -1,0 +1,356 @@
+//! Opens the Verba tray menu from the keyboard (VERBA-46).
+//!
+//! Two ways in:
+//! - A **modifier-only combination** (default ⌃⌥⌘), seen by the activation
+//!   event tap (`activation.rs` feeds every [`TapInput`] into [`observe`]). The
+//!   global-shortcut plugin cannot register a combination without a key.
+//! - A **classic shortcut** (e.g. `Ctrl+Alt+M`), registered by the frontend
+//!   through the global-shortcut plugin, which then calls [`open_tray_menu`].
+//!
+//! The combination fires on release, and only for a clean press: all required
+//! modifiers were held together, and no other key, modifier, mouse button,
+//! drag or scroll was involved and Secure Event Input was never on until every
+//! modifier was up again. Otherwise shortcuts of other apps (⌃⌥⌘+X) would open
+//! the menu. Left and right keys count the same.
+//!
+//! The frontend resolves `shortcuts.openMenu` (`@verba/core`) and hands the
+//! modifiers over via [`set_menu_shortcut`]; until then the combination is off.
+
+use core_graphics::event::CGEventFlags;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use tauri::{AppHandle, Runtime};
+
+use crate::activation::TapInput;
+
+/// Tray icon id, as built in `lib.rs`.
+const TRAY_ID: &str = "verba-tray";
+
+/// The modifiers a combination may use (generic flags; left/right alike).
+const TRACKED: u64 = CGEventFlags::CGEventFlagControl.bits()
+    | CGEventFlags::CGEventFlagAlternate.bits()
+    | CGEventFlags::CGEventFlagCommand.bits()
+    | CGEventFlags::CGEventFlagShift.bits();
+/// Fn / Globe: never part of a combination; held during a press it spoils it.
+const FN: u64 = CGEventFlags::CGEventFlagSecondaryFn.bits();
+
+/// Required modifiers as generic flag bits; 0 = combination off.
+static COMBO: AtomicU64 = AtomicU64::new(0);
+/// Tracker state, touched only by the event-tap thread (see [`observe`]).
+static STATE: AtomicU8 = AtomicU8::new(0);
+/// Push-to-talk hold threshold (ms) from `activation.holdThresholdMs`; see [`ptt_chorded_after_ms`].
+static HOLD_THRESHOLD_MS: AtomicU64 = AtomicU64::new(200);
+/// A menu opened by Verba is open (or about to open). Blocks a second opening
+/// and keeps Esc, which closes the menu, from discarding a recording.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// State of one press of the combination, from the first tracked modifier down
+/// to the last one up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ComboState {
+    /// At least one tracked modifier is held.
+    active: bool,
+    /// All required modifiers were held at the same time.
+    reached: bool,
+    /// Another key, modifier, Fn, pointer activity or Secure Input was involved.
+    spoiled: bool,
+}
+
+impl ComboState {
+    fn encode(self) -> u8 {
+        self.active as u8 | (self.reached as u8) << 1 | (self.spoiled as u8) << 2
+    }
+
+    fn decode(bits: u8) -> Self {
+        ComboState { active: bits & 1 != 0, reached: bits & 2 != 0, spoiled: bits & 4 != 0 }
+    }
+}
+
+/// Pure transition: `combo` are the required generic flag bits (0 = off).
+/// Returns the next state and whether the menu should open now.
+pub(crate) fn combo_step(state: ComboState, input: TapInput, combo: u64) -> (ComboState, bool) {
+    if combo == 0 {
+        return (ComboState::default(), false);
+    }
+    match input {
+        TapInput::Flags { flags, secure, .. } => {
+            let bits = flags.bits();
+            let held = bits & TRACKED;
+            if held == 0 {
+                // Everything released: the end of a press (or nothing at all).
+                let fire = state.active && state.reached && !state.spoiled && !secure;
+                return (ComboState::default(), fire);
+            }
+            let spoiled = state.spoiled || secure || held & !combo != 0 || bits & FN != 0;
+            let reached = state.reached || held == combo;
+            (ComboState { active: true, reached, spoiled }, false)
+        }
+        TapInput::KeyDown { .. } | TapInput::Pointer => {
+            if state.active {
+                (ComboState { spoiled: true, ..state }, false)
+            } else {
+                (state, false)
+            }
+        }
+    }
+}
+
+/// Feeds one event-tap input; opens the menu when a clean press ends. Called
+/// only from the tap thread, so the load/store pair cannot race. Must stay fast
+/// and non-blocking (a slow tap callback gets disabled by macOS).
+pub(crate) fn observe<R: Runtime>(app: &AppHandle<R>, input: TapInput) {
+    let (next, fire) =
+        combo_step(ComboState::decode(STATE.load(Ordering::Relaxed)), input, COMBO.load(Ordering::Relaxed));
+    STATE.store(next.encode(), Ordering::Relaxed);
+    if fire {
+        spawn_open(app.clone());
+    }
+}
+
+/// Forgets a press in progress (the tap was re-armed and may have missed a release).
+pub(crate) fn reset() {
+    STATE.store(0, Ordering::Relaxed);
+}
+
+/// Pure: a clean right-⌘/⌥ press held `held_ms` before it became part of the
+/// combination spoils it when push-to-talk may already record (held at least
+/// the hold threshold). The menu would otherwise open over a running hold
+/// recording, and that recording's ⌘V would land in the menu.
+pub(crate) fn ptt_spoils_combo(held_ms: u64, threshold_ms: u64) -> bool {
+    held_ms >= threshold_ms
+}
+
+/// Called by the tap when a clean push-to-talk press became a chord after
+/// `held_ms` (see [`ptt_spoils_combo`]).
+pub(crate) fn ptt_chorded_after_ms(held_ms: u64) {
+    if !ptt_spoils_combo(held_ms, HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+        return;
+    }
+    let state = ComboState::decode(STATE.load(Ordering::Relaxed));
+    if state.active {
+        STATE.store(ComboState { spoiled: true, ..state }.encode(), Ordering::Relaxed);
+    }
+}
+
+/// A menu opened by Verba is open: Esc then closes the menu and must not
+/// discard a recording.
+pub(crate) fn menu_open() -> bool {
+    MENU_OPEN.load(Ordering::Relaxed)
+}
+
+/// Opens the tray menu without blocking the caller. `show_menu` runs on the
+/// main thread and returns only once the menu is closed (macOS menu tracking
+/// loop), and `with_inner_tray_icon` waits for it, so the call always happens
+/// on its own short-lived thread: never on the tap thread, never on an IPC thread.
+fn spawn_open<R: Runtime>(app: AppHandle<R>) {
+    // Already open (or opening): a second performClick would reopen the menu
+    // right after it closes.
+    if MENU_OPEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Some(tray) = app.tray_by_id(TRAY_ID) else {
+            eprintln!("[Verba] Tray-Menü: Tray-Icon nicht gefunden.");
+            MENU_OPEN.store(false, Ordering::Release);
+            return;
+        };
+        // `with_inner_tray_icon` exposes the `tray-icon` crate, which may change in
+        // minor Tauri releases (see its docs); `show_menu` exists since tray-icon
+        // 0.19 and on macOS sends `performClick` to the NSStatusItem — the same as
+        // a click on the menu-bar icon.
+        if let Err(e) = tray.with_inner_tray_icon(|inner| inner.show_menu()) {
+            eprintln!("[Verba] Tray-Menü konnte nicht geöffnet werden: {e}");
+        }
+        // `show_menu` returns once the menu has closed.
+        MENU_OPEN.store(false, Ordering::Release);
+    });
+}
+
+/// Generic flag bits of a modifier name as the frontend sends it.
+fn modifier_bits(name: &str) -> Option<u64> {
+    match name {
+        "control" => Some(CGEventFlags::CGEventFlagControl.bits()),
+        "option" => Some(CGEventFlags::CGEventFlagAlternate.bits()),
+        "command" => Some(CGEventFlags::CGEventFlagCommand.bits()),
+        "shift" => Some(CGEventFlags::CGEventFlagShift.bits()),
+        _ => None,
+    }
+}
+
+/// Mask for the modifier names; `None` for an unknown name or fewer than two
+/// distinct modifiers (a single modifier would take over every tap of it, e.g.
+/// the right-⌘ push-to-talk key).
+pub(crate) fn combo_mask(modifiers: &[String]) -> Option<u64> {
+    let mut mask = 0;
+    for m in modifiers {
+        mask |= modifier_bits(m)?;
+    }
+    (mask.count_ones() >= 2).then_some(mask)
+}
+
+/// Sets the modifier-only combination (`null`/empty = off). An invalid list
+/// switches it off and is reported; the frontend validates before, so this is
+/// only a safety net.
+///
+/// `hold_threshold_ms`: `activation.holdThresholdMs`, see [`ptt_chorded_after_ms`].
+#[tauri::command]
+pub fn set_menu_shortcut(modifiers: Option<Vec<String>>, hold_threshold_ms: Option<u64>) -> Result<(), String> {
+    if let Some(ms) = hold_threshold_ms {
+        HOLD_THRESHOLD_MS.store(ms, Ordering::Relaxed);
+    }
+    let modifiers = modifiers.unwrap_or_default();
+    if modifiers.is_empty() {
+        COMBO.store(0, Ordering::Relaxed);
+        return Ok(());
+    }
+    match combo_mask(&modifiers) {
+        Some(mask) => {
+            COMBO.store(mask, Ordering::Relaxed);
+            Ok(())
+        }
+        None => {
+            COMBO.store(0, Ordering::Relaxed);
+            Err(format!("invalid menu shortcut modifiers: {modifiers:?}"))
+        }
+    }
+}
+
+/// Opens the tray menu (classic shortcut path). Returns at once; the menu
+/// stays open until the user closes it.
+#[tauri::command]
+pub fn open_tray_menu(app: AppHandle) {
+    spawn_open(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CTRL: u64 = 0x0004_0000;
+    const ALT: u64 = 0x0008_0000;
+    const CMD: u64 = 0x0010_0000;
+    const SHIFT: u64 = 0x0002_0000;
+    const CAPS: u64 = 0x0001_0000;
+    const COMBO_DEFAULT: u64 = CTRL | ALT | CMD;
+
+    fn f(bits: u64) -> TapInput {
+        TapInput::Flags { keycode: 0, flags: CGEventFlags::from_bits_retain(bits), secure: false, now_ms: 0 }
+    }
+
+    fn fs(bits: u64) -> TapInput {
+        TapInput::Flags { keycode: 0, flags: CGEventFlags::from_bits_retain(bits), secure: true, now_ms: 0 }
+    }
+
+    fn key() -> TapInput {
+        TapInput::KeyDown { keycode: 0x08, autorepeat: false }
+    }
+
+    /// Number of menu openings for the inputs, starting idle.
+    fn fires(inputs: &[TapInput], combo: u64) -> usize {
+        let mut state = ComboState::default();
+        let mut n = 0;
+        for input in inputs {
+            let (next, fire) = combo_step(state, *input, combo);
+            assert_eq!(ComboState::decode(next.encode()), next);
+            state = next;
+            n += fire as usize;
+        }
+        n
+    }
+
+    #[test]
+    fn clean_press_fires_once_on_release() {
+        let inputs = [f(CTRL), f(CTRL | ALT), f(CTRL | ALT | CMD), f(ALT | CMD), f(CMD), f(0)];
+        assert_eq!(fires(&inputs, COMBO_DEFAULT), 1);
+        // Nothing fires before the last modifier is up.
+        assert_eq!(fires(&inputs[..5], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn order_of_press_and_release_does_not_matter() {
+        assert_eq!(fires(&[f(CMD), f(CMD | ALT), f(CMD | ALT | CTRL), f(CTRL), f(0)], COMBO_DEFAULT), 1);
+    }
+
+    #[test]
+    fn device_bits_left_or_right_are_ignored() {
+        // Right ⌘ (0x10) and right ⌥ (0x40) device bits alongside the generic flags.
+        assert_eq!(fires(&[f(CTRL | 0x01), f(CTRL | ALT | CMD | 0x01 | 0x10 | 0x40), f(0)], COMBO_DEFAULT), 1);
+    }
+
+    #[test]
+    fn subset_alone_does_not_fire() {
+        assert_eq!(fires(&[f(CTRL), f(CTRL | ALT), f(CTRL), f(0)], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn a_key_during_the_press_spoils_it() {
+        // ⌃⌥⌘+X of another app.
+        assert_eq!(fires(&[f(COMBO_DEFAULT), key(), f(0)], COMBO_DEFAULT), 0);
+        // Even a key pressed after a partial release, before all are up.
+        assert_eq!(fires(&[f(COMBO_DEFAULT), f(CMD), key(), f(0)], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn pointer_activity_during_the_press_spoils_it() {
+        assert_eq!(fires(&[f(COMBO_DEFAULT), TapInput::Pointer, f(0)], COMBO_DEFAULT), 0);
+        assert_eq!(fires(&[f(CTRL), TapInput::Pointer, f(COMBO_DEFAULT), f(0)], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn an_extra_modifier_spoils_it() {
+        assert_eq!(fires(&[f(COMBO_DEFAULT), f(COMBO_DEFAULT | SHIFT), f(COMBO_DEFAULT), f(0)], COMBO_DEFAULT), 0);
+        assert_eq!(fires(&[f(COMBO_DEFAULT | FN), f(0)], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn secure_input_at_any_point_spoils_it() {
+        assert_eq!(fires(&[fs(CTRL), f(COMBO_DEFAULT), f(0)], COMBO_DEFAULT), 0);
+        assert_eq!(fires(&[f(COMBO_DEFAULT), fs(CMD), f(0)], COMBO_DEFAULT), 0);
+        // On only at the final release.
+        let last = TapInput::Flags { keycode: 0, flags: CGEventFlags::from_bits_retain(0), secure: true, now_ms: 0 };
+        assert_eq!(fires(&[f(COMBO_DEFAULT), last], COMBO_DEFAULT), 0);
+    }
+
+    #[test]
+    fn caps_lock_is_ignored() {
+        assert_eq!(fires(&[f(CAPS | CTRL), f(CAPS | COMBO_DEFAULT), f(CAPS)], COMBO_DEFAULT), 1);
+    }
+
+    #[test]
+    fn spoiled_state_resets_for_the_next_press() {
+        assert_eq!(fires(&[f(COMBO_DEFAULT), key(), f(0), f(COMBO_DEFAULT), f(0)], COMBO_DEFAULT), 1);
+    }
+
+    #[test]
+    fn keys_and_pointer_while_idle_do_nothing() {
+        assert_eq!(fires(&[key(), TapInput::Pointer, f(COMBO_DEFAULT), f(0)], COMBO_DEFAULT), 1);
+    }
+
+    #[test]
+    fn off_never_fires() {
+        assert_eq!(fires(&[f(COMBO_DEFAULT), f(0)], 0), 0);
+    }
+
+    #[test]
+    fn other_combination_with_shift() {
+        let combo = CTRL | SHIFT;
+        assert_eq!(fires(&[f(SHIFT), f(CTRL | SHIFT), f(0)], combo), 1);
+        assert_eq!(fires(&[f(COMBO_DEFAULT), f(0)], combo), 0);
+    }
+
+    #[test]
+    fn a_push_to_talk_press_held_past_the_threshold_spoils_the_combination() {
+        assert!(ptt_spoils_combo(200, 200));
+        assert!(ptt_spoils_combo(900, 200));
+        assert!(!ptt_spoils_combo(120, 200));
+    }
+
+    #[test]
+    fn combo_mask_needs_two_known_modifiers() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(combo_mask(&s(&["control", "option", "command"])), Some(COMBO_DEFAULT));
+        assert_eq!(combo_mask(&s(&["command"])), None);
+        assert_eq!(combo_mask(&s(&["command", "command"])), None);
+        assert_eq!(combo_mask(&s(&["control", "hyper"])), None);
+        assert_eq!(combo_mask(&s(&["shift", "control"])), Some(SHIFT | CTRL));
+    }
+}

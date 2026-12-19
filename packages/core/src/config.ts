@@ -95,6 +95,115 @@ export const DEFAULT_ACTIVATION: ActivationConfig = {
 	holdThresholdMs: 200,
 };
 
+/** A modifier usable in `shortcuts.openMenu` (left and right keys count the same). */
+export type ShortcutModifier = 'control' | 'option' | 'command' | 'shift';
+
+/**
+ * The macOS shortcut that opens the tray menu (VERBA-46), resolved from
+ * `shortcuts.openMenu`.
+ * - `modifiers`: a modifier-only combination (≥ 2 modifiers, e.g. ⌃⌥⌘), seen by
+ *   the host's event tap; it fires on a clean release.
+ * - `accelerator`: a classic shortcut (Control, or Option and Command together,
+ *   plus one key), in the global-shortcut plugin's format (e.g. `"Control+Alt+M"`).
+ */
+export type MenuShortcut =
+	| { kind: 'modifiers'; modifiers: ShortcutModifier[] }
+	| { kind: 'accelerator'; accelerator: string };
+
+export interface ShortcutsConfig {
+	/** `null` = switched off (`null` or `""` in the config). */
+	openMenu: MenuShortcut | null;
+	/** The raw `shortcuts.openMenu` value when it was rejected and the default applies, for a host warning. */
+	openMenuInvalid?: string;
+}
+
+/** Default `shortcuts.openMenu`: Control + Option + M (a classic shortcut). */
+export const DEFAULT_OPEN_MENU_SHORTCUT = 'Ctrl+Alt+M';
+
+/** The macOS dictation hotkey; `shortcuts.openMenu` must not take it over. */
+const DICTATION_HOTKEY_MODIFIERS: readonly ShortcutModifier[] = ['control', 'option'];
+const DICTATION_HOTKEY_KEY = 'D';
+
+const MODIFIER_ALIASES: Record<string, ShortcutModifier> = {
+	ctrl: 'control', control: 'control', '⌃': 'control',
+	alt: 'option', option: 'option', opt: 'option', '⌥': 'option',
+	cmd: 'command', command: 'command', super: 'command', meta: 'command', '⌘': 'command',
+	shift: 'shift', '⇧': 'shift',
+};
+/** Canonical order and plugin names for an accelerator. */
+const MODIFIER_ORDER: readonly ShortcutModifier[] = ['control', 'option', 'shift', 'command'];
+const ACCELERATOR_NAMES: Record<ShortcutModifier, string> = {
+	control: 'Control', option: 'Alt', shift: 'Shift', command: 'Command',
+};
+
+/** Keys allowed after the modifiers: a letter, a digit, F1–F24 or Space. */
+function normalizeShortcutKey(token: string): string | undefined {
+	if (/^[a-z0-9]$/i.test(token)) { return token.toUpperCase(); }
+	const fn = /^f([1-9]|1[0-9]|2[0-4])$/i.exec(token);
+	if (fn) { return `F${fn[1]}`; }
+	if (/^space$/i.test(token)) { return 'Space'; }
+	return undefined;
+}
+
+/**
+ * Parses a `shortcuts.openMenu` string (`"Ctrl+Alt+Cmd"`, `"⌃⌥⌘"`,
+ * `"Ctrl+Alt+M"`). Tokens are case-insensitive and joined by `+`; a string of
+ * modifier symbols only may omit the `+`. `undefined` when the value is
+ * malformed, uses fewer than two modifiers without a key, is `Ctrl+Alt` (the
+ * modifiers of the dictation hotkey, whose D the event tap may not see), or is
+ * a classic shortcut without Control and without Option+Command together
+ * (`Cmd+V` would take over every paste, Verba's own included; `Alt+M` types µ)
+ * or the dictation hotkey `Ctrl+Alt+D`.
+ */
+export function parseMenuShortcut(raw: string): MenuShortcut | undefined {
+	const text = raw.trim();
+	const tokens = /^[⌃⌥⌘⇧]+$/.test(text) ? [...text] : text.split('+').map((t) => t.trim());
+	const modifiers = new Set<ShortcutModifier>();
+	let key: string | undefined;
+	for (const token of tokens) {
+		const modifier = MODIFIER_ALIASES[token.toLowerCase()];
+		if (modifier) {
+			// A modifier after the key, or the same one twice, is a typo.
+			if (key !== undefined || modifiers.has(modifier)) { return undefined; }
+			modifiers.add(modifier);
+			continue;
+		}
+		const k = normalizeShortcutKey(token);
+		if (!k || key !== undefined) { return undefined; }
+		key = k;
+	}
+	const ordered = MODIFIER_ORDER.filter((m) => modifiers.has(m));
+	if (key === undefined) {
+		// A single modifier would take over every tap of it (e.g. right-⌘ push-to-talk).
+		if (ordered.length < 2) { return undefined; }
+		if (ordered.length === DICTATION_HOTKEY_MODIFIERS.length && DICTATION_HOTKEY_MODIFIERS.every((m) => modifiers.has(m))) {
+			return undefined;
+		}
+		return { kind: 'modifiers', modifiers: ordered };
+	}
+	// Command or Option alone are the editing and typing shortcuts of every app.
+	if (!modifiers.has('control') && !(modifiers.has('option') && modifiers.has('command'))) { return undefined; }
+	if (key === DICTATION_HOTKEY_KEY && ordered.length === DICTATION_HOTKEY_MODIFIERS.length
+		&& DICTATION_HOTKEY_MODIFIERS.every((m) => modifiers.has(m))) {
+		return undefined;
+	}
+	return { kind: 'accelerator', accelerator: [...ordered.map((m) => ACCELERATOR_NAMES[m]), key].join('+') };
+}
+
+/** Resolves `shortcuts.*`. `null`/`""` switch the menu shortcut off; anything invalid falls back to the default and is reported in `openMenuInvalid`. */
+function resolveShortcuts(provider: ConfigProvider): ShortcutsConfig {
+	const raw = provider.get<unknown>('shortcuts.openMenu', DEFAULT_OPEN_MENU_SHORTCUT);
+	if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+		return { openMenu: null };
+	}
+	const parsed = typeof raw === 'string' ? parseMenuShortcut(raw) : undefined;
+	if (parsed) { return { openMenu: parsed }; }
+	return {
+		openMenu: parseMenuShortcut(DEFAULT_OPEN_MENU_SHORTCUT) ?? null,
+		openMenuInvalid: JSON.stringify(raw),
+	};
+}
+
 /**
  * The `detect_surface` IPC payload — mirrors the Rust `Surface` enum's tagged
  * shape. Internally tagged on `class`: only the `'agent'` variant carries
@@ -145,6 +254,10 @@ export interface VerbaConfig {
 		submitKey?: string;
 		holdThresholdMs?: number;
 	};
+	/** macOS only (VERBA-46): `openMenu` opens the tray menu; `null`/`""` = off. */
+	shortcuts?: {
+		openMenu?: string | null;
+	};
 }
 
 /** Fully resolved, validated config — total for downstream consumers. */
@@ -162,6 +275,7 @@ export interface ResolvedConfig {
 	terminalApps: string[];
 	editorApps: string[];
 	activation: ActivationConfig;
+	shortcuts: ShortcutsConfig;
 }
 
 function nonEmptyString(v: unknown): v is string {
@@ -268,5 +382,6 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 		terminalApps: terminalApps.length ? terminalApps : DEFAULT_TERMINAL_APPS,
 		editorApps: editorApps.length ? editorApps : DEFAULT_EDITOR_APPS,
 		activation: resolveActivation(provider),
+		shortcuts: resolveShortcuts(provider),
 	};
 }

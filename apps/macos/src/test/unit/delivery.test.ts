@@ -192,6 +192,26 @@ suite('deliver', () => {
 		assert.strictEqual(outcome, 'secure-input');
 	});
 
+	test('focus changed behind a Verba menu → deliver returns focus-changed and never presses Enter (VERBA-46)', async () => {
+		const calls: string[] = [];
+		const outcome = await deliver('run tests', 'submit', {
+			detectSurface: async () => ({ class: 'agent', agent: 'codex' }),
+			herdrSend: async () => {
+				throw new Error('unused');
+			},
+			paste: async () => {
+				calls.push('paste');
+				return 'focus-changed';
+			},
+			pressEnter: async () => {
+				calls.push('enter');
+			},
+			hasAccessibility: async () => true,
+		});
+		assert.deepEqual(calls, ['paste']);
+		assert.strictEqual(outcome, 'focus-changed');
+	});
+
 	test('herdr path is unaffected by hasAccessibility: false — still delivers via herdr, paste is NOT called', async () => {
 		const calls: string[] = [];
 		const outcome = await deliver('run tests', 'submit', {

@@ -54,6 +54,8 @@ export async function createDictationController(): Promise<{
 	 * rounded to whole ms (VERBA-46: a right-⌘/⌥ held that long may record, so no menu).
 	 */
 	holdThresholdMs: number;
+	/** Whether a push-to-talk hold can record at all (live `activation.mode` is not `toggle`). */
+	holdCanRecord: () => boolean;
 }> {
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
@@ -217,5 +219,6 @@ export async function createDictationController(): Promise<{
 		notifier,
 		shortcuts: () => configState.current.shortcuts,
 		holdThresholdMs: Math.round(holdThresholdMs),
+		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
 	};
 }

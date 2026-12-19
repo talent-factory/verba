@@ -17,7 +17,7 @@
 //! modifiers over via [`set_menu_shortcut`]; until then the combination is off.
 
 use core_graphics::event::CGEventFlags;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Runtime};
@@ -39,12 +39,18 @@ const FN: u64 = CGEventFlags::CGEventFlagSecondaryFn.bits();
 static COMBO: AtomicU64 = AtomicU64::new(0);
 /// Tracker state, touched only by the event-tap thread (see [`observe`]).
 static STATE: AtomicU8 = AtomicU8::new(0);
-/// Push-to-talk hold threshold (ms) from `activation.holdThresholdMs`; see [`ptt_chorded_after_ms`].
+/// Push-to-talk hold threshold (ms) from `activation.holdThresholdMs`; see [`ptt_chorded`].
 static HOLD_THRESHOLD_MS: AtomicU64 = AtomicU64::new(200);
 /// Start (ms on [`clock_ms`]) of a clean right-⌘/⌥ press that is still held and
 /// was not a chord before the hold threshold, so a push-to-talk hold recording
 /// may run; [`NO_PRESS`] otherwise.
 static PTT_DOWN_AT: AtomicU64 = AtomicU64::new(NO_PRESS);
+/// A push-to-talk hold can record at all (`activation.mode` is not `toggle`).
+static HOLD_CAN_RECORD: AtomicBool = AtomicBool::new(true);
+/// pid of the app that was frontmost when Verba opened its menu (status-bar
+/// menus do not activate Verba); [`NO_PID`] if unknown or Verba itself.
+static MENU_TARGET_PID: AtomicI64 = AtomicI64::new(NO_PID);
+const NO_PID: i64 = -1;
 const NO_PRESS: u64 = u64::MAX;
 /// A request to open the menu that the main thread could not run within this
 /// time is dropped: the main thread was busy in another menu (e.g. one opened
@@ -144,6 +150,16 @@ pub(crate) fn hold_may_record(down_at: u64, now: u64, threshold_ms: u64) -> bool
     down_at != NO_PRESS && ptt_spoils_combo(now.saturating_sub(down_at), threshold_ms)
 }
 
+/// [`hold_may_record`] for the live press, only when a hold can record at all.
+fn live_hold_may_record() -> bool {
+    HOLD_CAN_RECORD.load(Ordering::Relaxed)
+        && hold_may_record(
+            PTT_DOWN_AT.load(Ordering::Relaxed),
+            clock_ms(),
+            HOLD_THRESHOLD_MS.load(Ordering::Relaxed),
+        )
+}
+
 /// Called by the tap on a right-⌘/⌥ press (`clean`: no chord at down).
 pub(crate) fn ptt_down(clean: bool) {
     PTT_DOWN_AT.store(if clean { clock_ms() } else { NO_PRESS }, Ordering::Relaxed);
@@ -163,7 +179,7 @@ pub(crate) fn ptt_chorded() {
     if down_at == NO_PRESS {
         return;
     }
-    if !hold_may_record(down_at, clock_ms(), HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+    if !live_hold_may_record() {
         PTT_DOWN_AT.store(NO_PRESS, Ordering::Relaxed);
         return;
     }
@@ -191,6 +207,9 @@ fn spawn_open<R: Runtime>(app: AppHandle<R>) {
     }
     let requested = Instant::now();
     std::thread::spawn(move || {
+        // Before the menu opens: the app a paste during the menu is meant for.
+        let target = crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from);
+        MENU_TARGET_PID.store(target, Ordering::Relaxed);
         let Some(tray) = app.tray_by_id(TRAY_ID) else {
             eprintln!("[Verba] Tray-Menü: Tray-Icon nicht gefunden.");
             MENU_OPEN.store(false, Ordering::Release);
@@ -243,9 +262,17 @@ pub(crate) fn combo_mask(modifiers: &[String]) -> Option<u64> {
 /// switches it off and is reported; the frontend validates before, so this is
 /// only a safety net.
 ///
-/// `hold_threshold_ms`: `activation.holdThresholdMs`, see [`ptt_chorded_after_ms`].
+/// `hold_threshold_ms`: `activation.holdThresholdMs`; `hold_can_record`: false in
+/// `toggle` mode (no hold recording, so a long right-⌘/⌥ press blocks nothing).
 #[tauri::command]
-pub fn set_menu_shortcut(modifiers: Option<Vec<String>>, hold_threshold_ms: Option<u64>) -> Result<(), String> {
+pub fn set_menu_shortcut(
+    modifiers: Option<Vec<String>>,
+    hold_threshold_ms: Option<u64>,
+    hold_can_record: Option<bool>,
+) -> Result<(), String> {
+    if let Some(can) = hold_can_record {
+        HOLD_CAN_RECORD.store(can, Ordering::Relaxed);
+    }
     if let Some(ms) = hold_threshold_ms {
         HOLD_THRESHOLD_MS.store(ms, Ordering::Relaxed);
     }
@@ -272,25 +299,45 @@ pub fn set_menu_shortcut(modifiers: Option<Vec<String>>, hold_threshold_ms: Opti
 /// ⌘V would land in the menu — the same rule as for the combination.
 #[tauri::command]
 pub fn open_tray_menu(app: AppHandle) {
-    let down_at = PTT_DOWN_AT.load(Ordering::Relaxed);
-    if hold_may_record(down_at, clock_ms(), HOLD_THRESHOLD_MS.load(Ordering::Relaxed)) {
+    if live_hold_may_record() {
         eprintln!("[Verba] Tray-Menü: nicht geöffnet, Push-to-Talk-Aufnahme läuft evtl.");
         return;
     }
     spawn_open(app);
 }
 
-/// Blocks until no menu opened by Verba is open, at most `max`. `false` if it
-/// is still open: a synthetic ⌘V now would go to the menu, not the target app.
-pub(crate) fn wait_until_menu_closed(max: Duration) -> bool {
+/// Result of [`wait_until_menu_closed`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MenuWait {
+    /// No menu opened by Verba was open: paste as usual.
+    NotOpen,
+    /// It was open and has closed; `focus_kept`: the app that was frontmost
+    /// before it opened is frontmost again (not e.g. the history window or an
+    /// editor that a menu entry opened).
+    Closed { focus_kept: bool },
+    /// Still open after `max`.
+    StillOpen,
+}
+
+/// Blocks until no menu opened by Verba is open, at most `max`. A synthetic ⌘V
+/// while it is open would go to the menu; after it closed, only into the app
+/// that was frontmost before (a menu entry may have opened another window).
+pub(crate) fn wait_until_menu_closed(max: Duration) -> MenuWait {
+    if !menu_open() {
+        return MenuWait::NotOpen;
+    }
     let deadline = Instant::now() + max;
     while menu_open() {
         if Instant::now() >= deadline {
-            return false;
+            return MenuWait::StillOpen;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    true
+    // Let a window opened by the chosen entry come to the front first.
+    std::thread::sleep(Duration::from_millis(150));
+    let target = MENU_TARGET_PID.load(Ordering::Relaxed);
+    let now = crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from);
+    MenuWait::Closed { focus_kept: target != NO_PID && now == target }
 }
 
 #[cfg(test)]

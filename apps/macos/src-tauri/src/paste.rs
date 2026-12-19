@@ -52,12 +52,15 @@ pub(crate) fn secure_event_input_enabled() -> bool {
 /// The result of a paste attempt, so the frontend can distinguish the normal
 /// paste from the secure-input case where the transcript was left on the
 /// clipboard for the user to paste manually. Serializes to `"pasted"` /
-/// `"secure-input"`.
+/// `"secure-input"` / `"focus-changed"`.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PasteOutcome {
     Pasted,
     SecureInput,
+    /// A Verba menu was open at paste time and, once it closed, another app or
+    /// window was frontmost (VERBA-46): the transcript is left on the clipboard.
+    FocusChanged,
 }
 
 /// Whether this process is trusted for Accessibility (required to paste into
@@ -133,8 +136,15 @@ impl TextClipboard for Clipboard {
 pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     // VERBA-46: while a menu Verba opened is open, the synthetic ⌘V would go to
     // the menu, not the target app (e.g. a recording stopped with the menu open).
-    if !crate::menu_shortcut::wait_until_menu_closed(std::time::Duration::from_secs(60)) {
-        return Err("Paste failed: the Verba menu is still open".to_string());
+    use crate::menu_shortcut::{wait_until_menu_closed, MenuWait};
+    match wait_until_menu_closed(std::time::Duration::from_secs(60)) {
+        MenuWait::NotOpen | MenuWait::Closed { focus_kept: true } => {}
+        MenuWait::Closed { focus_kept: false } | MenuWait::StillOpen => {
+            let mut clipboard =
+                Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
+            TextClipboard::set_text(&mut clipboard, text)?;
+            return Ok(PasteOutcome::FocusChanged);
+        }
     }
     let mut clipboard =
         Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;

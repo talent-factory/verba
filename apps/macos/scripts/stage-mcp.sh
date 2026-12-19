@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Stages the MCP server for the Verba.app bundle (VERBA-44); called by
+# `just macos-build` from the repo root, before `tauri build`.
+#
+#   apps/macos/scripts/stage-mcp.sh <out-dir> [signing-identity]
+#
+# Writes to <out-dir>:
+#   cli.cjs                one-file esbuild bundle of packages/mcp (no node_modules)
+#   verba-mcp-node         Node runtime, thinned to the host architecture and
+#                          signed (Hardened Runtime, NodeEntitlements.plist only)
+#                          with the given identity, or ad-hoc without one
+#   tauri.mcp.conf.json    `bundle.macOS.files` for `tauri build --config`
+#
+# The source node is $VERBA_MCP_NODE, else `node` on PATH (>= 20). Tauri copies
+# `bundle.macOS.files` verbatim and does not re-sign them, so the signature made
+# here is the one in the app (the recipe verifies that after the build).
+set -euo pipefail
+
+out="${1:?usage: stage-mcp.sh <out-dir> [signing-identity]}"
+identity="${2:-}"
+min_major=20
+here="$(cd "$(dirname "$0")" && pwd)"
+entitlements="$here/../src-tauri/NodeEntitlements.plist"
+
+rm -rf "$out"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+
+# 1. verba-mcp as one CommonJS file: the app ships no node_modules.
+./node_modules/.bin/esbuild packages/mcp/src/cli.ts \
+  --bundle --platform=node --target=node$min_major --format=cjs \
+  --outfile="$out/cli.cjs" --log-level=warning
+
+# 2. The Node runtime: a real Mach-O file, not a version-manager shim script.
+src="${VERBA_MCP_NODE:-$(command -v node || true)}"
+if [ -z "$src" ]; then
+  echo "error: no node found; install Node >= $min_major or set VERBA_MCP_NODE." >&2
+  exit 1
+fi
+src="$(readlink -f "$src")"
+if ! file -b "$src" | grep -q 'Mach-O'; then
+  echo "error: $src is not a Mach-O executable (a shim?); set VERBA_MCP_NODE to the real node binary." >&2
+  exit 1
+fi
+version="$("$src" --version)"
+major="${version#v}"
+major="${major%%.*}"
+if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$min_major" ]; then
+  echo "error: $src is Node $version; verba-mcp needs Node >= $min_major." >&2
+  exit 1
+fi
+arch="$(uname -m)"
+node="$out/verba-mcp-node"
+archs="$(lipo -archs "$src")"
+if [ "$archs" = "$arch" ]; then
+  cp "$src" "$node"
+elif [[ " $archs " == *" $arch "* ]]; then
+  lipo "$src" -thin "$arch" -output "$node"
+else
+  echo "error: $src has no $arch slice (has: $archs)." >&2
+  exit 1
+fi
+chmod 755 "$node"
+
+# 3. Sign: Hardened Runtime with exactly NodeEntitlements.plist (allow-jit).
+# Replaces Node's own signature and its far wider entitlements.
+codesign --force --options runtime --entitlements "$entitlements" \
+  --sign "${identity:--}" "$node"
+
+# 4. Smoke test the signed copy: without allow-jit V8 aborts right here.
+"$node" --version > /dev/null
+"$node" "$out/cli.cjs" --version > /dev/null 2>&1
+
+cat > "$out/tauri.mcp.conf.json" <<EOF
+{
+  "bundle": {
+    "macOS": {
+      "files": {
+        "MacOS/verba-mcp-node": "$node",
+        "Resources/verba-mcp/cli.cjs": "$out/cli.cjs"
+      }
+    }
+  }
+}
+EOF
+echo "Staged verba-mcp (Node $version, $arch, signed ${identity:+with $identity}${identity:-ad-hoc}) in $out"

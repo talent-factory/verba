@@ -68,24 +68,28 @@ Keychain dialog for this, an unsigned (ad-hoc) build may ask once per key at
 launch, because macOS forgets its Keychain permission on every rebuild. Requirements and limits
 (the app is build-from-source):
 
-- Node ≥ 20 and a compiled `packages/mcp` in the checkout the app was built
-  from (`just macos-dev` / `just macos-build` compile it and remember the
-  `node` path). After moving the repo or changing the Node install, set
-  `mcp.nodePath` / `mcp.serverPath` or rebuild.
+- The server ships inside the app: `just macos-build` bundles `packages/mcp`
+  into `Verba.app/Contents/Resources/verba-mcp/cli.cjs` and copies the build
+  machine's Node (≥ 20; `VERBA_MCP_NODE=/path/to/node` picks another one) to
+  `Contents/MacOS/verba-mcp-node`, signed with the app's identity under
+  Hardened Runtime with only the JIT entitlement. The app starts exactly these
+  two files; the Node installation on the Mac and the checkout no longer
+  matter after the build. The former `mcp.nodePath` / `mcp.serverPath` keys are
+  ignored (`mcp.log` says so).
+- `just macos-dev` runs the app without a bundle, so `mcp.autoStart` does
+  nothing there; start the server with `just mcp-http` instead.
 - Keys changed in the app take effect for the server after an app restart.
 - If the port is taken, the app retries 5 times, 2 s apart (after "Verba neu
   starten" the old instance's server needs a moment to free it); if a
   standalone `verba-mcp --http` holds it, the app then gives up and does not
   start a second one. Diagnostics: `~/Library/Logs/ch.talent-factory.verba/mcp.log`.
-- `node` and `cli.js` receive the API keys and run with Verba's privacy
-  permissions (microphone, Accessibility, Input Monitoring). The app starts them
-  only if each file is owned by you or root and neither it nor any parent
-  folder is writable by other users (the `admin` group excepted, for
-  Homebrew); otherwise `mcp.log` names the offending path. This keeps out other
-  accounts on the Mac, not programs running as you: anything that can edit your
-  `config.json` or your checkout can still point the app at its own script.
-  The modules `cli.js` loads (`packages/core/dist`, `node_modules`) are not
-  checked.
+- The bundled `node` and `cli.cjs` receive the API keys and run with Verba's
+  privacy permissions (microphone, Accessibility, Input Monitoring). A signed
+  build's code seal covers both; in addition the app starts them only if each
+  file is owned by you or root and neither it nor any parent folder is
+  writable by other users (the `admin` group excepted); otherwise `mcp.log`
+  names the offending path. An ad-hoc build has no stable seal: there a
+  program running as you could still replace the files inside the app.
 
 ## API keys
 
@@ -134,9 +138,7 @@ history (stored in VS Code's `globalState`) is not available.
 |-----|---------|---------|
 | `mcp.exposeHistory` | `false` | Register the history tools. |
 | `mcp.port` | `7311` | HTTP port when no `--port` is given (also used by the app). |
-| `mcp.autoStart` | `false` | macOS app starts `verba-mcp --http`. |
-| `mcp.nodePath` | – | macOS app: absolute path of `node` (else the build-time path, then `/opt/homebrew/bin/node`, `/usr/local/bin/node`). |
-| `mcp.serverPath` | – | macOS app: absolute path of `packages/mcp/dist/cli.js`. |
+| `mcp.autoStart` | `false` | macOS app starts its bundled `verba-mcp --http` (`mcp.nodePath` / `mcp.serverPath` are no longer read). |
 
 Glossary, templates, expansions and languages come from the same
 `config.json` keys as the macOS app ([configuration](macos/configuration.md)).

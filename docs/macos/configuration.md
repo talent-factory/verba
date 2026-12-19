@@ -47,6 +47,10 @@ For the bundled `Verba.app`, store them in the Keychain: launch the app and dict
 | `history.retentionDays` | Number | `90` | Delete history entries older than this many days; `0` keeps them forever. |
 | `history.maxEntries` | Number | `5000` | Keep at most this many history entries; the oldest go first. `0` = no limit; values from 1 to 9 or above 100000 are invalid (nothing is pruned). While `config.json` is malformed or unreadable, no new entries are written either. While it is malformed or `history.retentionDays`/`history.maxEntries` holds a non-number, nothing is pruned. |
 | `history.saveAudio` | Boolean | `false` | Also keep each recording's audio (opt-in; tray: **Audio in Historie speichern**). Turning it off keeps existing recordings until they expire. |
+| `mcp.autoStart` | Boolean | `false` | Start the MCP server (`verba-mcp --http`) with the app; see [MCP Server](../mcp-server.md). |
+| `mcp.port` | Number | `7311` | Port of the MCP server on `127.0.0.1`. |
+| `mcp.exposeHistory` | Boolean | `false` | Offer the history tools to MCP clients (opt-in). |
+| `mcp.nodePath` / `mcp.serverPath` | String | – | Absolute paths of `node` and `packages/mcp/dist/cli.js`, if the build-time ones no longer fit. |
 
 Every key is optional and independently defaulted — a malformed or missing value never crashes the app, it just falls back (see `resolveConfig` in `packages/core/src/config.ts`, shared with the VS Code extension).
 

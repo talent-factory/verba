@@ -157,6 +157,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root `package.json
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider. Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
 | `apps/macos` | (Tauri app, unpublished) | The macOS app — system-wide menu-bar dictation, **Public Beta**. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `packages/mcp` | `@verba/mcp` (private) | MCP server `verba-mcp` (VERBA-14): `verba_transcribe`, `verba_list_templates`, `verba_get_glossary`, opt-in `verba_list_history`/`verba_search_history`. stdio or `--http` on 127.0.0.1 with bearer token; read-only `SecretStore` (never stores/deletes keys). Imports `@verba/core` from `dist/` (`npm run compile:mcp`). Docs: `docs/mcp-server.md`. |
 
 **Build rule:** "Hosts import `@verba/core` from `dist/` (package `main` → `dist/index.js`), not `src/`. After changing `packages/core/src/**`, run `npm run compile:core` — `just macos-*` does this automatically; a direct `npm run tauri dev` does not." A stale dist manifests as a dead macOS hotkey with no notification.
 
@@ -235,4 +236,5 @@ Microphone --> cpal (WAV) --> native Deepgram (Rust REST) --> Claude API (Templa
 | `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `paste_text`: clipboard write, synthetic ⌘V, previous-clipboard restore |
 | `apps/macos/src-tauri/src/audio.rs` | Native microphone capture via `cpal`, written to WAV on a dedicated capture thread |
 | `apps/macos/src-tauri/src/hud.rs` | Floating, non-activating HUD window (show/hide/position owned by Rust so it never steals focus) |
+| `apps/macos/src-tauri/src/mcp_host.rs` | App-hosted MCP server (VERBA-14): with `mcp.autoStart: true` starts `verba-mcp --http` as a child. Keys go over the child's stdin (never argv/env; env cleared to `PATH`/`HOME`/`XDG_CONFIG_HOME`); the child exits on stdin EOF, so it ends with the app even after a crash. Node via `mcp.nodePath` → build-time `VERBA_MCP_NODE` (set by `just macos-*`) → Homebrew paths. Exit code 3 (port in use) is not restarted. Child stderr → `~/Library/Logs/ch.talent-factory.verba/mcp.log` (0600) |
 | `apps/macos/src-tauri/src/lib.rs` | App entry point: registers plugins, tray, and Tauri commands |

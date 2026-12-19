@@ -51,6 +51,19 @@ Full guide: [VS Code Installation](docs/vscode/installation.md)
 
 Full guide: [macOS Installation](docs/macos/installation.md)
 
+### MCP server (for AI agents)
+
+*Let Claude Code and other MCP clients transcribe audio files with your templates and glossary, and (opt-in) search your macOS dictation history.*
+
+`verba-mcp` (`packages/mcp`) runs on stdio or on `127.0.0.1` over HTTP with a bearer token, and can be started by the macOS app. It reads your keys but never stores them.
+
+```bash
+just mcp-compile
+claude mcp add verba -- node /path/to/verba/packages/mcp/dist/cli.js
+```
+
+Full guide: [MCP Server](docs/mcp-server.md)
+
 ## Features
 
 <p align="center">

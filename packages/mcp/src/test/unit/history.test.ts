@@ -50,6 +50,49 @@ suite('history SQL building', () => {
 			assert.ok(!args[args.length - 1].includes('\n'));
 		}
 	});
+
+	test('an FTS5 index the system sqlite3 cannot read falls back to the substring scan', async () => {
+		const dir = await tmpDir();
+		const db = path.join(dir, 'h.sqlite');
+		await fs.writeFile(db, '');
+		const sqls: string[] = [];
+		const exec: SqliteExec = async (args) => {
+			const sql = args[args.length - 1];
+			sqls.push(sql);
+			if (sql.startsWith('PRAGMA')) {
+				return '[{"user_version":1}]';
+			}
+			if (sql.includes('MATCH')) {
+				throw new Error('Error: in prepare, invalid fts5 file format (found 5, expected 4 or 5) - run \'rebuild\'');
+			}
+			return '[{"id":7,"created_at":1,"raw_transcript":"Glossar pflegen","cleaned_text":"Glossar pflegen.","template_name":null,"target_bundle_id":null,"target_app_name":null,"delivery":"pasted"}]';
+		};
+		const page = await new SqliteCliHistoryReader(db, exec).search('glossar', 5, 0);
+		assert.deepStrictEqual(page.entries.map((e) => e.id), [7]);
+		assert.match(page.notice ?? '', /without the full-text index/);
+		assert.match(sqls[sqls.length - 1], /instr\(lower\(h\.raw_transcript\), lower\('glossar'\)\)/);
+	});
+
+	test('other search errors are not masked by the fallback', async () => {
+		const dir = await tmpDir();
+		const db = path.join(dir, 'h.sqlite');
+		await fs.writeFile(db, '');
+		let calls = 0;
+		const exec: SqliteExec = async (args) => {
+			calls++;
+			if (args[args.length - 1].startsWith('PRAGMA')) {
+				return '[{"user_version":1}]';
+			}
+			throw new Error('Error: database is locked');
+		};
+		await assert.rejects(new SqliteCliHistoryReader(db, exec).search('glossar', 5, 0), /database is locked/);
+		assert.strictEqual(calls, 2, 'no retry for a non-FTS error');
+	});
+
+	test('buildHistorySql with scan forces the substring scan', () => {
+		assert.doesNotMatch(buildHistorySql('glossar', 5, 0, true), /MATCH/);
+		assert.match(buildHistorySql('glossar', 5, 0, true), /instr\(/);
+	});
 });
 
 suite('history fixture', () => {

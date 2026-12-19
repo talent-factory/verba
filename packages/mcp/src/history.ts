@@ -92,14 +92,29 @@ function clampInt(v: number, min: number, max: number): number {
 const COLUMNS = 'h.id, h.created_at, h.raw_transcript, h.cleaned_text, h.template_name, h.target_bundle_id, h.target_app_name, h.delivery';
 const ORDER = 'ORDER BY h.created_at DESC, h.id DESC';
 
-/** Builds the SELECT for a list or search; numbers are clamped, text is quoted. */
-export function buildHistorySql(query: string, limit: number, offset: number): string {
+/** True when `query` would use the FTS5 index (not the substring scan). */
+export function usesFts(query: string): boolean {
+	return [...sanitizeQuery(query)].length >= MIN_FTS_CHARS;
+}
+
+/**
+ * Errors of an `/usr/bin/sqlite3` that cannot read the app's FTS5 index: the
+ * app's bundled SQLite enables FTS5 `secure-delete`, which bumps the index
+ * format past what sqlite3 < 3.42 (macOS 13 ships 3.39) understands.
+ */
+const FTS_UNREADABLE = /fts5|file format|no such module|malformed/i;
+
+/**
+ * Builds the SELECT for a list or search; numbers are clamped, text is quoted.
+ * `scan` forces the substring scan even for FTS-length queries.
+ */
+export function buildHistorySql(query: string, limit: number, offset: number, scan = false): string {
 	const page = `LIMIT ${clampInt(limit, 1, MAX_LIMIT)} OFFSET ${clampInt(offset, 0, Number.MAX_SAFE_INTEGER)}`;
 	const q = sanitizeQuery(query);
 	if (!q) {
 		return `SELECT ${COLUMNS} FROM history_v1 h ${ORDER} ${page};`;
 	}
-	if ([...q].length >= MIN_FTS_CHARS) {
+	if (!scan && [...q].length >= MIN_FTS_CHARS) {
 		return `SELECT ${COLUMNS} FROM history_v1 h JOIN entries_fts f ON f.rowid = h.id WHERE entries_fts MATCH ${sqlLiteral(ftsPhrase(q))} ${ORDER} ${page};`;
 	}
 	const lit = sqlLiteral(q);
@@ -170,7 +185,17 @@ export class SqliteCliHistoryReader implements HistoryReader {
 			if (version > SUPPORTED_SCHEMA_VERSION) {
 				throw new Error(`The history schema (version ${version}) is newer than verba-mcp supports (${SUPPORTED_SCHEMA_VERSION}); update verba-mcp.`);
 			}
-			throw err;
+			const message = err instanceof Error ? err.message : String(err);
+			if (!usesFts(query) || !FTS_UNREADABLE.test(message)) {
+				throw err;
+			}
+			// The system sqlite3 cannot read the app's FTS5 index: same results
+			// (case-insensitive substring), just without the index.
+			const rows = parseJsonRows(await this.exec(this.args(buildHistorySql(query, limit, offset, true))));
+			return {
+				entries: rows.map(toEntry),
+				notice: 'Searched without the full-text index (this macOS sqlite3 cannot read it); matching is the same case-insensitive substring search, just slower.',
+			};
 		}
 	}
 }

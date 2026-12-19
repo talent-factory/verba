@@ -91,19 +91,32 @@ impl HostConfig {
     }
 }
 
-/// First existing candidate: configured, then baked in at build time, then fallbacks.
-pub fn resolve_path(
+/// All candidates in order: configured, then baked in at build time, then fallbacks.
+pub fn candidate_paths(
     configured: Option<&Path>,
     baked: Option<&str>,
     fallbacks: &[&str],
-    exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
+) -> Vec<PathBuf> {
     configured
         .map(Path::to_path_buf)
         .into_iter()
         .chain(baked.filter(|b| !b.trim().is_empty()).map(PathBuf::from))
         .chain(fallbacks.iter().map(PathBuf::from))
-        .find(|p| exists(p))
+        .collect()
+}
+
+/// First candidate that `accept` takes. `accept` is called in order and may
+/// reject an existing path (e.g. a version-manager shim that cannot run under
+/// the child's minimal PATH), so a later candidate still gets its turn.
+pub fn resolve_path(
+    configured: Option<&Path>,
+    baked: Option<&str>,
+    fallbacks: &[&str],
+    mut accept: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    candidate_paths(configured, baked, fallbacks)
+        .into_iter()
+        .find(|p| accept(p))
 }
 
 /// Major version from `node --version` output (`v20.5.1` → 20).
@@ -239,39 +252,56 @@ pub fn start(app: AppHandle) {
 
 fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
     let mut log_file = log_dir.as_deref().and_then(|d| open_log(d).ok());
-    let exists = |p: &Path| p.is_file();
     let env = child_env(
         std::env::var_os("HOME"),
         std::env::var_os("XDG_CONFIG_HOME"),
     );
 
-    let Some(node) = resolve_path(
+    // Every candidate gets a chance: a baked-in version-manager shim may exist
+    // but fail under the minimal PATH, while a Homebrew node works.
+    let mut rejected: Vec<String> = Vec::new();
+    let node = resolve_path(
         config.node_path.as_deref(),
         BAKED_NODE,
         &FALLBACK_NODES,
-        exists,
-    ) else {
+        |p| {
+            if !p.is_file() {
+                if config.node_path.as_deref() == Some(p) {
+                    rejected.push(format!("mcp.nodePath {} does not exist", p.display()));
+                }
+                return false;
+            }
+            let ok = node_version_ok(p, &env);
+            if !ok {
+                rejected.push(format!(
+                    "{} is not a usable Node >= {MIN_NODE_MAJOR}",
+                    p.display()
+                ));
+            }
+            ok
+        },
+    );
+    for reason in &rejected {
+        log(&mut log_file, &format!("{reason}; skipped"));
+    }
+    let Some(node) = node else {
         log(
             &mut log_file,
-            "node not found; set mcp.nodePath in config.json (verba-mcp not started)",
+            "no usable node found; set mcp.nodePath in config.json (verba-mcp not started)",
         );
         return;
     };
-    if !node_version_ok(&node, &env) {
+    if let Some(p) = config.server_path.as_deref().filter(|p| !p.is_file()) {
         log(
             &mut log_file,
-            &format!(
-                "{} is not Node >= {MIN_NODE_MAJOR} (verba-mcp not started)",
-                node.display()
-            ),
+            &format!("mcp.serverPath {} does not exist; skipped", p.display()),
         );
-        return;
     }
     let Some(server) = resolve_path(
         config.server_path.as_deref(),
         Some(BAKED_SERVER),
         &[],
-        exists,
+        |p| p.is_file(),
     ) else {
         log(&mut log_file, "packages/mcp/dist/cli.js not found; run `npm run compile:mcp` or set mcp.serverPath (verba-mcp not started)");
         return;
@@ -424,6 +454,39 @@ mod tests {
             Some(PathBuf::from("/usr/local/bin/node"))
         );
         assert_eq!(resolve_path(None, None, &FALLBACK_NODES, |_| false), None);
+    }
+
+    #[test]
+    fn resolve_path_tries_next_candidate_when_one_is_rejected() {
+        // Baked shim exists but fails the version check; Homebrew node works.
+        let mut tried = Vec::new();
+        let picked = resolve_path(None, Some("/shims/node"), &FALLBACK_NODES, |p| {
+            tried.push(p.to_path_buf());
+            p != Path::new("/shims/node")
+        });
+        assert_eq!(picked, Some(PathBuf::from(FALLBACK_NODES[0])));
+        assert_eq!(
+            tried,
+            vec![
+                PathBuf::from("/shims/node"),
+                PathBuf::from(FALLBACK_NODES[0])
+            ]
+        );
+    }
+
+    #[test]
+    fn candidate_paths_keep_order_and_skip_blank_baked() {
+        let cfg = PathBuf::from("/cfg/node");
+        let mut expected = vec![cfg.clone(), PathBuf::from("/baked/node")];
+        expected.extend(FALLBACK_NODES.iter().map(PathBuf::from));
+        assert_eq!(
+            candidate_paths(Some(&cfg), Some("/baked/node"), &FALLBACK_NODES),
+            expected
+        );
+        assert_eq!(
+            candidate_paths(None, Some(" "), &FALLBACK_NODES).len(),
+            FALLBACK_NODES.len()
+        );
     }
 
     #[test]

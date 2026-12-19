@@ -14,11 +14,11 @@ dictation in the hosts.
 
 | Tool | What it does |
 |------|--------------|
-| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language`, `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
+| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
 | `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (project first). |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
-| `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). If the system `sqlite3` cannot read the app's full-text index (macOS before 14 ships sqlite3 < 3.42), it searches without the index and says so in `notice`. |
+| `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). If the system `sqlite3` cannot read the app's full-text index (macOS before 14 ships sqlite3 < 3.42), it searches without the index and says so in `notice`; that search, like any query under 3 characters, ignores case only for A–Z and Latin-1 letters (Ä/ä, É/é), so it can miss entries the index would find. |
 
 `verba_transcribe` uses your own API keys, so Deepgram and Anthropic charge
 you for each call; there is no cost tracking in the server. If the cleanup
@@ -71,8 +71,17 @@ environment are needed and no Keychain dialog appears. Requirements and limits
   `node` path). After moving the repo or changing the Node install, set
   `mcp.nodePath` / `mcp.serverPath` or rebuild.
 - Keys changed in the app take effect for the server after an app restart.
-- If the port is taken (e.g. a standalone `verba-mcp --http`), the app does not
+- If the port is taken, the app retries 5 times, 2 s apart (after "Verba neu
+  starten" the old instance's server needs a moment to free it); if a
+  standalone `verba-mcp --http` holds it, the app then gives up and does not
   start a second one. Diagnostics: `~/Library/Logs/ch.talent-factory.verba/mcp.log`.
+- `node` and `cli.js` receive the API keys and run with Verba's privacy
+  permissions (microphone, Accessibility, Input Monitoring). The app starts them
+  only if each file is owned by you or root and neither it nor any parent
+  folder is writable by other users (the `admin` group excepted, for
+  Homebrew); otherwise `mcp.log` names the offending path. This keeps out other
+  accounts on the Mac, not programs running as you: anything that can edit your
+  `config.json` or your checkout can still point the app at its own script.
 
 ## API keys
 
@@ -86,7 +95,9 @@ your app's Keychain entry). Sources:
 2. Opt-in: `--keychain` (or `VERBA_MCP_KEYCHAIN=1`) also reads the macOS
    app's Keychain entries via `/usr/bin/security`. macOS may show an access
    dialog for this; allowing "Always" grants every caller of `security` access,
-   so prefer "Allow" or the app-started mode.
+   so prefer "Allow" or the app-started mode. A key read once stays in the
+   server's memory until it exits, so "Allow" is asked at most once per key
+   and server start (a denied dialog is asked again on the next call).
 3. App-started mode: keys come from the app over stdin only.
 
 !!! warning "Do not put keys into `.mcp.json`"
@@ -106,7 +117,8 @@ in the app-started mode) after changing it; all other settings apply on the
 next tool call. They
 read the macOS app's database read-only through its documented view
 `history_v1` ([storage format](macos/history-schema.md)) with
-`/usr/bin/sqlite3 -readonly -safe`, one short process per call. The VS Code
+`/usr/bin/sqlite3 -readonly -safe`, one short process per call (`-safe` is
+dropped on a sqlite3 older than 3.37, which does not know it). The VS Code
 history (stored in VS Code's `globalState`) is not available.
 
 ## Configuration keys

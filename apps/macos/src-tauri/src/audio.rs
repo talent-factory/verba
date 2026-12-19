@@ -11,7 +11,7 @@
 //! decoupling, together with disabling App Nap (`lib.rs`), fixes the intermittent
 //! "Transcribing…" freeze; both were verified against the running macOS app.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -35,6 +35,47 @@ pub struct Running {
     _handle: JoinHandle<()>,
 }
 
+/// File name prefix of a recording in the app cache dir.
+const CAPTURE_PREFIX: &str = "verba-capture";
+
+/// Whether `name` is a recording file of ours (`verba-capture….wav`, including
+/// the single-file name used before VERBA-13).
+fn is_capture_name(name: &str) -> bool {
+    name.starts_with(CAPTURE_PREFIX) && name.ends_with(".wav") && !name.contains('/')
+}
+
+/// A new, unique WAV path per recording. One file per dictation, so the
+/// history can take *this* dictation's audio even when it records late and a
+/// new recording has started meanwhile (VERBA-13).
+pub(crate) fn new_capture_path(dir: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    dir.join(format!("{CAPTURE_PREFIX}-{ms}-{}.wav", NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// `path` if it is one of our recordings directly in `cache_dir`, else `None`.
+/// Guards `history_insert`, which gets the path from the WebView.
+pub(crate) fn own_capture_file(cache_dir: &Path, path: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(path);
+    let name = p.file_name()?.to_str()?;
+    (p.parent()? == cache_dir && is_capture_name(name)).then_some(p)
+}
+
+/// Deletes earlier recordings (a late history insert then keeps no audio
+/// rather than the wrong one; also nothing piles up in the cache).
+fn remove_old_captures(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_str().is_some_and(is_capture_name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 #[tauri::command]
 pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Result<(), String> {
     let mut guard = state
@@ -47,7 +88,8 @@ pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Resul
 
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("verba-capture.wav");
+    remove_old_captures(&dir);
+    let path = new_capture_path(&dir);
 
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let (done_tx, done_rx) = mpsc::channel::<Result<PathBuf, String>>();
@@ -214,4 +256,40 @@ fn record(
     let _ = stream.pause();
     drop(stream);
     Ok(())
+}
+
+#[cfg(test)]
+mod capture_file_tests {
+    use super::*;
+
+    #[test]
+    fn every_recording_gets_its_own_file() {
+        let dir = Path::new("/c");
+        assert_ne!(new_capture_path(dir), new_capture_path(dir));
+        assert!(own_capture_file(dir, new_capture_path(dir).to_str().unwrap()).is_some());
+    }
+
+    #[test]
+    fn only_our_recordings_in_the_cache_dir_are_accepted() {
+        let dir = Path::new("/cache");
+        assert!(own_capture_file(dir, "/cache/verba-capture-1-2.wav").is_some());
+        assert!(own_capture_file(dir, "/elsewhere/verba-capture-1-2.wav").is_none());
+        assert!(own_capture_file(dir, "/cache/../etc/verba-capture-1.wav").is_none());
+        assert!(own_capture_file(dir, "/cache/history.sqlite").is_none());
+        assert!(own_capture_file(dir, "/cache/verba-capture-1.txt").is_none());
+    }
+
+    #[test]
+    fn old_recordings_are_removed_other_files_kept() {
+        let dir = std::env::temp_dir().join(format!("verba-capture-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["verba-capture.wav", "verba-capture-1-0.wav", "other.wav"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        remove_old_captures(&dir);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("other.wav")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

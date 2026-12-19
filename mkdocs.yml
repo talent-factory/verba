@@ -80,6 +80,7 @@ nav:
     - Usage: macos/usage.md
     - Configuration: macos/configuration.md
     - Permissions: macos/permissions.md
+    - History Storage Format: macos/history-schema.md
   - Development:
     - Architecture: development/architecture.md
     - Cross-Platform Strategy: development/cross-platform-strategy.md

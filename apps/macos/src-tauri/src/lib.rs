@@ -8,6 +8,10 @@ mod env;
 mod focus;
 mod grepai;
 mod heartbeat;
+/// Public: the read-only `HistoryReader` is the contract for external readers
+/// (VERBA-14 MCP server).
+pub mod history;
+mod history_cmd;
 mod http;
 mod hud;
 mod menu;
@@ -81,6 +85,19 @@ pub fn run() {
         // Input Monitoring / Accessibility grants, checked passively at startup
         // and re-polled; drives the tray permission notice (see permissions.rs).
         .manage(permissions::PermissionState::new(permissions::check()))
+        // Target app of a re-insert from the history window (VERBA-13).
+        .manage(history_cmd::HistoryWindowState::default())
+        // The history window is created once (tauri.conf.json) and only ever
+        // hidden: closing it hands focus back to the app it was opened from.
+        .on_window_event(|window, event| {
+            if window.label() == history_cmd::WINDOW {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(history_cmd::close_window(app));
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             audio::start_capture,
             audio::stop_capture,
@@ -92,6 +109,18 @@ pub fn run() {
             focus::restore_focus,
             grepai::grepai_search,
             heartbeat::set_dictation_active,
+            history_cmd::frontmost_app_info,
+            history_cmd::history_insert,
+            history_cmd::history_search,
+            history_cmd::history_delete,
+            history_cmd::history_prune,
+            history_cmd::history_clear,
+            history_cmd::history_delete_audio,
+            history_cmd::history_copy,
+            history_cmd::history_reinsert,
+            history_cmd::history_close,
+            history_cmd::history_target_app,
+            history_cmd::discard_capture,
             http::anthropic_fetch,
             hud::set_hud_state,
             hud::set_hud_message,
@@ -128,6 +157,10 @@ pub fn run() {
             // "Verarbeite mit Claude…" until a key press (see heartbeat.rs).
             let dictation_active = app.state::<heartbeat::DictationActive>().0.clone();
             heartbeat::start(app.handle().clone(), dictation_active);
+
+            // Dictation history (VERBA-13): SQLite in the app data dir. A failure
+            // to open it disables history only; the app still starts.
+            app.manage(history::HistoryState::open(app.path().app_data_dir().ok()));
 
             let menu = menu::build_settings_menu(app.handle())?;
 

@@ -14,8 +14,13 @@ import {
 	type Template,
 } from '@verba/core';
 
+import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConfig';
+
 export { resolveActiveTemplate, DEFAULT_TEMPLATES };
 export type { ResolvedConfig, Template };
+
+/** The macOS config: core's resolved config plus macOS-only sections. */
+export type MacConfig = ResolvedConfig & { history: HistoryConfig };
 
 /** A `ConfigProvider` over a parsed JSON object; resolves dotted keys by walking it. */
 export class ObjectConfigProvider implements ConfigProvider {
@@ -38,25 +43,39 @@ export type ReadConfig = () => Promise<string>;
 const invokeReadConfig: ReadConfig = () => invoke<string>('read_config');
 
 /**
- * Reads and resolves the user config via `@verba/core`. Never throws. `onMalformed`
+ * Reads and resolves the user config via `@verba/core` (plus the macOS-only
+ * `history.*` section). Never throws. `onMalformed`
  * fires only when the file content is present but not valid JSON (absent/unreadable
  * → `"{}"`), so callers can surface a syntax error the user can fix.
  */
 export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
-): Promise<ResolvedConfig> {
+): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
+	let malformed = false;
 	try {
 		const parsed: unknown = JSON.parse(await readConfig());
 		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 			obj = parsed as Record<string, unknown>;
+		} else {
+			// Valid JSON but no object (array, string, …): as unusable as a syntax error.
+			throw new Error('config.json is not a JSON object');
 		}
 	} catch (err) {
 		console.warn('[Verba] Could not read/parse config; using defaults:', err);
+		malformed = true;
 		onMalformed?.(err);
 	}
-	return resolveConfig(new ObjectConfigProvider(obj));
+	const provider = new ObjectConfigProvider(obj);
+	const history = resolveHistoryConfig(provider, obj);
+	// Defaults stand in for a file we could not read: never prune with them,
+	// and never record either (the user may have switched history off).
+	if (malformed) {
+		history.pruneAllowed = false;
+		history.enabled = false;
+	}
+	return { ...resolveConfig(provider), history };
 }
 
 /** The mutable sinks a resolved config is applied to at runtime. */

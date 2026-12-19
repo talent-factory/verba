@@ -18,13 +18,46 @@ pub(crate) fn config_path() -> Option<PathBuf> {
     Some(base.join("verba").join("config.json"))
 }
 
-/// Returns the raw contents of the config file, or `"{}"` if it is absent or
-/// unreadable. Never fails — the frontend parses and applies defaults.
+/// The raw config text for a read result: `"{}"` if the file is absent, an
+/// error if it exists but cannot be read (permissions, I/O, not UTF-8). The
+/// frontend treats an error like a malformed file: defaults, and no history
+/// pruning with them (VERBA-13).
+fn config_text(read: std::io::Result<String>) -> Result<String, String> {
+    match read {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".to_string()),
+        Err(e) => Err(format!("could not read config.json: {e}")),
+    }
+}
+
+/// Returns the raw contents of the config file, `"{}"` if it is absent, an
+/// error if it exists but is unreadable. The frontend parses and applies defaults.
 #[tauri::command]
-pub fn read_config() -> String {
-    config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_else(|| "{}".to_string())
+pub fn read_config() -> Result<String, String> {
+    match config_path() {
+        Some(p) => config_text(std::fs::read_to_string(p)),
+        None => Ok("{}".to_string()),
+    }
+}
+
+/// The object a tray change is written into: `{}` for an absent file, the
+/// parsed object otherwise. A file that cannot be read, is not valid JSON or
+/// is not an object is an error: overwriting it would destroy the user's
+/// config (and, for history, re-enable pruning with defaults).
+fn root_for_write(read: std::io::Result<String>) -> Result<serde_json::Value, String> {
+    let text = match read {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({})),
+        Err(e) => return Err(format!("config.json is not readable ({e}); not overwriting it")),
+    };
+    if text.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) if v.is_object() => Ok(v),
+        Ok(_) => Err("config.json is not a JSON object; fix it first, not overwriting it".into()),
+        Err(e) => Err(format!("config.json is not valid JSON ({e}); fix it first, not overwriting it")),
+    }
 }
 
 /// Sets `dotted` (e.g. `"transcription.language"`) to `value` inside `root`,
@@ -50,15 +83,13 @@ pub fn set_json_key(root: &mut serde_json::Value, dotted: &str, value: serde_jso
     }
 }
 
-/// Reads the config file (or `{}`), sets `dotted` to `value`, and writes the
-/// result back as pretty JSON (creating `~/.config/verba/` if needed). Comments
-/// in the original file are lost (JSON round-trip).
+/// Reads the config file (or `{}` if absent), sets `dotted` to `value`, and
+/// writes the result back as pretty JSON (creating `~/.config/verba/` if
+/// needed). Refuses (error) when the existing file is unreadable or malformed,
+/// see [`root_for_write`]. Comments in the original file are lost (JSON round-trip).
 pub fn write_config_key(dotted: &str, value: serde_json::Value) -> Result<(), String> {
     let path = config_path().ok_or_else(|| "no HOME/XDG_CONFIG_HOME".to_string())?;
-    let mut root: serde_json::Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut root = root_for_write(std::fs::read_to_string(&path))?;
     set_json_key(&mut root, dotted, value);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -88,6 +119,29 @@ pub fn read_config_value(dotted: &str, default: &str) -> String {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
     value_at(&root, dotted, default)
+}
+
+/// Returns the bool at `dotted` in `root`, or `default` if the key is missing
+/// or not a JSON bool. Pure, like [`value_at`].
+fn bool_at(root: &serde_json::Value, dotted: &str, default: bool) -> bool {
+    let mut cur = root;
+    for part in dotted.split('.') {
+        match cur.get(part) {
+            Some(v) => cur = v,
+            None => return default,
+        }
+    }
+    cur.as_bool().unwrap_or(default)
+}
+
+/// Returns the bool at `dotted` in the config file (for tray checkmarks), or
+/// `default` if the file is absent/malformed or the key is missing/not-a-bool.
+pub fn read_config_bool(dotted: &str, default: bool) -> bool {
+    let root: serde_json::Value = config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    bool_at(&root, dotted, default)
 }
 
 /// A JSON value counts as a valid template entry only if it is an object with
@@ -141,12 +195,52 @@ pub fn read_template_choices() -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    fn io_err(kind: std::io::ErrorKind) -> std::io::Result<String> {
+        Err(std::io::Error::new(kind, "x"))
+    }
+
+    #[test]
+    fn a_malformed_or_unreadable_config_is_never_overwritten() {
+        assert!(root_for_write(Ok("{ \"history\": { \"retentionDays\": 0 }, }".into())).is_err());
+        assert!(root_for_write(Ok("[1, 2]".into())).is_err());
+        assert!(root_for_write(io_err(std::io::ErrorKind::PermissionDenied)).is_err());
+        assert!(root_for_write(io_err(std::io::ErrorKind::InvalidData)).is_err());
+    }
+
+    #[test]
+    fn an_absent_empty_or_valid_config_is_written() {
+        assert_eq!(root_for_write(io_err(std::io::ErrorKind::NotFound)).unwrap(), serde_json::json!({}));
+        assert_eq!(root_for_write(Ok("  ".into())).unwrap(), serde_json::json!({}));
+        assert_eq!(root_for_write(Ok("{\"a\":1}".into())).unwrap(), serde_json::json!({"a": 1}));
+    }
+
+    #[test]
+    fn read_config_reports_unreadable_files_but_not_absent_ones() {
+        assert_eq!(config_text(io_err(std::io::ErrorKind::NotFound)).unwrap(), "{}");
+        assert!(config_text(io_err(std::io::ErrorKind::PermissionDenied)).is_err());
+        assert!(config_text(io_err(std::io::ErrorKind::InvalidData)).is_err());
+        assert_eq!(config_text(Ok("{\"x\":1}".into())).unwrap(), "{\"x\":1}");
+    }
+
+    #[test]
+    fn bool_at_reads_nested_bools_and_falls_back() {
+        let root = serde_json::json!({ "history": { "saveAudio": true, "s": "true" } });
+        assert!(bool_at(&root, "history.saveAudio", false));
+        // a string "true" is not a bool → default
+        assert!(!bool_at(&root, "history.s", false));
+        assert!(bool_at(&root, "history.missing", true));
+        assert!(!bool_at(&root, "nope.saveAudio", false));
+    }
+
     #[test]
     fn read_config_never_panics_and_returns_nonempty() {
         // Regardless of whether a config file exists on the test machine, the
-        // command must return a non-empty string and never panic. Parsing and
-        // default-handling are covered by the frontend `loadConfig` tests.
-        assert!(!read_config().is_empty());
+        // command must never panic; a readable or absent file yields a
+        // non-empty string. Parsing and default-handling are covered by the
+        // frontend `loadConfig` tests.
+        if let Ok(text) = read_config() {
+            assert!(!text.is_empty());
+        }
     }
 
     #[test]

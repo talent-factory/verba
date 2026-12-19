@@ -23,6 +23,8 @@ Click the Verba icon in the menu bar to open the tray menu:
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider (currently Deepgram; a local whisper.cpp option is listed but disabled — not yet wired on macOS) |
 | **Vorlage** | Template picker — choose the active post-processing template |
+| **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
+| **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
 | **Quit Verba** | Quits the app |

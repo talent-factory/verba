@@ -6,8 +6,14 @@
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-use crate::config::{config_path, read_config_value, read_template_choices, write_config_key};
+use crate::config::{config_path, read_config_bool, read_config_value, read_template_choices, write_config_key};
 use crate::permissions::{self, NoticeItem, PermissionState};
+
+/// Opens the dictation history window (VERBA-13).
+const MENU_ID_OPEN_HISTORY: &str = "history:open";
+/// Toggles `history.saveAudio` (a JSON bool, unlike the string `set:` keys).
+const MENU_ID_TOGGLE_SAVE_AUDIO: &str = "history:toggle-save-audio";
+const SAVE_AUDIO_KEY: &str = "history.saveAudio";
 
 // (label, value, enabled)
 const TRANSCRIPTION_LANGS: &[(&str, &str, bool)] = &[
@@ -97,6 +103,16 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let template = submenu(app, "Vorlage", &template_items)?;
 
     let sep = PredefinedMenuItem::separator(app)?;
+    let history_open = MenuItem::with_id(app, MENU_ID_OPEN_HISTORY, "Historie öffnen…", true, None::<&str>)?;
+    let save_audio = CheckMenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_SAVE_AUDIO,
+        "Audio in Historie speichern",
+        true,
+        read_config_bool(SAVE_AUDIO_KEY, false),
+        None::<&str>,
+    )?;
+    let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", "Konfiguration öffnen…", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", "Konfiguration neu laden", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Verba", true, None::<&str>)?;
@@ -132,6 +148,9 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &provider,
         &template,
         &sep,
+        &history_open,
+        &save_audio,
+        &history_sep,
         &open,
         &reload,
         &quit,
@@ -152,6 +171,10 @@ enum MenuAction {
     OpenPrivacyPane(String),
     /// Restart Verba so a newly granted Input Monitoring reaches the event tap.
     Restart,
+    /// Show the dictation history window.
+    OpenHistory,
+    /// Flip the `history.saveAudio` bool.
+    ToggleSaveAudio,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -167,6 +190,8 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         "open-config" => Some(MenuAction::OpenConfig),
         "reload-config" => Some(MenuAction::ReloadConfig),
         permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
+        MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
+        MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
@@ -194,6 +219,11 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::ReloadConfig) => rebuild_and_reload(app),
         Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(app, &id),
         Some(MenuAction::Restart) => app.restart(),
+        Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
+        Some(MenuAction::ToggleSaveAudio) => {
+            let next = !read_config_bool(SAVE_AUDIO_KEY, false);
+            write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));
+        }
         Some(MenuAction::SetActiveTemplate(name)) => {
             write_or_notify(app, "activeTemplate", serde_json::Value::String(name));
         }
@@ -288,6 +318,15 @@ mod tests {
             parse_menu_id("settmpl:Weird:Name"),
             Some(MenuAction::SetActiveTemplate("Weird:Name".to_string()))
         );
+    }
+
+    #[test]
+    fn parses_the_history_ids() {
+        assert_eq!(parse_menu_id(MENU_ID_OPEN_HISTORY), Some(MenuAction::OpenHistory));
+        assert_eq!(parse_menu_id(MENU_ID_TOGGLE_SAVE_AUDIO), Some(MenuAction::ToggleSaveAudio));
+        // Must not be mistaken for a `set:` / `settmpl:` id.
+        assert!(!MENU_ID_OPEN_HISTORY.starts_with("set"));
+        assert!(!MENU_ID_TOGGLE_SAVE_AUDIO.starts_with("set"));
     }
 
     #[test]

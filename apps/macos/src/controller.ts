@@ -2,6 +2,7 @@ import { DEFAULT_ACTIVATION, NoSpeechError, type CleanupService } from '@verba/c
 import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
+import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -32,7 +33,18 @@ export interface ControllerDeps {
 		prepareApiKey?(signal?: AbortSignal): Promise<void>;
 		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
 	};
-	cleanup: Pick<CleanupService, 'process'> & {
+	cleanup: {
+		/**
+		 * Core's `CleanupService.process`, plus `meta`: the host fills in the
+		 * template it chose (`wiring.ts` picks it per surface), so the history
+		 * entry can name it. Per call, so overlapping flows can't mix it up.
+		 */
+		process(
+			transcript: string,
+			context: Parameters<CleanupService['process']>[1],
+			signal?: AbortSignal,
+			meta?: CleanupMeta,
+		): Promise<string>;
 		/**
 		 * Resolves the cleanup (Anthropic) key *before* the cleanup timeout starts,
 		 * under the key-prep bound, so a key prompt never runs inside the 30s
@@ -109,7 +121,36 @@ export interface ControllerDeps {
 	 * without a key press (see `heartbeat.rs`). Optional / no-op in tests.
 	 */
 	setDictationActive?: (active: boolean) => void;
+	/**
+	 * Local dictation history (VERBA-13). `captureTarget` reads the app the user
+	 * dictates into when recording stops (bounded; `null` on failure);
+	 * `record` stores the finished dictation after delivery, bounded by
+	 * {@link historyTimeoutMs} so a stalled write can never hang the flow. Never
+	 * called when Secure Input was on at stop or blocked the paste (often a
+	 * password field). Optional (tests, history unavailable).
+	 */
+	history?: {
+		captureTarget(): Promise<TargetApp | null>;
+		/**
+		 * `audioPath` is this dictation's own recording (from `stop_capture`):
+		 * only that file may become the entry's audio, never a later one.
+		 */
+		record(entry: HistoryEntryInput, audioPath: string | null): Promise<void>;
+	};
+	/** Upper bound on each history call (default {@link DEFAULT_HISTORY_TIMEOUT_MS}). */
+	historyTimeoutMs?: number;
 }
+
+/** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
+export interface CleanupMeta {
+	templateName?: string;
+}
+
+/**
+ * Default bound per history IPC call. A local SQLite write is milliseconds; this
+ * only trips on a stall, which must not keep the flow from returning to idle.
+ */
+const DEFAULT_HISTORY_TIMEOUT_MS = 2000;
 
 /**
  * Default cleanup timeout. The Claude cleanup call is normally a few seconds;
@@ -184,12 +225,16 @@ export class DictationController {
 	private pendingStop = false;
 	private pendingHudMessage: HudMessage | null = null;
 	private hudMessageTimer: (() => void) | null = null;
+	private readonly historyTimeoutMs: number;
+	/** Warn about a failed history write once per session, not per dictation. */
+	private historyFailureWarned = false;
 
 	constructor(private readonly deps: ControllerDeps) {
 		this.cleanupTimeoutMs = deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
 		this.transcribeTimeoutMs = deps.transcribeTimeoutMs ?? DEFAULT_TRANSCRIBE_TIMEOUT_MS;
 		this.stopCaptureTimeoutMs = deps.stopCaptureTimeoutMs ?? DEFAULT_STOP_CAPTURE_TIMEOUT_MS;
 		this.keyPrepTimeoutMs = deps.keyPrepTimeoutMs ?? DEFAULT_KEY_PREP_TIMEOUT_MS;
+		this.historyTimeoutMs = deps.historyTimeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS;
 		this.holdThresholdMs = deps.holdThresholdMs ?? DEFAULT_ACTIVATION.holdThresholdMs;
 		this.schedule = deps.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	}
@@ -318,6 +363,13 @@ export class DictationController {
 		// hotkey press during transcription is ignored by `handleHotkey`.
 		this.deps.ui.setPhase('Transcribing…');
 		this.setState('transcribing');
+		// Set once there is text to keep; written in `finally`, so every
+		// delivery path (including the early return below) is covered.
+		let historyEntry: HistoryEntryInput | null = null;
+		/** Secure Input was on at stop, or its state is unknown: keep no entry. */
+		let historyTargetSecure = false;
+		/** This dictation's recording, handed to the history entry. */
+		let historyAudioPath: string | null = null;
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
@@ -332,7 +384,17 @@ export class DictationController {
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] could not capture the key-prompt target app: ${errText(err)}`);
 			});
+			// The app this dictation goes to, for its history entry, read at the
+			// same moment as above. Only *started* here and awaited after
+			// `stop_capture`: a slow read must never keep the microphone running.
+			// Bounded and never rejecting.
+			const targetRead = this.captureHistoryTarget();
 			const wavPath = await this.stopCaptureWithTimeout();
+			historyAudioPath = wavPath;
+			const target = await targetRead;
+			// A failed or stalled read leaves the Secure Input state unknown:
+			// privacy first (N5), no entry rather than a possible password.
+			historyTargetSecure = target === null || target.secureInput;
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
 			// but it has its own, longer bound so an unanswered dialog can't freeze
@@ -351,6 +413,23 @@ export class DictationController {
 			this.deps.ui.setPhase('Processing…');
 			this.setState('processing');
 			let text = transcript;
+			let cleanupStatus: CleanupStatus = 'cleaned';
+			const cleanupMeta: CleanupMeta = {};
+			const recordAs = (delivery: HistoryDelivery): void => {
+				historyEntry = {
+					createdAt: Date.now(),
+					rawTranscript: transcript,
+					cleanedText: text,
+					// Only a finished cleanup used a template.
+					templateName: cleanupStatus === 'cleaned' ? cleanupMeta.templateName ?? null : null,
+					cleanupStatus,
+					delivery,
+					intent: this.intent,
+					targetBundleId: target?.bundleId ?? null,
+					targetAppName: target?.name ?? null,
+					detectedLanguage: detectedLanguage ?? null,
+				};
+			};
 			// Outside the cleanup timeout, like the Deepgram key: a key prompt here
 			// waits on the user and must not be cut off mid-typing by the 30s bound.
 			let cleanupKeyReady = true;
@@ -363,6 +442,7 @@ export class DictationController {
 					);
 				} catch (err) {
 					cleanupKeyReady = false;
+					cleanupStatus = 'skipped';
 					this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
 				}
 			}
@@ -373,9 +453,10 @@ export class DictationController {
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
 					text = await this.withCleanupTimeout((signal) =>
-						this.deps.cleanup.process(transcript, { detectedLanguage }, signal)
+						this.deps.cleanup.process(transcript, { detectedLanguage }, signal, cleanupMeta)
 					);
 				} catch (err) {
+					cleanupStatus = 'raw-fallback';
 					// Cleanup is refinement, not a gate: a cancelled key prompt, an
 					// API failure, or a timeout must never cost the user their dictation.
 					if (err instanceof CleanupTimeoutError) {
@@ -397,6 +478,7 @@ export class DictationController {
 				// (VERBA-40). Show the transcript instead, so the text isn't lost.
 				this.deps.notifier.warn('Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.');
 				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
+				recordAs('shown');
 				await this.deps.ui.showTranscript(text);
 				this.deps.ui.setPhase('Idle.');
 				return;
@@ -404,6 +486,10 @@ export class DictationController {
 
 			try {
 				const outcome = await deliver(text, this.intent, this.deps.delivery);
+				// Secure Input often means a password field: never keep that text.
+				if (outcome !== 'secure-input') {
+					recordAs(outcome === 'needs-accessibility' ? 'shown' : outcome);
+				}
 				if (outcome === 'needs-accessibility') {
 					// Only the paste path needs Accessibility — deliver() already
 					// returned via herdr above if that path applied, so reaching this
@@ -439,6 +525,7 @@ export class DictationController {
 				// The window is the fallback surface: the user must never lose text.
 				this.deps.notifier.error(`Verba: delivery failed — ${errText(err)}`);
 				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
+				recordAs('failed');
 				await this.deps.ui.showTranscript(text);
 			}
 		} catch (err) {
@@ -464,6 +551,16 @@ export class DictationController {
 			}
 			this.deps.ui.setPhase('Idle.');
 		} finally {
+			// Before the heartbeat stops: the IPC reply must still reach the hidden
+			// WebView. Bounded, never throws.
+			// Secure Input when recording stopped means a password field was the
+			// target: keep nothing, whatever the delivery path (Rust checks again
+			// at write time).
+			if (historyEntry && !historyTargetSecure) { await this.recordHistory(historyEntry, historyAudioPath); }
+			// The recording is not needed any more, whether or not an entry was
+			// written (Secure Input, history off, no text): delete it now instead
+			// of leaving it in the cache until the next recording.
+			if (historyAudioPath) { await this.discardCapture(historyAudioPath); }
 			// Flow done — stop the heartbeat so it doesn't tick while idle.
 			this.deps.setDictationActive?.(false);
 			if (this.pendingHudMessage) {
@@ -491,6 +588,45 @@ export class DictationController {
 	 * no longer change the outcome; its late result/rejection is logged (never
 	 * lost) and kept from surfacing as an unhandledRejection.
 	 */
+	/** Reads the dictation's target app for the history; `null` on failure or stall. */
+	private async captureHistoryTarget(): Promise<TargetApp | null> {
+		const history = this.deps.history;
+		if (!history) { return null; }
+		try {
+			return await withTimeout(history.captureTarget(), this.historyTimeoutMs, 'reading the target app');
+		} catch (err) {
+			console.warn(`[Verba] history: ${errText(err)}`);
+			return null;
+		}
+	}
+
+	/**
+	 * Stores the finished dictation. A failure or stall costs only the entry,
+	 * never the flow: logged, and surfaced once per session.
+	 */
+	/** Deletes this dictation's recording (`discard_capture`); bounded, never throws. */
+	private async discardCapture(path: string): Promise<void> {
+		try {
+			await withTimeout(Promise.resolve(this.deps.invoke('discard_capture', { path })), this.historyTimeoutMs, 'deleting the recording');
+		} catch (err) {
+			console.warn(`[Verba] ${errText(err)}`);
+		}
+	}
+
+	private async recordHistory(entry: HistoryEntryInput, audioPath: string | null): Promise<void> {
+		const history = this.deps.history;
+		if (!history) { return; }
+		try {
+			await withTimeout(history.record(entry, audioPath), this.historyTimeoutMs, 'saving the history entry');
+		} catch (err) {
+			console.warn(`[Verba] history: ${errText(err)}`);
+			if (!this.historyFailureWarned) {
+				this.historyFailureWarned = true;
+				this.deps.notifier.warn(`Verba: could not save the dictation to the history (${errText(err)}).`);
+			}
+		}
+	}
+
 	private withCleanupTimeout(run: (signal: AbortSignal) => Promise<string>): Promise<string> {
 		const controller = new AbortController();
 		return new Promise<string>((resolve, reject) => {
@@ -672,6 +808,24 @@ class StopCaptureTimeoutError extends Error {
 		super(`stop_capture timed out after ${timeoutMs}ms`);
 		this.name = 'StopCaptureTimeoutError';
 	}
+}
+
+/**
+ * Rejects after `ms` if `op` hasn't settled; a late settle is consumed so it
+ * can't surface as an unhandledRejection.
+ */
+function withTimeout<T>(op: Promise<T>, ms: number, what: string): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		let done = false;
+		const timer = setTimeout(() => {
+			done = true;
+			reject(new Error(`${what} timed out after ${ms}ms`));
+		}, ms);
+		op.then(
+			(v) => { clearTimeout(timer); if (!done) { resolve(v); } },
+			(e) => { clearTimeout(timer); if (!done) { reject(e); } },
+		);
+	});
 }
 
 function errText(err: unknown): string {

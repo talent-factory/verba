@@ -29,6 +29,7 @@ export default defineConfig({
 			input: {
 				main: 'index.html',
 				hud: 'hud.html',
+				history: 'history.html',
 			},
 		},
 	},

@@ -20,6 +20,23 @@ suite('presentationFor', () => {
 		assert.strictEqual(p.trayTitle, '●');
 	});
 
+	test('latched recording (toggle/hotkey) → same look, but says how it ends (VERBA-11)', () => {
+		const held = presentationFor('recording');
+		const p = presentationFor('recording', true);
+		assert.strictEqual(p.hudLabel, 'Aufnahme · Tippen stoppt');
+		assert.match(p.trayTooltip, /antippen stoppt, Esc verwirft/);
+		assert.notStrictEqual(p.hudLabel, held.hudLabel, 'distinguishable from a held recording');
+		assert.strictEqual(p.hudIcon, held.hudIcon);
+		assert.strictEqual(p.hudAccent, held.hudAccent);
+		assert.strictEqual(p.trayTitle, held.trayTitle);
+	});
+
+	test('latched has no effect outside recording', () => {
+		for (const state of ['idle', 'transcribing', 'processing'] as const) {
+			assert.deepStrictEqual(presentationFor(state, true), presentationFor(state));
+		}
+	});
+
 	test('transcribing → amber accent, record icon', () => {
 		const p = presentationFor('transcribing');
 		assert.strictEqual(p.hudVisible, true);

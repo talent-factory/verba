@@ -47,7 +47,6 @@ export async function createDictationController(): Promise<{
 	controller: DictationController;
 	reloadConfig: () => Promise<void>;
 	notifier: TauriNotifier;
-	activationMode: () => 'push-to-talk' | 'toggle';
 }> {
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
@@ -198,8 +197,10 @@ export async function createDictationController(): Promise<{
 		history,
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
 		holdThresholdMs: configState.current.activation.holdThresholdMs,
+		// Read per key event, so a tray mode change applies without a restart.
+		activationMode: () => configState.current.activation.mode,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
 	});
 
-	return { controller, reloadConfig, notifier, activationMode: () => configState.current.activation.mode };
+	return { controller, reloadConfig, notifier };
 }

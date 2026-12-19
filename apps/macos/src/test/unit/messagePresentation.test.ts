@@ -11,5 +11,6 @@ suite('messagePresentation', () => {
 		assert.deepStrictEqual(HUD_MESSAGES.secureInput, { label: '⌘V zum Einfügen', severity: 'warn', icon: '⚠' });
 		assert.deepStrictEqual(HUD_MESSAGES.noSpeech, { label: 'Keine Sprache erkannt', severity: 'error', icon: '🔇' });
 		assert.deepStrictEqual(HUD_MESSAGES.deliveryFailed, { label: 'Zustellung fehlgeschlagen', severity: 'error', icon: '⚠' });
+		assert.deepStrictEqual(HUD_MESSAGES.cancelled, { label: 'Aufnahme verworfen', severity: 'warn', icon: '✕' });
 	});
 });

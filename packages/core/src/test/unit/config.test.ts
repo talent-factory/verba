@@ -213,6 +213,11 @@ suite('activation config', () => {
 		assert.strictEqual(cfg.activation.insertKey, 'right-command'); // per-field default
 	});
 
+	test('accepts activation.mode "both"', () => {
+		const cfg = resolve({ activation: { mode: 'both' } });
+		assert.strictEqual(cfg.activation.mode, 'both');
+	});
+
 	test('rejects an invalid activation.mode back to the default', () => {
 		const cfg = resolve({ activation: { mode: 'nonsense' } });
 		assert.strictEqual(cfg.activation.mode, 'push-to-talk');

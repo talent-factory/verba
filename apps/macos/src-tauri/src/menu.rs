@@ -40,6 +40,14 @@ const CLEANUP_LANGS: &[(&str, &str, bool)] = &[
 // transcription is not yet wired on macOS, so the option is shown for
 // discoverability but cannot be selected. `wiring.ts` always builds the
 // Deepgram provider regardless of this setting.
+/// Activation mode (VERBA-11): how right-⌘ / right-⌥ start a dictation. The
+/// values are `activation.mode` in `@verba/core`'s config schema.
+const ACTIVATION_MODES: &[(&str, &str, bool)] = &[
+    ("Push-to-Talk (halten)", "push-to-talk", true),
+    ("Toggle (antippen)", "toggle", true),
+    ("Beide (halten oder antippen)", "both", true),
+];
+
 const PROVIDERS: &[(&str, &str, bool)] = &[
     ("Deepgram", "deepgram", true),
     ("Lokal – whisper.cpp", "local", false),
@@ -80,6 +88,8 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let transcription = submenu(app, "Transkriptionssprache", &t)?;
     let cleanup = submenu(app, "Cleanup-Sprache (Claude)", &c)?;
     let provider = submenu(app, "Provider", &p)?;
+    let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
+    let activation = submenu(app, "Aktivierung", &a)?;
 
     let template_choices = read_template_choices();
     let default_active = template_choices
@@ -147,6 +157,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &cleanup,
         &provider,
         &template,
+        &activation,
         &sep,
         &history_open,
         &save_audio,
@@ -295,6 +306,19 @@ mod tests {
                 value: "de".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn parses_the_activation_mode_ids() {
+        for (_, value, _) in ACTIVATION_MODES {
+            assert_eq!(
+                parse_menu_id(&format!("set:activation.mode:{value}")),
+                Some(MenuAction::SetConfigKey {
+                    key: "activation.mode".to_string(),
+                    value: value.to_string(),
+                })
+            );
+        }
     }
 
     #[test]

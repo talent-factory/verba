@@ -131,7 +131,11 @@ export interface ControllerDeps {
 	 */
 	history?: {
 		captureTarget(): Promise<TargetApp | null>;
-		record(entry: HistoryEntryInput): Promise<void>;
+		/**
+		 * `audioPath` is this dictation's own recording (from `stop_capture`):
+		 * only that file may become the entry's audio, never a later one.
+		 */
+		record(entry: HistoryEntryInput, audioPath: string | null): Promise<void>;
 	};
 	/** Upper bound on each history call (default {@link DEFAULT_HISTORY_TIMEOUT_MS}). */
 	historyTimeoutMs?: number;
@@ -364,6 +368,8 @@ export class DictationController {
 		let historyEntry: HistoryEntryInput | null = null;
 		/** Secure Input was on at stop, or its state is unknown: keep no entry. */
 		let historyTargetSecure = false;
+		/** This dictation's recording, handed to the history entry. */
+		let historyAudioPath: string | null = null;
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
@@ -386,6 +392,7 @@ export class DictationController {
 			// privacy first (N5), no entry rather than a possible password.
 			historyTargetSecure = target === null || target.secureInput;
 			const wavPath = await this.stopCaptureWithTimeout();
+			historyAudioPath = wavPath;
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
 			// but it has its own, longer bound so an unanswered dialog can't freeze
@@ -547,7 +554,7 @@ export class DictationController {
 			// Secure Input when recording stopped means a password field was the
 			// target: keep nothing, whatever the delivery path (Rust checks again
 			// at write time).
-			if (historyEntry && !historyTargetSecure) { await this.recordHistory(historyEntry); }
+			if (historyEntry && !historyTargetSecure) { await this.recordHistory(historyEntry, historyAudioPath); }
 			// Flow done — stop the heartbeat so it doesn't tick while idle.
 			this.deps.setDictationActive?.(false);
 			if (this.pendingHudMessage) {
@@ -591,11 +598,11 @@ export class DictationController {
 	 * Stores the finished dictation. A failure or stall costs only the entry,
 	 * never the flow: logged, and surfaced once per session.
 	 */
-	private async recordHistory(entry: HistoryEntryInput): Promise<void> {
+	private async recordHistory(entry: HistoryEntryInput, audioPath: string | null): Promise<void> {
 		const history = this.deps.history;
 		if (!history) { return; }
 		try {
-			await withTimeout(history.record(entry), this.historyTimeoutMs, 'saving the history entry');
+			await withTimeout(history.record(entry, audioPath), this.historyTimeoutMs, 'saving the history entry');
 		} catch (err) {
 			console.warn(`[Verba] history: ${errText(err)}`);
 			if (!this.historyFailureWarned) {

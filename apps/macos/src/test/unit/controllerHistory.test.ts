@@ -44,6 +44,8 @@ suite('DictationController history (VERBA-13)', () => {
 		await dictate(new DictationController(deps as unknown as ControllerDeps));
 
 		const e = recorded(deps.history);
+		// this dictation's own recording goes along, not "the latest capture"
+		assert.strictEqual(deps.history.record.firstCall.args[1], '/tmp/rec.wav');
 		assert.strictEqual(e.rawTranscript, 'raw transcript');
 		assert.strictEqual(e.cleanedText, 'cleaned text');
 		assert.strictEqual(e.templateName, 'Commit Message');

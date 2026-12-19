@@ -20,12 +20,16 @@ export class TauriHistoryStore {
 		return this.invoke<TargetApp>('frontmost_app_info');
 	}
 
-	/** Stores `entry` unless history is switched off; retention runs right after. */
-	async record(entry: HistoryEntryInput): Promise<void> {
+	/**
+	 * Stores `entry` unless history is switched off; retention runs right after.
+	 * `audioPath` is this dictation's recording; Rust keeps it only with
+	 * `saveAudio` and deletes the recording file either way.
+	 */
+	async record(entry: HistoryEntryInput, audioPath: string | null = null): Promise<void> {
 		const cfg = this.config();
 		if (!cfg.enabled) { return; }
 		// Resolves `null` when Rust refused the entry (Secure Input on at write time).
-		await this.invoke<number | null>('history_insert', { entry, policy: policyOf(cfg) });
+		await this.invoke<number | null>('history_insert', { entry, policy: policyOf(cfg), audioPath });
 	}
 
 	/** Applies retention now (startup, config change); skipped while pruning is not allowed. */

@@ -69,8 +69,12 @@ export async function loadConfig(
 	}
 	const provider = new ObjectConfigProvider(obj);
 	const history = resolveHistoryConfig(provider);
-	// Defaults stand in for a file we could not read: never prune with them.
-	if (malformed) { history.pruneAllowed = false; }
+	// Defaults stand in for a file we could not read: never prune with them,
+	// and never record either (the user may have switched history off).
+	if (malformed) {
+		history.pruneAllowed = false;
+		history.enabled = false;
+	}
 	return { ...resolveConfig(provider), history };
 }
 

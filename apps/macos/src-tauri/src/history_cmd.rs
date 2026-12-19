@@ -108,26 +108,6 @@ pub fn frontmost_app_info() -> TargetApp {
     TargetApp { bundle_id, name, secure_input }
 }
 
-/// Copies the capture WAV to a file of its own, right when the insert arrives,
-/// so the entry keeps *this* dictation's audio even if the store is busy and a
-/// new recording overwrites the capture file meanwhile. `None` if it fails.
-pub(crate) fn snapshot_audio(src: &std::path::Path, dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dst = dir.join(format!(
-        "history-pending-{}-{}.wav",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    match std::fs::copy(src, &dst) {
-        Ok(_) => Some(dst),
-        Err(e) => {
-            eprintln!("[Verba] history: could not snapshot the recording: {e}");
-            None
-        }
-    }
-}
-
 /// Whether an entry may be written now. Secure Event Input means a password
 /// field (or Secure Keyboard Entry) is in front: never keep that text,
 /// whatever the delivery path was (VERBA-13, N5). Checked here as a second,
@@ -137,35 +117,40 @@ fn may_store(secure_input_now: bool) -> bool {
 }
 
 /// Stores a finished dictation, then applies retention. With
-/// `policy.save_audio`, the current capture WAV is copied along. Returns
+/// `policy.save_audio`, this dictation's recording (`audio_path`) is copied along. Returns
 /// `None` (nothing stored, no audio copied) while Secure Event Input is on.
 #[tauri::command]
 pub async fn history_insert(
     app: AppHandle,
     entry: NewEntry,
     policy: HistoryPolicy,
+    audio_path: Option<String>,
 ) -> Result<Option<i64>, String> {
+    // This dictation's own recording (one file per dictation, see
+    // `audio::new_capture_path`), never "the latest" one. Deleted below in any case.
+    let capture = match (audio_path, app.path().app_cache_dir()) {
+        (Some(p), Ok(dir)) => crate::audio::own_capture_file(&dir, &p),
+        _ => None,
+    };
     if !may_store(crate::paste::secure_event_input_enabled()) {
+        if let Some(p) = capture {
+            let _ = std::fs::remove_file(p);
+        }
         return Ok(None);
     }
-    let capture = if policy.save_audio { crate::audio::capture_wav_path(&app).ok() } else { None };
     let handle = app.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
-        // Snapshot before waiting for the store (see `snapshot_audio`).
-        let snapshot = capture.and_then(|src| {
-            let dir = src.parent()?.to_path_buf();
-            snapshot_audio(&src, &dir)
-        });
+        let audio = if policy.save_audio { capture.as_deref() } else { None };
         let result = history_state(&handle).and_then(|state| {
             state.with(|db| {
-                let id = db.insert(&entry, snapshot.as_deref())?;
+                let id = db.insert(&entry, audio)?;
                 if let Err(e) = db.prune(now_ms(), policy.retention_days, policy.max_entries) {
                     eprintln!("[Verba] history: prune after insert failed: {e}");
                 }
                 Ok(id)
             })
         });
-        if let Some(p) = snapshot {
+        if let Some(p) = capture {
             let _ = std::fs::remove_file(p);
         }
         result
@@ -558,23 +543,6 @@ mod tests {
         );
         let none = TargetApp { bundle_id: None, name: None, secure_input: true };
         assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"bundleId":null,"name":null,"secureInput":true}"#);
-    }
-
-    #[test]
-    fn the_audio_snapshot_is_unaffected_by_a_later_recording() {
-        let dir = std::env::temp_dir().join(format!("verba-snap-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let capture = dir.join("verba-capture.wav");
-        std::fs::write(&capture, b"dictation one").unwrap();
-        let a = snapshot_audio(&capture, &dir).unwrap();
-        // the next dictation overwrites the capture file
-        std::fs::write(&capture, b"dictation two (password field)").unwrap();
-        let b = snapshot_audio(&capture, &dir).unwrap();
-        assert_ne!(a, b);
-        assert_eq!(std::fs::read(&a).unwrap(), b"dictation one");
-        assert!(snapshot_audio(&dir.join("missing.wav"), &dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

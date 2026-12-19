@@ -25,6 +25,16 @@ suite('resolveHistoryConfig (VERBA-13)', () => {
 		);
 	});
 
+	test('maxEntries 0 means no limit; 1-9 and negatives forbid pruning instead of being raised to 10', () => {
+		const zero = resolve({ history: { maxEntries: 0 } });
+		assert.strictEqual(zero.maxEntries, 0);
+		assert.strictEqual(zero.pruneAllowed, true);
+		for (const v of [1, 5, 9, -3]) {
+			assert.strictEqual(resolve({ history: { maxEntries: v } }).pruneAllowed, false, String(v));
+		}
+		assert.strictEqual(resolve({ history: { maxEntries: 10 } }).pruneAllowed, true);
+	});
+
 	test('an invalid retention value forbids pruning; other wrong keys do not', () => {
 		assert.strictEqual(resolve({ history: { retentionDays: '0' } }).pruneAllowed, false);
 		assert.strictEqual(resolve({ history: { maxEntries: 'many' } }).pruneAllowed, false);
@@ -33,9 +43,9 @@ suite('resolveHistoryConfig (VERBA-13)', () => {
 	});
 
 	test('numbers are clamped and floored', () => {
-		const c = resolve({ history: { retentionDays: -5, maxEntries: 3.7 } });
+		const c = resolve({ history: { retentionDays: -5, maxEntries: 12.7 } });
 		assert.strictEqual(c.retentionDays, 0);
-		assert.strictEqual(c.maxEntries, 10);
+		assert.strictEqual(c.maxEntries, 12);
 		assert.strictEqual(resolve({ history: { maxEntries: 1e12 } }).maxEntries, 100_000);
 		assert.strictEqual(resolve({ history: { retentionDays: Number.NaN } }).retentionDays, 90);
 	});
@@ -48,13 +58,18 @@ suite('resolveHistoryConfig (VERBA-13)', () => {
 		const ok = await loadConfig(sinon.stub().resolves(JSON.stringify({ history: { saveAudio: true } })));
 		assert.strictEqual(ok.history.saveAudio, true);
 		const bad = await loadConfig(sinon.stub().resolves('{ nope'));
-		assert.deepStrictEqual(bad.history, { ...DEFAULT_HISTORY_CONFIG, pruneAllowed: false });
+		assert.deepStrictEqual(bad.history, { ...DEFAULT_HISTORY_CONFIG, pruneAllowed: false, enabled: false });
+		// an opt-out in a file that no longer parses must not turn recording back on
+		const optOut = await loadConfig(sinon.stub().resolves('{ "history": { "enabled": false }, }'));
+		assert.strictEqual(optOut.history.enabled, false);
 		const unreadable = await loadConfig(sinon.stub().rejects(new Error('io')));
 		assert.strictEqual(unreadable.history.pruneAllowed, false);
+		assert.strictEqual(unreadable.history.enabled, false);
 		for (const notAnObject of ['[1, 2]', '"text"', '42', 'null']) {
 			const onMalformed = sinon.spy();
 			const c = await loadConfig(sinon.stub().resolves(notAnObject), onMalformed);
 			assert.strictEqual(c.history.pruneAllowed, false, notAnObject);
+			assert.strictEqual(c.history.enabled, false, notAnObject);
 			assert.ok(onMalformed.calledOnce, notAnObject);
 		}
 	});

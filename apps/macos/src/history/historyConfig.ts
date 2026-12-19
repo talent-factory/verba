@@ -12,7 +12,7 @@ export interface HistoryConfig {
 	enabled: boolean;
 	/** Delete entries older than this many days; 0 = keep forever. */
 	retentionDays: number;
-	/** Keep at most this many entries; oldest go first. */
+	/** Keep at most this many entries; oldest go first. 0 = no limit. */
 	maxEntries: number;
 	/** Also keep each recording's audio. Opt-in (privacy). */
 	saveAudio: boolean;
@@ -52,16 +52,33 @@ function validRetentionValue(v: unknown): boolean {
 	return v === undefined || (typeof v === 'number' && Number.isFinite(v));
 }
 
+/**
+ * `maxEntries`: 0 = no limit (like `retentionDays: 0`), else at least
+ * {@link MIN_ENTRIES}. Values between (1–9, negative) are not clamped up, they
+ * are invalid: clamping 0 or 5 to 10 would delete all but 10 entries.
+ */
+function validMaxEntries(v: unknown): boolean {
+	if (v === undefined) { return true; }
+	if (typeof v !== 'number' || !Number.isFinite(v)) { return false; }
+	const n = Math.floor(v);
+	return n === 0 || n >= MIN_ENTRIES;
+}
+
+function maxEntriesOf(v: unknown, def: number): number {
+	if (typeof v === 'number' && Number.isFinite(v) && Math.floor(v) === 0) { return 0; }
+	return int(v, def, MIN_ENTRIES, MAX_ENTRIES);
+}
+
 /** Resolves `history.*` with per-key fallback to the defaults (never throws). */
 export function resolveHistoryConfig(provider: ConfigProvider): HistoryConfig {
 	const d = DEFAULT_HISTORY_CONFIG;
 	const pruneAllowed = validRetentionValue(provider.get<unknown>('history.retentionDays', undefined))
-		&& validRetentionValue(provider.get<unknown>('history.maxEntries', undefined));
+		&& validMaxEntries(provider.get<unknown>('history.maxEntries', undefined));
 	return {
 		pruneAllowed,
 		enabled: bool(provider.get<unknown>('history.enabled', d.enabled), d.enabled),
 		retentionDays: int(provider.get<unknown>('history.retentionDays', d.retentionDays), d.retentionDays, 0, MAX_RETENTION_DAYS),
-		maxEntries: int(provider.get<unknown>('history.maxEntries', d.maxEntries), d.maxEntries, MIN_ENTRIES, MAX_ENTRIES),
+		maxEntries: maxEntriesOf(provider.get<unknown>('history.maxEntries', d.maxEntries), d.maxEntries),
 		saveAudio: bool(provider.get<unknown>('history.saveAudio', d.saveAudio), d.saveAudio),
 	};
 }

@@ -57,6 +57,36 @@ suite('keychainKeySource', () => {
 		}
 		assert.ok(!logged.join('\n').includes('secret-ish'), 'the error text is not logged');
 	});
+
+	test('a key read once is cached; concurrent reads share one security call', async () => {
+		let calls = 0;
+		const src = keychainKeySource(async () => { calls += 1; return 'kc-key'; });
+		const [a, b] = await Promise.all([src('deepgram'), src('deepgram')]);
+		assert.strictEqual(a, 'kc-key');
+		assert.strictEqual(b, 'kc-key');
+		assert.strictEqual(await src('deepgram'), 'kc-key');
+		assert.strictEqual(calls, 1);
+	});
+
+	test('a miss is not cached, so a later call asks again', async () => {
+		let calls = 0;
+		const orig = console.error;
+		console.error = () => {};
+		try {
+			const src = keychainKeySource(async () => {
+				calls += 1;
+				if (calls === 1) {
+					throw new Error('denied');
+				}
+				return 'kc-key';
+			});
+			assert.strictEqual(await src('anthropic'), undefined);
+			assert.strictEqual(await src('anthropic'), 'kc-key');
+		} finally {
+			console.error = orig;
+		}
+		assert.strictEqual(calls, 2);
+	});
 });
 
 suite('chainKeySources', () => {

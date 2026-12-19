@@ -45,9 +45,15 @@ export function envKeySource(env: NodeJS.ProcessEnv = process.env): KeySource {
 /** Runs a program without a shell; resolves stdout, rejects on a non-zero exit. */
 export type ExecFile = (file: string, args: readonly string[]) => Promise<string>;
 
+/**
+ * Generous bound for `/usr/bin/security`: it blocks while macOS shows the
+ * Keychain access dialog, so a short timeout would kill it under the user.
+ */
+export const KEYCHAIN_TIMEOUT_MS = 120_000;
+
 const defaultExecFile: ExecFile = (file, args) =>
 	new Promise((resolve, reject) => {
-		execFile(file, [...args], { timeout: 10_000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+		execFile(file, [...args], { timeout: KEYCHAIN_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (err, stdout) => {
 			if (err) {
 				reject(err);
 			} else {
@@ -61,9 +67,15 @@ const defaultExecFile: ExecFile = (file, args) =>
  * (K2, opt-in). Read only: the value stays in memory, and a failure (no entry,
  * denied access dialog, not macOS) resolves `undefined` without logging the
  * output, which could contain the key.
+ *
+ * A key once read is kept for the life of the process, and concurrent reads of
+ * the same key share one `security` call, so a tool call shows at most one
+ * access dialog per key and process instead of one per read. A miss is not
+ * cached: after a denied dialog the next call asks again.
  */
 export function keychainKeySource(exec: ExecFile = defaultExecFile): KeySource {
-	return async (name) => {
+	const cache = new Map<KeyName, Promise<string | undefined>>();
+	const read = async (name: KeyName): Promise<string | undefined> => {
 		const account = name === 'deepgram' ? API_KEY_STORAGE_KEY : ANTHROPIC_API_KEY_STORAGE_KEY;
 		try {
 			return usable(await exec('/usr/bin/security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account, '-w']));
@@ -71,6 +83,19 @@ export function keychainKeySource(exec: ExecFile = defaultExecFile): KeySource {
 			console.error(`[verba-mcp] no ${name} key in the Keychain (or access denied)`);
 			return undefined;
 		}
+	};
+	return (name) => {
+		let pending = cache.get(name);
+		if (!pending) {
+			pending = read(name).then((v) => {
+				if (!v) {
+					cache.delete(name);
+				}
+				return v;
+			});
+			cache.set(name, pending);
+		}
+		return pending;
 	};
 }
 

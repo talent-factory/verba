@@ -15,8 +15,9 @@ export class TauriHistoryStore {
 		private readonly config: () => HistoryConfig,
 	) {}
 
+	/** Never `null` from Rust; `null` only stands for a failed read upstream. */
 	captureTarget(): Promise<TargetApp | null> {
-		return this.invoke<TargetApp | null>('frontmost_app_info');
+		return this.invoke<TargetApp>('frontmost_app_info');
 	}
 
 	/** Stores `entry` unless history is switched off; retention runs right after. */

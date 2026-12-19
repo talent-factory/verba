@@ -51,5 +51,11 @@ suite('resolveHistoryConfig (VERBA-13)', () => {
 		assert.deepStrictEqual(bad.history, { ...DEFAULT_HISTORY_CONFIG, pruneAllowed: false });
 		const unreadable = await loadConfig(sinon.stub().rejects(new Error('io')));
 		assert.strictEqual(unreadable.history.pruneAllowed, false);
+		for (const notAnObject of ['[1, 2]', '"text"', '42', 'null']) {
+			const onMalformed = sinon.spy();
+			const c = await loadConfig(sinon.stub().resolves(notAnObject), onMalformed);
+			assert.strictEqual(c.history.pruneAllowed, false, notAnObject);
+			assert.ok(onMalformed.calledOnce, notAnObject);
+		}
 	});
 });

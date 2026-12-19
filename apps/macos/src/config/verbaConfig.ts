@@ -58,6 +58,9 @@ export async function loadConfig(
 		const parsed: unknown = JSON.parse(await readConfig());
 		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 			obj = parsed as Record<string, unknown>;
+		} else {
+			// Valid JSON but no object (array, string, …): as unusable as a syntax error.
+			throw new Error('config.json is not a JSON object');
 		}
 	} catch (err) {
 		console.warn('[Verba] Could not read/parse config; using defaults:', err);

@@ -38,7 +38,7 @@ const MS_PER_DAY: i64 = 86_400_000;
 
 const MIGRATION_V1: &str = "
 CREATE TABLE entries (
-  id                INTEGER PRIMARY KEY,
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at        INTEGER NOT NULL,
   raw_transcript    TEXT    NOT NULL,
   cleaned_text      TEXT    NOT NULL,
@@ -703,6 +703,17 @@ mod tests {
         db.insert(&entry(2, "later", "later"), None).unwrap();
         assert!(!db.wal_dirty());
         assert!(!files_contain(&dir, b"Passwort zqxjvwk"));
+    }
+
+    #[test]
+    fn ids_are_never_reused_after_deleting_the_newest_entry() {
+        let dir = tmp();
+        let mut db = HistoryDb::open(&dir).unwrap();
+        db.insert(&entry(1, "a", "alpha"), None).unwrap();
+        let newest = db.insert(&entry(2, "b", "beta"), None).unwrap();
+        db.delete(newest).unwrap();
+        let next = db.insert(&entry(3, "c", "gamma"), None).unwrap();
+        assert!(next > newest, "id {newest} was handed out again");
     }
 
     #[test]

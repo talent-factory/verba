@@ -18,7 +18,8 @@ export type HistoryDelivery = 'pasted' | 'herdr' | 'not-submitted' | 'shown' | '
 
 /** The app a dictation went to (from `frontmost_app_info`). */
 export interface TargetApp {
-	bundleId: string;
+	/** `null` if Verba itself or an app without a bundle id was in front. */
+	bundleId: string | null;
 	name: string | null;
 	/** Secure Event Input was on when the app was read (often a password field). */
 	secureInput: boolean;

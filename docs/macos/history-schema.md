@@ -31,7 +31,7 @@ In Rust, `verba_macos_lib::history::default_db_path()` returns the path.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `id` | INTEGER | Entry id, stable |
+| `id` | INTEGER | Entry id, stable and never reused (also not after deletes) |
 | `created_at` | INTEGER | ms since the Unix epoch |
 | `raw_transcript` | TEXT | Transcript as returned by Deepgram |
 | `cleaned_text` | TEXT | Text after the Claude cleanup; equals `raw_transcript` if cleanup was skipped or failed |
@@ -52,7 +52,7 @@ WHERE entries_fts MATCH '"glossar"' ORDER BY h.created_at DESC LIMIT 20;
 
 ## What is not stored
 
-- Dictations made while Secure Event Input was on (often a password field, or Terminal's Secure Keyboard Entry), checked when recording stops and again before writing.
+- Dictations made while Secure Event Input was on (often a password field, or Terminal's Secure Keyboard Entry), checked when recording stops and again before writing. If the state could not be read at stop, nothing is stored either.
 - Dictations without text (no speech, transcription failure).
 - With `history.enabled: false` nothing new is written.
 - Audio only with `history.saveAudio: true`.

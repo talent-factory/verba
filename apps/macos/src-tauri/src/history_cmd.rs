@@ -63,11 +63,13 @@ pub struct HistoryPolicy {
     pub save_audio: bool,
 }
 
-/// The app a dictation went to, for the history entry.
+/// The app a dictation went to, for the history entry. Always returned, so the
+/// Secure Input state is known even without a usable app (Verba itself in
+/// front, or an app without a bundle id): then `bundle_id` is `None`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetApp {
-    pub bundle_id: String,
+    pub bundle_id: Option<String>,
     pub name: Option<String>,
     /// Secure Event Input was on when the app was read (often a password
     /// field): the controller then keeps no history entry for this dictation.
@@ -86,22 +88,44 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Bundle id and display name of the frontmost app, or `None` if there is
-/// none or it is Verba itself. Read when recording stops (the controller),
-/// while the user's app is still in front.
+/// Bundle id and display name of the frontmost app (both `None` if there is
+/// none or it is Verba itself), plus the Secure Event Input state, which is
+/// read in every case. Read when recording stops (the controller), while the
+/// user's app is still in front.
 #[tauri::command]
-pub fn frontmost_app_info() -> Option<TargetApp> {
+pub fn frontmost_app_info() -> TargetApp {
     use objc2_app_kit::NSWorkspace;
-    objc2::rc::autoreleasepool(|_| {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        if app.processIdentifier() == std::process::id() as i32 {
-            return None;
+    let secure_input = crate::paste::secure_event_input_enabled();
+    let (bundle_id, name) = objc2::rc::autoreleasepool(|_| {
+        match NSWorkspace::sharedWorkspace().frontmostApplication() {
+            Some(app) if app.processIdentifier() != std::process::id() as i32 => (
+                app.bundleIdentifier().map(|b| b.to_string()),
+                app.localizedName().map(|n| n.to_string()),
+            ),
+            _ => (None, None),
         }
-        let bundle_id = app.bundleIdentifier()?.to_string();
-        let name = app.localizedName().map(|n| n.to_string());
-        let secure_input = crate::paste::secure_event_input_enabled();
-        Some(TargetApp { bundle_id, name, secure_input })
-    })
+    });
+    TargetApp { bundle_id, name, secure_input }
+}
+
+/// Copies the capture WAV to a file of its own, right when the insert arrives,
+/// so the entry keeps *this* dictation's audio even if the store is busy and a
+/// new recording overwrites the capture file meanwhile. `None` if it fails.
+pub(crate) fn snapshot_audio(src: &std::path::Path, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dst = dir.join(format!(
+        "history-pending-{}-{}.wav",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    match std::fs::copy(src, &dst) {
+        Ok(_) => Some(dst),
+        Err(e) => {
+            eprintln!("[Verba] history: could not snapshot the recording: {e}");
+            None
+        }
+    }
 }
 
 /// Whether an entry may be written now. Secure Event Input means a password
@@ -124,16 +148,27 @@ pub async fn history_insert(
     if !may_store(crate::paste::secure_event_input_enabled()) {
         return Ok(None);
     }
-    let audio = if policy.save_audio { crate::audio::capture_wav_path(&app).ok() } else { None };
+    let capture = if policy.save_audio { crate::audio::capture_wav_path(&app).ok() } else { None };
     let handle = app.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
-        history_state(&handle)?.with(|db| {
-            let id = db.insert(&entry, audio.as_deref())?;
-            if let Err(e) = db.prune(now_ms(), policy.retention_days, policy.max_entries) {
-                eprintln!("[Verba] history: prune after insert failed: {e}");
-            }
-            Ok(id)
-        })
+        // Snapshot before waiting for the store (see `snapshot_audio`).
+        let snapshot = capture.and_then(|src| {
+            let dir = src.parent()?.to_path_buf();
+            snapshot_audio(&src, &dir)
+        });
+        let result = history_state(&handle).and_then(|state| {
+            state.with(|db| {
+                let id = db.insert(&entry, snapshot.as_deref())?;
+                if let Err(e) = db.prune(now_ms(), policy.retention_days, policy.max_entries) {
+                    eprintln!("[Verba] history: prune after insert failed: {e}");
+                }
+                Ok(id)
+            })
+        });
+        if let Some(p) = snapshot {
+            let _ = std::fs::remove_file(p);
+        }
+        result
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -516,11 +551,30 @@ mod tests {
 
     #[test]
     fn target_app_serializes_the_secure_input_flag() {
-        let t = TargetApp { bundle_id: "com.apple.Terminal".into(), name: None, secure_input: true };
+        let t = TargetApp { bundle_id: Some("com.apple.Terminal".into()), name: None, secure_input: true };
         assert_eq!(
             serde_json::to_string(&t).unwrap(),
             r#"{"bundleId":"com.apple.Terminal","name":null,"secureInput":true}"#
         );
+        let none = TargetApp { bundle_id: None, name: None, secure_input: true };
+        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"bundleId":null,"name":null,"secureInput":true}"#);
+    }
+
+    #[test]
+    fn the_audio_snapshot_is_unaffected_by_a_later_recording() {
+        let dir = std::env::temp_dir().join(format!("verba-snap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let capture = dir.join("verba-capture.wav");
+        std::fs::write(&capture, b"dictation one").unwrap();
+        let a = snapshot_audio(&capture, &dir).unwrap();
+        // the next dictation overwrites the capture file
+        std::fs::write(&capture, b"dictation two (password field)").unwrap();
+        let b = snapshot_audio(&capture, &dir).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"dictation one");
+        assert!(snapshot_audio(&dir.join("missing.wav"), &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

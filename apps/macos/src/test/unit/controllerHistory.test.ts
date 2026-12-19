@@ -173,7 +173,7 @@ suite('DictationController history (VERBA-13)', () => {
 		assert.strictEqual(deps.delivery.paste.callCount, 2);
 	});
 
-	test('a stalled or failing target read never holds up stop_capture; entry has no app', async () => {
+	test('a stalled or failing target read never holds up stop_capture, and records nothing (Secure Input unknown)', async () => {
 		for (const captureTarget of [
 			sinon.stub().returns(new Promise<TargetApp | null>(() => {})),
 			sinon.stub().rejects(new Error('ipc')),
@@ -182,10 +182,16 @@ suite('DictationController history (VERBA-13)', () => {
 			const deps = depsWithHistory(history);
 			await dictate(new DictationController(deps as unknown as ControllerDeps));
 			assert.ok((deps.invoke as unknown as sinon.SinonStub).calledWith('stop_capture'));
-			const e = recorded(history);
-			assert.strictEqual(e.targetBundleId, null);
-			assert.strictEqual(e.targetAppName, null);
+			assert.strictEqual(deps.delivery.paste.called, true, 'the dictation itself is unaffected');
+			assert.strictEqual(history.record.called, false);
 		}
+	});
+
+	test('no usable app in front (Verba, no bundle id) but Secure Input on: nothing recorded', async () => {
+		const history = historyFake({ bundleId: null, name: null, secureInput: true });
+		const deps = depsWithHistory(history);
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.strictEqual(history.record.called, false);
 	});
 
 	test('Verba frontmost at stop + key prompt: focus counts as lost, transcript shown, not pasted (N4)', async () => {
@@ -193,7 +199,7 @@ suite('DictationController history (VERBA-13)', () => {
 		// target read yields null, and VERBA-41's capture reads Verba (null pid).
 		const { ports } = createFakePromptPorts({ targetPid: null, autoAnswer: 'dg-key' });
 		const prompts = new KeyPromptCoordinator(ports);
-		const deps = depsWithHistory(historyFake(null));
+		const deps = depsWithHistory(historyFake({ bundleId: null, name: null, secureInput: false }));
 		const deepgram = {
 			...deps.deepgram,
 			prepareApiKey: async (signal?: AbortSignal) => { await prompts.request('Deepgram API key', signal); },

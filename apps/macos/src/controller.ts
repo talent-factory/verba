@@ -362,6 +362,7 @@ export class DictationController {
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
 		let historyEntry: HistoryEntryInput | null = null;
+		/** Secure Input was on at stop, or its state is unknown: keep no entry. */
 		let historyTargetSecure = false;
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
@@ -381,7 +382,9 @@ export class DictationController {
 			// reason as above; bounded and never rejecting, so it can't hold up
 			// `stop_capture`.
 			const target = await this.captureHistoryTarget();
-			historyTargetSecure = target?.secureInput === true;
+			// A failed or stalled read leaves the Secure Input state unknown:
+			// privacy first (N5), no entry rather than a possible password.
+			historyTargetSecure = target === null || target.secureInput;
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —

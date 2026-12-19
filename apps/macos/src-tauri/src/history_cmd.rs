@@ -44,6 +44,9 @@ pub struct HistoryPolicy {
 pub struct TargetApp {
     pub bundle_id: String,
     pub name: Option<String>,
+    /// Secure Event Input was on when the app was read (often a password
+    /// field): the controller then keeps no history entry for this dictation.
+    pub secure_input: bool,
 }
 
 /// The managed store; an error (not a panic) if setup has not managed it yet.
@@ -71,18 +74,31 @@ pub fn frontmost_app_info() -> Option<TargetApp> {
         }
         let bundle_id = app.bundleIdentifier()?.to_string();
         let name = app.localizedName().map(|n| n.to_string());
-        Some(TargetApp { bundle_id, name })
+        let secure_input = crate::paste::secure_event_input_enabled();
+        Some(TargetApp { bundle_id, name, secure_input })
     })
 }
 
+/// Whether an entry may be written now. Secure Event Input means a password
+/// field (or Secure Keyboard Entry) is in front: never keep that text,
+/// whatever the delivery path was (VERBA-13, N5). Checked here as a second,
+/// independent gate next to the controller's check at recording stop.
+fn may_store(secure_input_now: bool) -> bool {
+    !secure_input_now
+}
+
 /// Stores a finished dictation, then applies retention. With
-/// `policy.save_audio`, the current capture WAV is copied along.
+/// `policy.save_audio`, the current capture WAV is copied along. Returns
+/// `None` (nothing stored, no audio copied) while Secure Event Input is on.
 #[tauri::command]
 pub async fn history_insert(
     app: AppHandle,
     entry: NewEntry,
     policy: HistoryPolicy,
-) -> Result<i64, String> {
+) -> Result<Option<i64>, String> {
+    if !may_store(crate::paste::secure_event_input_enabled()) {
+        return Ok(None);
+    }
     let audio = if policy.save_audio { crate::audio::capture_wav_path(&app).ok() } else { None };
     let handle = app.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
@@ -97,7 +113,7 @@ pub async fn history_insert(
     .await
     .map_err(|e| e.to_string())??;
     let _ = app.emit(EVENT_CHANGED, ());
-    Ok(id)
+    Ok(Some(id))
 }
 
 #[tauri::command]
@@ -367,6 +383,21 @@ mod tests {
     fn paste_error_propagates() {
         let mut f = Fake { paste_result: None, ..ready() };
         assert!(reinsert(&mut f, "hi", Some(1)).is_err());
+    }
+
+    #[test]
+    fn nothing_is_stored_while_secure_input_is_on() {
+        assert!(!may_store(true));
+        assert!(may_store(false));
+    }
+
+    #[test]
+    fn target_app_serializes_the_secure_input_flag() {
+        let t = TargetApp { bundle_id: "com.apple.Terminal".into(), name: None, secure_input: true };
+        assert_eq!(
+            serde_json::to_string(&t).unwrap(),
+            r#"{"bundleId":"com.apple.Terminal","name":null,"secureInput":true}"#
+        );
     }
 
     #[test]

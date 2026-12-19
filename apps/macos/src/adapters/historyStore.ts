@@ -23,7 +23,8 @@ export class TauriHistoryStore {
 	async record(entry: HistoryEntryInput): Promise<void> {
 		const cfg = this.config();
 		if (!cfg.enabled) { return; }
-		await this.invoke<number>('history_insert', { entry, policy: policyOf(cfg) });
+		// Resolves `null` when Rust refused the entry (Secure Input on at write time).
+		await this.invoke<number | null>('history_insert', { entry, policy: policyOf(cfg) });
 	}
 
 	/** Applies retention now (startup, config change). */

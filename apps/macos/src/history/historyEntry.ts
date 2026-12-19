@@ -20,6 +20,8 @@ export type HistoryDelivery = 'pasted' | 'herdr' | 'not-submitted' | 'shown' | '
 export interface TargetApp {
 	bundleId: string;
 	name: string | null;
+	/** Secure Event Input was on when the app was read (often a password field). */
+	secureInput: boolean;
 }
 
 /** A new entry as the controller reports it (→ `history_insert`). */

@@ -52,7 +52,7 @@ WHERE entries_fts MATCH '"glossar"' ORDER BY h.created_at DESC LIMIT 20;
 
 ## What is not stored
 
-- Dictations whose paste was blocked by Secure Event Input (often a password field).
+- Dictations made while Secure Event Input was on (often a password field, or Terminal's Secure Keyboard Entry), checked when recording stops and again before writing.
 - Dictations without text (no speech, transcription failure).
 - With `history.enabled: false` nothing new is written.
 - Audio only with `history.saveAudio: true`.

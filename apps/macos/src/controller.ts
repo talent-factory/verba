@@ -125,8 +125,9 @@ export interface ControllerDeps {
 	 * Local dictation history (VERBA-13). `captureTarget` reads the app the user
 	 * dictates into when recording stops (bounded; `null` on failure);
 	 * `record` stores the finished dictation after delivery, bounded by
-	 * {@link historyTimeoutMs} so a stalled write can never hang the flow, and
-	 * never with a Secure-Input outcome. Optional (tests, history unavailable).
+	 * {@link historyTimeoutMs} so a stalled write can never hang the flow. Never
+	 * called when Secure Input was on at stop or blocked the paste (often a
+	 * password field). Optional (tests, history unavailable).
 	 */
 	history?: {
 		captureTarget(): Promise<TargetApp | null>;
@@ -361,6 +362,7 @@ export class DictationController {
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
 		let historyEntry: HistoryEntryInput | null = null;
+		let historyTargetSecure = false;
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
@@ -379,6 +381,7 @@ export class DictationController {
 			// reason as above; bounded and never rejecting, so it can't hold up
 			// `stop_capture`.
 			const target = await this.captureHistoryTarget();
+			historyTargetSecure = target?.secureInput === true;
 			const wavPath = await this.stopCaptureWithTimeout();
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
@@ -538,7 +541,10 @@ export class DictationController {
 		} finally {
 			// Before the heartbeat stops: the IPC reply must still reach the hidden
 			// WebView. Bounded, never throws.
-			if (historyEntry) { await this.recordHistory(historyEntry); }
+			// Secure Input when recording stopped means a password field was the
+			// target: keep nothing, whatever the delivery path (Rust checks again
+			// at write time).
+			if (historyEntry && !historyTargetSecure) { await this.recordHistory(historyEntry); }
 			// Flow done — stop the heartbeat so it doesn't tick while idle.
 			this.deps.setDictationActive?.(false);
 			if (this.pendingHudMessage) {

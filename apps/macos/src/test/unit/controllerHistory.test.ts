@@ -7,7 +7,7 @@ import { KeyPromptCoordinator } from '../../keyPrompt';
 import { createDeps } from './controller.test';
 import { createFakePromptPorts } from './fakeKeyPromptPorts';
 
-const TEXTEDIT: TargetApp = { bundleId: 'com.apple.TextEdit', name: 'TextEdit' };
+const TEXTEDIT: TargetApp = { bundleId: 'com.apple.TextEdit', name: 'TextEdit', secureInput: false };
 
 function historyFake(target: TargetApp | null = TEXTEDIT) {
 	return {
@@ -93,6 +93,22 @@ suite('DictationController history (VERBA-13)', () => {
 		deps.delivery.paste = sinon.stub().resolves('secure-input');
 		await dictate(new DictationController(deps as unknown as ControllerDeps));
 		assert.strictEqual(deps.history.record.called, false);
+	});
+
+	test('Secure Input on at recording stop: nothing recorded on any delivery path', async () => {
+		const secureTarget: TargetApp = { ...TEXTEDIT, secureInput: true };
+		const paths: ((d: ReturnType<typeof depsWithHistory>) => void)[] = [
+			() => {}, // paste succeeds anyway
+			(d) => { d.delivery.hasAccessibility = sinon.stub().resolves(false); }, // shown
+			(d) => { d.delivery.paste = sinon.stub().rejects(new Error('broke')); }, // failed
+			(d) => { d.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'p1' }); }, // herdr
+		];
+		for (const path of paths) {
+			const deps = depsWithHistory(historyFake(secureTarget));
+			path(deps);
+			await dictate(new DictationController(deps as unknown as ControllerDeps));
+			assert.strictEqual(deps.history.record.called, false);
+		}
 	});
 
 	test('a failed delivery is recorded as failed (the text is not lost)', async () => {

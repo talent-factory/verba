@@ -13,8 +13,17 @@
 //! - **Node lookup.** A Finder-launched app has no shell `PATH`: `mcp.nodePath`,
 //!   then the path baked in at build time (`VERBA_MCP_NODE`, set by the
 //!   `just macos-*` recipes), then the Homebrew locations.
-//! - **Restarts.** Exit code 3 (port in use, e.g. a standalone verba-mcp) is not
-//!   restarted; other exits at most [`MAX_RESTARTS`] times per [`RESTART_WINDOW`].
+//! - **Trusted files only.** `node` and `cli.js` receive the API keys and run
+//!   with Verba's TCC grants (a child counts as the app). Each must be owned by
+//!   root or the user, and neither it nor any parent directory may be writable
+//!   by other users ([`untrusted_reason`]). This keeps out other accounts; it
+//!   does not stop a process of the same user, which can write the user's own
+//!   files (a bundled, signed server is the follow-up for that).
+//! - **Restarts.** Exit code 3 (port in use) is retried [`PORT_RETRIES`] times
+//!   [`PORT_RETRY_DELAY`] apart, because after "Verba neu starten" the old
+//!   instance's child frees the port only when it sees EOF; then it gives up (a
+//!   standalone verba-mcp holds the port). Other exits are restarted at most
+//!   [`MAX_RESTARTS`] times per [`RESTART_WINDOW`].
 //! - **Logs.** The child's stderr (may contain transcript excerpts) goes to
 //!   `<app log dir>/mcp.log`, mode 0600.
 
@@ -33,6 +42,12 @@ pub const DEFAULT_PORT: u16 = 7311;
 pub const EXIT_PORT_IN_USE: i32 = 3;
 pub const MAX_RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
+/// Port-in-use retries before giving up (covers the restart overlap).
+pub const PORT_RETRIES: usize = 5;
+pub const PORT_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// Group `admin`: may write e.g. `/opt/homebrew/bin` (mode 775) but can use sudo
+/// anyway, so its write access is no escalation.
+const ADMIN_GID: u32 = 80;
 const MIN_NODE_MAJOR: u32 = 20;
 const FALLBACK_NODES: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
 /// Minimal `PATH` for the child; verba-mcp calls its tools by absolute path.
@@ -178,18 +193,73 @@ pub fn key_payload(deepgram: Option<&str>, anthropic: Option<&str>) -> String {
     format!("{}\n", serde_json::Value::Object(obj))
 }
 
+/// Why one file or directory must not be trusted, from its owner, group and
+/// mode; `None` if it may. `my_uid` = the app's user.
+pub fn entry_problem(owner: u32, gid: u32, mode: u32, my_uid: u32) -> Option<&'static str> {
+    if owner != 0 && owner != my_uid {
+        return Some("is owned by another user");
+    }
+    if mode & 0o002 != 0 {
+        return Some("is writable by every user");
+    }
+    if mode & 0o020 != 0 && gid != 0 && gid != ADMIN_GID {
+        return Some("is writable by its group");
+    }
+    None
+}
+
+/// Why `path` must not receive the keys, or `None` if it may: the file (after
+/// resolving symlinks) and every parent directory pass [`entry_problem`].
+pub fn untrusted_reason(path: &Path, my_uid: u32) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let real = match std::fs::canonicalize(path) {
+        Ok(r) => r,
+        Err(e) => return Some(format!("{} cannot be resolved: {e}", path.display())),
+    };
+    for p in real.ancestors() {
+        match std::fs::metadata(p) {
+            Ok(m) => {
+                if let Some(problem) = entry_problem(m.uid(), m.gid(), m.mode(), my_uid) {
+                    return Some(format!("{} {problem}", p.display()));
+                }
+            }
+            Err(e) => return Some(format!("{} cannot be checked: {e}", p.display())),
+        }
+    }
+    None
+}
+
+fn current_uid() -> u32 {
+    extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: getuid(2) takes no arguments, cannot fail and touches no memory.
+    unsafe { getuid() }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Restart(Duration),
+    /// Port taken; try again after the delay (the old child may still hold it).
+    PortRetry(Duration),
     PortInUse,
     TooManyRestarts,
 }
 
 /// What to do after the child exited. `recent_restarts` = restarts within
-/// [`RESTART_WINDOW`] before this exit.
-pub fn restart_decision(exit_code: Option<i32>, recent_restarts: usize) -> Decision {
+/// [`RESTART_WINDOW`] before this exit; `port_retries` = consecutive port-in-use
+/// exits already retried.
+pub fn restart_decision(
+    exit_code: Option<i32>,
+    recent_restarts: usize,
+    port_retries: usize,
+) -> Decision {
     if exit_code == Some(EXIT_PORT_IN_USE) {
-        return Decision::PortInUse;
+        return if port_retries < PORT_RETRIES {
+            Decision::PortRetry(PORT_RETRY_DELAY)
+        } else {
+            Decision::PortInUse
+        };
     }
     if recent_restarts >= MAX_RESTARTS {
         return Decision::TooManyRestarts;
@@ -252,6 +322,7 @@ pub fn start(app: AppHandle) {
 
 fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
     let mut log_file = log_dir.as_deref().and_then(|d| open_log(d).ok());
+    let uid = current_uid();
     let env = child_env(
         std::env::var_os("HOME"),
         std::env::var_os("XDG_CONFIG_HOME"),
@@ -269,6 +340,12 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
                 if config.node_path.as_deref() == Some(p) {
                     rejected.push(format!("mcp.nodePath {} does not exist", p.display()));
                 }
+                return false;
+            }
+            // Checked before running it: even `--version` would run it with
+            // Verba's grants.
+            if let Some(reason) = untrusted_reason(p, uid) {
+                rejected.push(format!("{} not trusted: {reason}", p.display()));
                 return false;
             }
             let ok = node_version_ok(p, &env);
@@ -301,13 +378,28 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         config.server_path.as_deref(),
         Some(BAKED_SERVER),
         &[],
-        |p| p.is_file(),
+        |p| {
+            if !p.is_file() {
+                return false;
+            }
+            match untrusted_reason(p, uid) {
+                Some(reason) => {
+                    log(
+                        &mut log_file,
+                        &format!("{} not trusted: {reason}; skipped", p.display()),
+                    );
+                    false
+                }
+                None => true,
+            }
+        },
     ) else {
         log(&mut log_file, "packages/mcp/dist/cli.js not found; run `npm run compile:mcp` or set mcp.serverPath (verba-mcp not started)");
         return;
     };
 
     let mut restarts: Vec<Instant> = Vec::new();
+    let mut port_retries = 0;
     loop {
         let deepgram = read_key(
             ["VERBA_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"],
@@ -368,12 +460,25 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
 
         let now = Instant::now();
         restarts.retain(|t| now.duration_since(*t) < RESTART_WINDOW);
-        match restart_decision(code, restarts.len()) {
+        match restart_decision(code, restarts.len(), port_retries) {
+            Decision::PortRetry(delay) => {
+                port_retries += 1;
+                log(
+                    &mut log_file,
+                    &format!(
+                        "port {} is in use; retry {port_retries}/{PORT_RETRIES} in {}s",
+                        config.port,
+                        delay.as_secs()
+                    ),
+                );
+                std::thread::sleep(delay);
+                continue;
+            }
             Decision::PortInUse => {
                 log(
                     &mut log_file,
                     &format!(
-                        "port {} is in use (is a standalone verba-mcp running?); not restarting",
+                        "port {} is still in use after {PORT_RETRIES} retries (is a standalone verba-mcp running?); not restarting",
                         config.port
                     ),
                 );
@@ -384,6 +489,7 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
                 return;
             }
             Decision::Restart(delay) => {
+                port_retries = 0;
                 log(
                     &mut log_file,
                     &format!(
@@ -568,21 +674,90 @@ mod tests {
     #[test]
     fn restart_decision_respects_port_in_use_and_the_limit() {
         assert_eq!(
-            restart_decision(Some(EXIT_PORT_IN_USE), 0),
+            restart_decision(Some(EXIT_PORT_IN_USE), 0, 0),
+            Decision::PortRetry(PORT_RETRY_DELAY)
+        );
+        assert_eq!(
+            restart_decision(Some(EXIT_PORT_IN_USE), MAX_RESTARTS, PORT_RETRIES - 1),
+            Decision::PortRetry(PORT_RETRY_DELAY),
+            "port retries do not use up the crash-restart budget"
+        );
+        assert_eq!(
+            restart_decision(Some(EXIT_PORT_IN_USE), 0, PORT_RETRIES),
             Decision::PortInUse
         );
         assert_eq!(
-            restart_decision(Some(1), 0),
+            restart_decision(Some(1), 0, 0),
             Decision::Restart(Duration::from_secs(1))
         );
         assert_eq!(
-            restart_decision(None, 2),
+            restart_decision(None, 2, 0),
             Decision::Restart(Duration::from_secs(4))
         );
         assert_eq!(
-            restart_decision(Some(1), MAX_RESTARTS),
+            restart_decision(Some(1), MAX_RESTARTS, 0),
             Decision::TooManyRestarts
         );
+    }
+
+    #[test]
+    fn entry_problem_allows_root_and_own_files_without_foreign_write_access() {
+        let me = 501;
+        assert_eq!(entry_problem(me, 20, 0o100755, me), None);
+        assert_eq!(entry_problem(0, 0, 0o40755, me), None);
+        assert_eq!(entry_problem(0, 0, 0o40775, me), None, "group wheel");
+        assert_eq!(
+            entry_problem(me, ADMIN_GID, 0o40775, me),
+            None,
+            "Homebrew's admin-writable bin"
+        );
+        assert!(
+            entry_problem(502, 20, 0o100755, me).is_some(),
+            "foreign owner"
+        );
+        assert!(
+            entry_problem(me, 20, 0o100777, me).is_some(),
+            "world-writable"
+        );
+        assert!(
+            entry_problem(0, 0, 0o41777, me).is_some(),
+            "world-writable even with sticky bit (/tmp)"
+        );
+        assert!(
+            entry_problem(me, 20, 0o100775, me).is_some(),
+            "writable by group staff"
+        );
+    }
+
+    #[test]
+    fn untrusted_reason_checks_the_file_and_its_parents() {
+        let uid = current_uid();
+        let dir = std::env::temp_dir().join(format!("verba-mcp-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("cli.js");
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(untrusted_reason(&file, uid), None);
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(untrusted_reason(&file, uid).unwrap().contains("every user"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            untrusted_reason(&file, uid).is_some(),
+            "a world-writable parent"
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A symlink is judged by its target.
+        let link = dir.join("link.js");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(untrusted_reason(&link, uid), None);
+        assert!(untrusted_reason(&dir.join("missing.js"), uid).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

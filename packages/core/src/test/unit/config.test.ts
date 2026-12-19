@@ -10,6 +10,7 @@ import {
 	isLanguageCode,
 	toLanguageCode,
 	resolveTemplateOutputLanguage,
+	parseMenuShortcut,
 	type ResolvedConfig,
 } from '../../config';
 import type { ConfigProvider } from '../../adapters';
@@ -288,5 +289,60 @@ suite('language code validation', () => {
 		// ...but the ## Ziel header stays mandatory even then (UAT regression: the
 		// LLM must not collapse a short command to a bare line without the header).
 		assert.ok(/mandatory/i.test(p), 'makes the ## Ziel header mandatory even for short requests');
+	});
+});
+
+suite('shortcuts.openMenu (VERBA-46)', () => {
+	const DEFAULT = { kind: 'accelerator', accelerator: 'Control+Alt+M' };
+	const CTRL_ALT_CMD = { kind: 'modifiers', modifiers: ['control', 'option', 'command'] };
+
+	test('defaults to Control + Option + M', () => {
+		const cfg = resolve({});
+		assert.deepStrictEqual(cfg.shortcuts, { openMenu: DEFAULT });
+	});
+
+	test('null or an empty string switches it off', () => {
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: null } }).shortcuts, { openMenu: null });
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: '  ' } }).shortcuts, { openMenu: null });
+	});
+
+	test('an invalid value falls back to the default and is reported', () => {
+		for (const bad of ['Cmd', 'Ctrl+Alt+D', 'Hyper+X', 42, 'Ctrl+Alt+M+N']) {
+			const s = resolve({ shortcuts: { openMenu: bad } }).shortcuts;
+			assert.deepStrictEqual(s.openMenu, DEFAULT, `fallback for ${JSON.stringify(bad)}`);
+			assert.strictEqual(s.openMenuInvalid, JSON.stringify(bad));
+		}
+	});
+
+	test('a valid value is used and not reported', () => {
+		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+Cmd' } }).shortcuts;
+		assert.deepStrictEqual(s, { openMenu: CTRL_ALT_CMD });
+	});
+
+	test('parses modifier-only combinations in any spelling and order', () => {
+		for (const raw of ['Ctrl+Alt+Cmd', 'command + option + control', '⌃⌥⌘', 'CTRL+OPT+SUPER']) {
+			assert.deepStrictEqual(parseMenuShortcut(raw), CTRL_ALT_CMD, raw);
+		}
+		assert.deepStrictEqual(parseMenuShortcut('Shift+Cmd'), { kind: 'modifiers', modifiers: ['shift', 'command'] });
+	});
+
+	test('parses classic shortcuts into the plugin format', () => {
+		assert.deepStrictEqual(parseMenuShortcut('cmd+alt+shift+m'), { kind: 'accelerator', accelerator: 'Alt+Shift+Command+M' });
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+F5'), { kind: 'accelerator', accelerator: 'Control+F5' });
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+Space'), { kind: 'accelerator', accelerator: 'Control+Space' });
+		// Ctrl+Alt+D with an extra modifier is a different shortcut.
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+Alt+Shift+D'), { kind: 'accelerator', accelerator: 'Control+Alt+Shift+D' });
+	});
+
+	test('rejects single modifiers, Shift-only keys, typos and the dictation hotkey', () => {
+		for (const raw of [
+			'Cmd', '⌘', 'M', 'Shift+M', 'Ctrl+Ctrl+Alt', 'Ctrl+M+Alt', 'Ctrl+Enter', 'Ctrl++M', 'control+option+d', 'Ctrl+F25',
+			// Would take over paste/copy/quit in every app (and Verba's own ⌘V), or typed characters.
+			'Cmd+V', 'Cmd+Shift+K', 'Alt+M', 'Alt+Shift+F5',
+			// The dictation hotkey's modifiers: its D may never reach the tap.
+			'Ctrl+Alt', '⌃⌥',
+		]) {
+			assert.strictEqual(parseMenuShortcut(raw), undefined, raw);
+		}
 	});
 });

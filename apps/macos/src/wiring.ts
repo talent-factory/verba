@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -47,6 +47,10 @@ export async function createDictationController(): Promise<{
 	controller: DictationController;
 	reloadConfig: () => Promise<void>;
 	notifier: TauriNotifier;
+	/** The live config's `shortcuts` section (VERBA-46), re-read after every reload. */
+	shortcuts: () => ShortcutsConfig;
+	/** The live `activation.holdThresholdMs` (VERBA-46: a right-⌘/⌥ held that long may record, so no menu). */
+	holdThresholdMs: () => number;
 }> {
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
@@ -202,5 +206,11 @@ export async function createDictationController(): Promise<{
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
 	});
 
-	return { controller, reloadConfig, notifier };
+	return {
+		controller,
+		reloadConfig,
+		notifier,
+		shortcuts: () => configState.current.shortcuts,
+		holdThresholdMs: () => configState.current.activation.holdThresholdMs,
+	};
 }

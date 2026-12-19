@@ -27,6 +27,7 @@ suite('cleanupContextFor outputLanguage', () => {
 			agentMarkers: [],
 			terminalApps: [],
 			editorApps: [],
+			shortcuts: { openMenu: null },
 		};
 	}
 
@@ -72,6 +73,7 @@ suite('templateForSurface + override', () => {
 			glossary: [], expansions: [], templates: [active, agent], activeTemplate: active,
 			activation: { mode: 'push-to-talk', insertKey: 'right-command', submitKey: 'right-option', holdThresholdMs: 200 },
 			agentMarkers: [], terminalApps: [], editorApps: [],
+			shortcuts: { openMenu: null },
 		};
 	}
 

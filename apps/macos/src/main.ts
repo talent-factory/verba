@@ -1,14 +1,31 @@
-import { register } from '@tauri-apps/plugin-global-shortcut';
+import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { createDictationController } from './wiring';
+import { MenuShortcutBinding } from './menuShortcut';
 import type { PttRelease } from './controller';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier } = await createDictationController();
-	void listen('config:changed', () => { void reloadConfig(); });
+	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs } = await createDictationController();
+	// Opens the tray menu from the keyboard (VERBA-46, `shortcuts.openMenu`):
+	// a modifier-only combination is detected by the Rust event tap, a classic
+	// shortcut is registered here. Independent of the dictation hotkey below.
+	const menuShortcut = new MenuShortcutBinding({
+		setModifiers: (modifiers) => invoke<void>('set_menu_shortcut', { modifiers, holdThresholdMs: holdThresholdMs() }),
+		register: (accelerator, onPress) => register(accelerator, (event) => {
+			if (event.state === 'Pressed') { onPress(); }
+		}),
+		unregister: (accelerator) => unregister(accelerator),
+		openMenu: () => invoke<void>('open_tray_menu'),
+		warn: (message) => notifier.warn(message),
+	});
+	void menuShortcut.apply(shortcuts());
+	void listen('config:changed', () => {
+		void reloadConfig().then(() => menuShortcut.apply(shortcuts()));
+	});
 	// The tray (Rust) emits this when it can't persist a settings change; on an
 	// Accessory app stderr/console are invisible, so relay it to a notification.
 	void listen<string>('config:error', (event) => { notifier.error(`Verba: ${event.payload}`); });

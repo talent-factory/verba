@@ -32,7 +32,13 @@ Besides `Ctrl+Alt+D`, the **right Command** key (insert) and the **right Option*
 
 ## The Tray Menu
 
-Click the Verba icon in the menu bar to open the tray menu:
+Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Control + ⌥ Option + M**, which opens the same menu from the keyboard. Use the arrow keys and Return to pick an entry, Esc to close it.
+
+- **While recording** the menu opens as well; the recording keeps running. Esc that closes a menu opened with the shortcut does not discard the recording. (A menu opened by *clicking* the icon is not tracked: Esc there still discards a running recording.)
+- **Pressing the shortcut again while the menu is open** does not open it a second time.
+- **If the shortcut cannot be registered** (for example because it is already taken), Verba shows a warning and the shortcut stays inactive; pick another one.
+- **Change or switch it off** with `shortcuts.openMenu` in `~/.config/verba/config.json` — another classic shortcut (`"Ctrl+Alt+K"`, `"Cmd+Alt+M"`), a modifier-only combination (`"Ctrl+Alt+Cmd"`) or `null` to switch it off. See [Configuration](configuration.md).
+- **Modifier-only combinations** such as `"Ctrl+Alt+Cmd"` open the menu on release, and only for a clean press: all modifiers down together, no other key, modifier (Shift, Fn), mouse button, drag or scroll — so ⌃⌥⌘ + X of another app never opens it — and never under Secure Input. Right ⌘ / right ⌥ in such a combination never start or stop a toggle recording; if you hold one *alone* longer than the push-to-talk threshold (`activation.holdThresholdMs`, 200 ms) before adding the other keys, the menu stays closed (a push-to-talk recording may already run, and its paste would land in the menu).
 
 | Item | Purpose |
 |------|---------|

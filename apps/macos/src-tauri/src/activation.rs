@@ -368,6 +368,7 @@ pub(crate) fn start(app: AppHandle) {
                     // press made before the reset still ends a held recording
                     // (chorded `Up`, see `step`).
                     tracker.store(TrackerState::default().encode(), Ordering::Relaxed);
+                    crate::menu_shortcut::reset();
                     return CallbackResult::Keep;
                 }
                 let input = match etype {
@@ -402,11 +403,20 @@ pub(crate) fn start(app: AppHandle) {
                     | CGEventType::ScrollWheel => TapInput::Pointer,
                     _ => return CallbackResult::Keep,
                 };
+                // Modifier-only menu shortcut (VERBA-46): its own tracker on the
+                // same inputs; independent of the push-to-talk state below.
+                crate::menu_shortcut::observe(&handler_app, input);
                 // The callback only ever runs on this tap thread, so a plain
                 // load/store pair cannot race; the atomic just makes the state
                 // usable from an `Fn` closure without a lock.
-                let (next, ev) = step(TrackerState::decode(tracker.load(Ordering::Relaxed)), input);
+                let prev = TrackerState::decode(tracker.load(Ordering::Relaxed));
+                let (next, ev) = step(prev, input);
                 tracker.store(next.encode(), Ordering::Relaxed);
+                // A clean right-⌘/⌥ press that turns into ⌃⌥⌘ only after the
+                // hold threshold may already record: no menu then (VERBA-46).
+                if let (Some(PttEvent::Chord), TapInput::Flags { now_ms, .. }) = (&ev, input) {
+                    crate::menu_shortcut::ptt_chorded_after_ms(now_ms.saturating_sub(prev.down_ms));
+                }
                 match ev {
                     Some(PttEvent::Down { intent, chorded }) => {
                         let _ = handler_app.emit("ptt:down", PttDownPayload { intent: intent.as_str(), chorded });
@@ -424,6 +434,8 @@ pub(crate) fn start(app: AppHandle) {
                             PttUpPayload { intent: intent.as_str(), chorded, secure_input, held_ms },
                         );
                     }
+                    // Esc that closes a menu Verba opened is not a cancel.
+                    Some(PttEvent::Escape) if crate::menu_shortcut::menu_open() => {}
                     Some(PttEvent::Escape) => {
                         let _ = handler_app.emit("verba:escape", ());
                     }

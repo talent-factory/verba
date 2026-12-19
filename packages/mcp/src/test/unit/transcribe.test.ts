@@ -3,7 +3,7 @@ import * as assert from 'assert';
 import { ANTHROPIC_API_KEY_STORAGE_KEY, NoSpeechError, ObjectConfigProvider, resolveConfig, type ResolvedConfig } from '@verba/core';
 
 import { ReadOnlySecretStore, staticKeySource, type KeySource } from '../../secrets';
-import { McpCleanupService, resolveTemplate, TRANSCRIBE_MS_PER_MIB, TRANSCRIBE_TIMEOUT_MS, transcribeAudio, transcribeTimeoutFor, type Cleanup, type Transcriber } from '../../transcribe';
+import { cleanupLanguage, McpCleanupService, resolveTemplate, TRANSCRIBE_MS_PER_MIB, TRANSCRIBE_TIMEOUT_MS, transcribeAudio, transcribeTimeoutFor, type Cleanup, type Transcriber } from '../../transcribe';
 
 const cfg = (raw: Record<string, unknown> = {}): ResolvedConfig => resolveConfig(new ObjectConfigProvider(raw));
 
@@ -59,6 +59,51 @@ suite('transcribeAudio', () => {
 		await transcribeAudio({ file: '/a.wav', language: 'en' }, { config, glossary: [], transcriber: transcriber('t', 'en'), cleanup: c });
 		await transcribeAudio({ file: '/a.wav', language: 'multi' }, { config, glossary: [], transcriber: transcriber('t', 'fr'), cleanup: c });
 		assert.deepStrictEqual(seen, ['de', 'en', 'fr']);
+	});
+
+	test('cleanupLanguage keeps detection for multi/auto and only passes codes core accepts', () => {
+		assert.strictEqual(cleanupLanguage('auto', 'en'), 'en');
+		assert.strictEqual(cleanupLanguage('multi', undefined), undefined);
+		assert.strictEqual(cleanupLanguage('en-US', 'de'), 'en-US');
+		assert.strictEqual(cleanupLanguage('es-419', 'es'), 'es');
+		assert.strictEqual(cleanupLanguage('zh-Hant-TW', 'zh'), 'zh');
+	});
+
+	test('regional and script subtags are accepted as transcription language', async () => {
+		for (const language of ['es-419', 'zh-Hant-TW']) {
+			const t = transcriber();
+			await transcribeAudio({ file: '/a.wav', language }, { config: cfg(), glossary: [], transcriber: t, cleanup: cleanup() });
+			assert.strictEqual(t.language, language);
+		}
+	});
+
+	test('keys are read before any timer starts; a slow Keychain answer is no API timeout', async () => {
+		const t = transcriber();
+		const c = cleanup();
+		const r = await transcribeAudio({ file: '/a.wav' }, {
+			config: cfg(), glossary: [], transcriber: t, cleanup: c,
+			transcribeTimeoutMs: 20, cleanupTimeoutMs: 20,
+			prepareKeys: async (names) => { await new Promise((res) => setTimeout(res, 60)); return new Set(names); },
+		});
+		assert.strictEqual(r.cleaned, true);
+		assert.deepStrictEqual(r.warnings, []);
+	});
+
+	test('a missing Deepgram key fails before transcribing; a missing Anthropic key skips cleanup', async () => {
+		const t = transcriber();
+		await assert.rejects(
+			transcribeAudio({ file: '/a.wav' }, { config: cfg(), glossary: [], transcriber: t, cleanup: cleanup(), prepareKeys: async () => new Set() }),
+			/Deepgram API key not configured/,
+		);
+		assert.strictEqual(t.calls, 0);
+		const c = cleanup();
+		const r = await transcribeAudio({ file: '/a.wav' }, {
+			config: cfg(), glossary: [], transcriber: transcriber(), cleanup: c,
+			prepareKeys: async () => new Set(['deepgram'] as const),
+		});
+		assert.strictEqual(r.cleaned, false);
+		assert.strictEqual(c.calls, 0);
+		assert.match(r.warnings.join(), /cleanup skipped.*Anthropic API key not configured/);
 	});
 
 	test('a named template is used; an unknown name fails with the list', async () => {

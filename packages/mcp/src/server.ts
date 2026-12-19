@@ -5,6 +5,7 @@ import type { LoadedConfig, ReadText } from './configFile';
 import { validateAudioFile } from './audioFile';
 import { loadGlossary } from './glossary';
 import type { HistoryReader } from './history';
+import type { KeyName } from './secrets';
 import { transcribeAudio, type Cleanup, type Transcriber } from './transcribe';
 
 export interface ServerDeps {
@@ -25,6 +26,8 @@ export interface ServerDeps {
 	validateAudio?: (input: string) => Promise<string>;
 	transcribeTimeoutMs?: number;
 	cleanupTimeoutMs?: number;
+	/** See `TranscribeDeps.prepareKeys`: reads keys before the timeouts start. */
+	prepareKeys?: (names: KeyName[]) => Promise<Set<KeyName>>;
 }
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -101,7 +104,7 @@ export function createServer(deps: ServerDeps): McpServer {
 				path: absolutePath.describe('Absolute path of the audio file (.wav, .mp3, .m4a, .mp4, .ogg, .opus, .flac, .webm; max 100 MB)'),
 				template: z.string().min(1).optional().describe('Template name (see verba_list_templates); default: the active template'),
 				cleanup: z.boolean().optional().describe('false returns the raw transcript without the Claude cleanup'),
-				language: z.string().min(1).optional().describe('Language of this audio, e.g. "de", "en-US" or "multi" (auto-detect); used for transcription and cleanup, overriding config.json'),
+				language: z.string().min(1).optional().describe('Language of this audio, e.g. "de", "en-US", or "multi"/"auto" (auto-detect); used for transcription and cleanup, overriding config.json'),
 				projectRoot: absolutePath.optional().describe('Project root whose .verba-glossary.json is added to the glossary'),
 			}),
 			annotations: { readOnlyHint: true, openWorldHint: true },
@@ -119,6 +122,7 @@ export function createServer(deps: ServerDeps): McpServer {
 					cleanup: deps.createCleanup(),
 					transcribeTimeoutMs: deps.transcribeTimeoutMs,
 					cleanupTimeoutMs: deps.cleanupTimeoutMs,
+					prepareKeys: deps.prepareKeys,
 				},
 			);
 			return { ...result, warnings: [...warnings, ...glossary.warnings, ...result.warnings] };

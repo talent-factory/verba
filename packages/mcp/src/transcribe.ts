@@ -4,12 +4,13 @@ import {
 	NoSpeechError,
 	type ResolvedConfig,
 	type Template,
+	isLanguageCode,
 	type TranscriptionBackend,
 } from '@verba/core';
 
 import { promises as fs } from 'node:fs';
 
-import { missingKeyMessage } from './secrets';
+import { missingKeyMessage, type KeyName } from './secrets';
 
 /** Base transcription timeout; grows with the file size (`transcribeTimeoutFor`). */
 export const TRANSCRIBE_TIMEOUT_MS = 60_000;
@@ -61,10 +62,33 @@ export interface TranscribeDeps {
 	cleanup: Cleanup;
 	transcribeTimeoutMs?: number;
 	cleanupTimeoutMs?: number;
+	/**
+	 * Reads the named keys before any timer starts and resolves the ones that
+	 * are available. With `--keychain` a read can wait for the user's answer to
+	 * the access dialog; inside the transcription/cleanup timeouts that wait
+	 * would count as an API timeout. The source caches what it read.
+	 */
+	prepareKeys?: (names: KeyName[]) => Promise<Set<KeyName>>;
 }
 
-/** Accepts `multi`, `auto` and ISO-639-like codes (`de`, `en-US`). */
-const LANGUAGE = /^(multi|auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?)$/;
+/** Accepts `multi`, `auto` and BCP-47-like codes (`de`, `en-US`, `es-419`, `zh-Hant-TW`). */
+const LANGUAGE = /^(multi|auto|[a-z]{2,3}(-[A-Za-z0-9]{1,8})*)$/;
+
+/**
+ * Language hint for the cleanup prompt: the agent's `language` when core
+ * accepts it as a code (else its primary subtag), Deepgram's detected language
+ * for `multi`/`auto`. Core drops anything that is not `isLanguageCode`.
+ */
+export function cleanupLanguage(requested: string, detected: string | undefined): string | undefined {
+	if (requested === 'multi' || requested === 'auto') {
+		return detected;
+	}
+	if (isLanguageCode(requested)) {
+		return requested;
+	}
+	const primary = requested.split('-')[0];
+	return isLanguageCode(primary) ? primary : detected;
+}
 
 /** Rejects after `ms` unless the promise settles first; aborts `controller` on timeout. */
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string, controller?: AbortController): Promise<T> {
@@ -123,6 +147,15 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	}
 	const template = req.cleanup === false ? undefined : resolveTemplate(config, req.template);
 
+	let anthropicMissing = false;
+	if (deps.prepareKeys) {
+		const have = await deps.prepareKeys(template ? ['deepgram', 'anthropic'] : ['deepgram']);
+		if (!have.has('deepgram')) {
+			throw new Error(missingKeyMessage('deepgram'));
+		}
+		anthropicMissing = !!template && !have.has('anthropic');
+	}
+
 	deps.transcriber.setLanguage(language);
 	let raw: string;
 	let detectedLanguage: string | undefined;
@@ -145,6 +178,16 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	if (!template) {
 		return { text: raw, rawTranscript: raw, cleaned: false, detectedLanguage, warnings: [] };
 	}
+	if (anthropicMissing) {
+		return {
+			text: raw,
+			rawTranscript: raw,
+			cleaned: false,
+			template: template.name,
+			detectedLanguage,
+			warnings: [`cleanup skipped, returning the raw transcript: ${missingKeyMessage('anthropic')}`],
+		};
+	}
 
 	deps.cleanup.setGlossary(deps.glossary);
 	deps.cleanup.setExpansions(config.expansions);
@@ -152,16 +195,12 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	if (req.language) {
 		// A fixed `language` in config.json stands for the user's own dictation
 		// language and replaces the detected one in the cleanup prompt. A language
-		// the agent names for this file is more specific: the cleanup must not be
-		// told the transcript is German when the agent said it is English.
-		if (req.language === 'multi') {
-			if (detectedLanguage) {
-				context.detectedLanguage = detectedLanguage;
-			} else {
-				delete context.detectedLanguage;
-			}
+		// the agent names for this file is more specific.
+		const hint = cleanupLanguage(req.language, detectedLanguage);
+		if (hint) {
+			context.detectedLanguage = hint;
 		} else {
-			context.detectedLanguage = req.language;
+			delete context.detectedLanguage;
 		}
 	}
 	const controller = new AbortController();

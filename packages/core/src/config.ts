@@ -56,8 +56,16 @@ export const AGENT_INSTRUCTION_TEMPLATE_NAME = 'Agent Instruction';
 /** The surface class the macOS host detects for the frontmost app. */
 export type SurfaceClass = 'generic' | 'editor' | 'agent';
 
-/** Activation model for the macOS host (push-to-talk vs. legacy toggle). */
-export type ActivationMode = 'push-to-talk' | 'toggle';
+/**
+ * Activation model for the macOS host's right-Command / right-Option keys
+ * (VERBA-11). `push-to-talk`: hold past `holdThresholdMs` to record, release to
+ * stop. `toggle`: a clean press (no other key/modifier/mouse button involved)
+ * starts recording, the next one stops it. `both`: a hold is push-to-talk, a
+ * short clean tap toggles. The `Control+Alt+D` hotkey toggles in every mode.
+ */
+export type ActivationMode = 'push-to-talk' | 'toggle' | 'both';
+
+const ACTIVATION_MODES: readonly ActivationMode[] = ['push-to-talk', 'toggle', 'both'];
 
 export interface ActivationConfig {
 	mode: ActivationMode;
@@ -75,7 +83,7 @@ export interface ActivationConfig {
 	 * is not yet supported.
 	 */
 	submitKey: string;
-	/** Minimum hold (ms) before a press starts recording; shorter presses are ignored. */
+	/** Minimum hold (ms) before a press starts push-to-talk recording; a shorter press is ignored (`push-to-talk`) or counts as a toggle tap (`both`). */
 	holdThresholdMs: number;
 }
 
@@ -204,7 +212,7 @@ export function resolveActiveTemplate(templates: Template[], name?: string): Tem
 }
 
 /**
- * Resolves the activation config (push-to-talk vs. toggle, keys, hold
+ * Resolves the activation config (push-to-talk / toggle / both, keys, hold
  * threshold). Falls back per-field to {@link DEFAULT_ACTIVATION} — a
  * partial/invalid `activation` block never invalidates the whole block, only
  * the offending field.
@@ -215,7 +223,7 @@ function resolveActivation(provider: ConfigProvider): ActivationConfig {
 	const rawSubmitKey = provider.get<unknown>('activation.submitKey', DEFAULT_ACTIVATION.submitKey);
 	const rawThreshold = provider.get<unknown>('activation.holdThresholdMs', DEFAULT_ACTIVATION.holdThresholdMs);
 	return {
-		mode: rawMode === 'toggle' ? 'toggle' : 'push-to-talk',
+		mode: ACTIVATION_MODES.includes(rawMode as ActivationMode) ? rawMode as ActivationMode : DEFAULT_ACTIVATION.mode,
 		insertKey: nonEmptyString(rawInsertKey) ? rawInsertKey.trim() : DEFAULT_ACTIVATION.insertKey,
 		submitKey: nonEmptyString(rawSubmitKey) ? rawSubmitKey.trim() : DEFAULT_ACTIVATION.submitKey,
 		holdThresholdMs: typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) && rawThreshold >= 0

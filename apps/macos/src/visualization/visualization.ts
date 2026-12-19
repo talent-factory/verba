@@ -11,10 +11,10 @@ type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
  */
 export function createVisualization(
 	invoke: Invoke = tauriInvoke,
-): { setState(state: DictationState): void; showMessage(message: HudMessage): void } {
+): { setState(state: DictationState, latched?: boolean): void; showMessage(message: HudMessage): void } {
 	return {
-		setState(state: DictationState): void {
-			const p = presentationFor(state);
+		setState(state: DictationState, latched = false): void {
+			const p = presentationFor(state, latched);
 			void invoke('set_tray_state', { state, tooltip: p.trayTooltip, title: p.trayTitle })
 				.catch((err) => console.warn('[Verba] set_tray_state failed:', err));
 			void invoke('set_hud_state', { state, label: p.hudLabel, icon: p.hudIcon, accent: p.hudAccent })

@@ -1,4 +1,4 @@
-import { DEFAULT_ACTIVATION, NoSpeechError, type CleanupService } from '@verba/core';
+import { DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupService } from '@verba/core';
 import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
@@ -9,7 +9,11 @@ export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promi
 /** Window-UI surface the controller drives (implemented by `ui.ts`). */
 export interface ControllerUi {
 	setPhase(text: string): void;
-	setState(state: DictationState): void;
+	/**
+	 * `latched` (only meaningful for `'recording'`): the recording keeps running
+	 * without a held key (toggle tap or the hotkey), so the HUD says how to stop.
+	 */
+	setState(state: DictationState, latched?: boolean): void;
 	showMessage(message: HudMessage): void;
 	showTranscript(text: string): Promise<void>;
 	showAccessibilityOnboarding(onOpenSettings: () => Promise<void>): Promise<void>;
@@ -113,6 +117,11 @@ export interface ControllerDeps {
 	delivery: DeliveryPorts;
 	/** Minimum hold before a press starts recording (default 200ms). */
 	holdThresholdMs?: number;
+	/**
+	 * Current `activation.mode` (VERBA-11), read on every key event so a tray
+	 * change applies live. Default: push-to-talk.
+	 */
+	activationMode?: () => ActivationMode;
 	/** Schedules `fn` after `ms`; returns a canceller. Injectable for tests. */
 	schedule?: (fn: () => void, ms: number) => () => void;
 	/**
@@ -139,6 +148,24 @@ export interface ControllerDeps {
 	};
 	/** Upper bound on each history call (default {@link DEFAULT_HISTORY_TIMEOUT_MS}). */
 	historyTimeoutMs?: number;
+}
+
+/** How a recording is held; see `DictationController.recordingSource`. */
+type RecordingSource = 'hold' | 'latched';
+
+/** A right-⌘ / right-⌥ release as reported by the event tap (`ptt:up`). */
+export interface PttRelease {
+	intent: Intent;
+	/** Another key, modifier or mouse button was involved: not a clean tap. */
+	chorded: boolean;
+	/** Secure Event Input was on at some point of the press, so a chord may have gone unseen. */
+	secureInput: boolean;
+	/**
+	 * How long the key was held, measured by the event tap. Decides hold vs.
+	 * tap in `both` mode: the arm timer runs in the hidden WebView and may
+	 * fire late. Unknown → the timer decides.
+	 */
+	heldMs?: number;
 }
 
 /** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
@@ -223,6 +250,18 @@ export class DictationController {
 	// so a release that races the async start is deferred, not dropped.
 	private startInFlight = false;
 	private pendingStop = false;
+	/** Esc arrived while a start was in flight: discard once it has started. */
+	private pendingCancel = false;
+	/**
+	 * How the running (or starting) recording is held: `hold` = a push-to-talk
+	 * key is down and its release stops it; `latched` = toggle tap or hotkey, a
+	 * clean tap (or the hotkey) stops it. `null` while not recording.
+	 */
+	private recordingSource: RecordingSource | null = null;
+	/** An Esc cancel is stopping the capture; no new recording may start yet. */
+	private cancelInFlight = false;
+	/** The current right-⌘/⌥ press began while not idle (see {@link handlePttDown}). */
+	private pressBeganBusy = false;
 	private pendingHudMessage: HudMessage | null = null;
 	private hudMessageTimer: (() => void) | null = null;
 	private readonly historyTimeoutMs: number;
@@ -249,7 +288,11 @@ export class DictationController {
 			this.hudMessageTimer = null;
 		}
 		this.state = state;
-		this.deps.ui.setState(state);
+		this.deps.ui.setState(state, state === 'recording' && this.recordingSource === 'latched');
+	}
+
+	private activationMode(): ActivationMode {
+		return this.deps.activationMode?.() ?? DEFAULT_ACTIVATION.mode;
 	}
 
 	/**
@@ -289,12 +332,17 @@ export class DictationController {
 		// hold that just crossed the threshold) must not be raced by a second
 		// `start_capture`. A pending PTT arm that hasn't fired yet is cancelled
 		// so it can't fire later and start a second capture.
-		if (this.startInFlight) { return; }
+		if (this.cancelInFlight) { return; }
+		// A second press while the start is still in flight stops it once it
+		// has started (like a clean tap), instead of being dropped.
+		if (this.startInFlight) { this.pendingStop = true; this.intent = 'insert'; return; }
 		if (this.arming) { this.arming.cancel(); this.arming = null; }
 		if (this.state === 'idle') {
 			// The toggle path has no held intent, so it always delivers as 'insert'.
 			this.intent = 'insert';
-			await this.startRecording();
+			// Through `beginRecording`: a tap or Esc during the start round-trip
+			// is queued (pendingStop/pendingCancel), never a second start.
+			await this.beginRecording('latched');
 			return;
 		}
 		// A toggle-driven stop never carries a PTT-held submit intent — a real key
@@ -304,9 +352,20 @@ export class DictationController {
 		await this.stopAndTranscribe();
 	}
 
-	/** Push-to-talk key pressed. Arms a hold timer; only a hold past the threshold records. */
-	async handlePttDown(intent: Intent): Promise<void> {
-		if (this.state !== 'idle' || this.arming || this.startInFlight) { return; }
+	/**
+	 * Right-⌘ / right-⌥ pressed. In `push-to-talk` and `both` mode this arms a
+	 * hold timer; only a hold past the threshold records. `toggle` mode acts on
+	 * the release only (see {@link handlePttUp}). A press that is already a
+	 * chord (`chorded`: e.g. Control held before right-⌥ in Ctrl+Alt+D) never
+	 * arms: otherwise a hold past the threshold would start a recording that
+	 * the hotkey then immediately stops.
+	 */
+	async handlePttDown(intent: Intent, chorded = false): Promise<void> {
+		// A press that begins while Verba is busy must not start a recording
+		// when it ends after the flow is back to idle (toggle/both tap).
+		this.pressBeganBusy = this.state !== 'idle' || this.startInFlight || this.cancelInFlight;
+		if (this.activationMode() === 'toggle' || chorded) { return; }
+		if (this.state !== 'idle' || this.arming || this.startInFlight || this.cancelInFlight) { return; }
 		this.intent = intent;
 		// `arm` is this hold's own identity token. A real scheduler's cancel()
 		// (clearTimeout) already guarantees a cancelled timer never fires, but the
@@ -318,38 +377,171 @@ export class DictationController {
 		arm.cancel = this.schedule(() => {
 			if (this.arming !== arm) { return; }
 			this.arming = null;
-			void this.beginRecording();
+			if (this.state !== 'idle' || this.startInFlight || this.cancelInFlight) { return; }
+			void this.beginRecording('hold');
 		}, this.holdThresholdMs);
 		this.arming = arm;
 	}
 
-	/** Push-to-talk key released. Short tap → cancel; held → stop and deliver. */
-	async handlePttUp(): Promise<void> {
-		if (this.arming) { this.arming.cancel(); this.arming = null; return; }
-		if (this.startInFlight) { this.pendingStop = true; return; }
-		if (this.state === 'recording') { await this.stopAndTranscribe(); }
+	/**
+	 * The held right-⌘ / right-⌥ press just became a chord (another key,
+	 * modifier or mouse button): a pending hold is dropped, so right-⌘ + C held
+	 * a little too long never starts an empty recording. A recording that has
+	 * already started is not affected.
+	 */
+	handlePttChord(): void {
+		if (this.arming) { this.arming.cancel(); this.arming = null; }
 	}
 
-	/** Starts capture once the hold threshold has elapsed; handles a release that races the start. */
-	private async beginRecording(): Promise<void> {
-		this.startInFlight = true;
-		await this.startRecording();
-		this.startInFlight = false;
-		if (this.pendingStop) {
-			this.pendingStop = false;
-			if (this.state === 'recording') { await this.stopAndTranscribe(); }
+	/**
+	 * Right-⌘ / right-⌥ released. `release` comes from the event tap: which key,
+	 * and whether the press was a chord (another key, modifier or mouse button
+	 * involved — e.g. right-⌥ in Ctrl+Alt+D, right-⌘+C). Without it the release
+	 * counts as a chord, so it can end a held recording but never toggle.
+	 *
+	 * - A short press in `push-to-talk` mode → nothing.
+	 * - A short *clean* tap in `both` mode, or any clean press in `toggle` mode,
+	 *   while idle → starts a latched recording.
+	 * - A held recording → stops, delivering with the held key's intent.
+	 * - A latched recording (tap or hotkey) → a clean release stops it with the
+	 *   released key's intent (right-⌘ = insert, right-⌥ = insert + submit);
+	 *   a chord (e.g. right-⌘+Tab to switch apps) leaves it running.
+	 *
+	 * A clean release under Secure Event Input neither starts nor stops a
+	 * latched recording: the tap gets no keyDown events then, so a chord
+	 * (right-⌘+V) would look clean. Esc, the hotkey and the release of a held
+	 * recording still work.
+	 */
+	async handlePttUp(release?: PttRelease): Promise<void> {
+		const r: PttRelease = release ?? { intent: this.intent, chorded: true, secureInput: false };
+		const clean = !r.chorded;
+		// A clean release only counts as a tap if Secure Input could not hide a chord.
+		const cleanTap = clean && !r.secureInput;
+		const beganBusy = this.pressBeganBusy;
+		this.pressBeganBusy = false;
+		const mayStart = clean && !r.secureInput && !this.cancelInFlight && !beganBusy;
+		const both = this.activationMode() === 'both';
+		// Hold vs. tap by the measured duration where known; otherwise the
+		// arm timer decided (it may be throttled in the hidden WebView).
+		const short = r.heldMs === undefined || r.heldMs < this.holdThresholdMs;
+		// `both`: the hold timer fired late, but the press was a short clean tap.
+		const lateTap = both && mayStart && r.heldMs !== undefined && r.heldMs < this.holdThresholdMs;
+		if (this.arming) {
+			this.arming.cancel();
+			this.arming = null;
+			// A long press whose timer never fired is a hold, not a tap: nothing.
+			if (both && mayStart && short && this.state === 'idle') {
+				await this.beginRecording('latched');
+			}
+			return;
+		}
+		if (this.startInFlight) {
+			// A hold's release always stops (unless it was really a tap); a
+			// latched start only by a clean tap seen outside Secure Input.
+			if (this.recordingSource === 'hold') {
+				if (lateTap) { this.recordingSource = 'latched'; } else { this.pendingStop = true; }
+			} else if (cleanTap) {
+				this.pendingStop = true;
+				this.intent = r.intent;
+			}
+			return;
+		}
+		if (this.state === 'recording') {
+			if (this.recordingSource === 'hold' && lateTap) {
+				// Was a tap after all: keep recording, now latched.
+				this.recordingSource = 'latched';
+				this.setState('recording');
+				return;
+			}
+			if (this.recordingSource === 'latched') {
+				// Under Secure Input a shortcut (right-⌘+V in a password field or
+				// a secure terminal) looks clean: it must not end the recording.
+				// Esc, Ctrl+Alt+D or a tap outside Secure Input stop it.
+				if (!cleanTap) { return; }
+				this.intent = r.intent;
+			}
+			await this.stopAndTranscribe();
+			return;
+		}
+		if (this.state === 'idle' && this.activationMode() === 'toggle' && mayStart) {
+			await this.beginRecording('latched');
 		}
 	}
 
-	private async startRecording(): Promise<void> {
+	/**
+	 * Esc pressed (VERBA-11). While recording (any mode, any source) the
+	 * recording is discarded: nothing is transcribed, cleaned, delivered or
+	 * stored. A pending push-to-talk hold is disarmed. Has no effect while idle
+	 * or once the recording has stopped (transcribing/processing). The tap is
+	 * passive: the frontmost app receives the Esc as well.
+	 */
+	async handleCancel(): Promise<void> {
+		if (this.arming) { this.arming.cancel(); this.arming = null; return; }
+		if (this.startInFlight) { this.pendingCancel = true; this.pendingStop = false; return; }
+		if (this.state !== 'recording' || this.cancelInFlight) { return; }
+		await this.cancelRecording();
+	}
+
+	/** Starts capture (after the hold threshold, or on a toggle tap); handles a release or Esc that races the start. */
+	private async beginRecording(source: RecordingSource): Promise<void> {
+		this.startInFlight = true;
+		this.recordingSource = source;
+		await this.startRecording(source);
+		this.startInFlight = false;
+		const stop = this.pendingStop;
+		const cancel = this.pendingCancel;
+		this.pendingStop = false;
+		this.pendingCancel = false;
+		if (this.state !== 'recording') { return; }
+		if (cancel) {
+			await this.cancelRecording();
+		} else if (stop) {
+			await this.stopAndTranscribe();
+		}
+	}
+
+	private async startRecording(source: RecordingSource): Promise<void> {
 		try {
+			this.recordingSource = source;
 			await this.deps.invoke('start_capture');
 			this.deps.ui.setPhase('Recording… press the hotkey again to stop.');
 			this.setState('recording');
 			this.deps.notifier.info('Verba: recording…');
 		} catch (err) {
 			// Stay idle: never entered the recording state, so the hotkey can retry.
+			this.recordingSource = null;
 			this.deps.notifier.error(`Verba: could not start recording — ${errText(err)}`);
+		}
+	}
+
+	/**
+	 * Discards the running recording: leaves 'recording' at once (HUD shows
+	 * "Aufnahme verworfen"), then stops the capture and deletes the file.
+	 * `cancelInFlight` keeps a new recording from racing the stop; bounded by
+	 * the stop timeout. The heartbeat runs meanwhile so the hidden WebView gets
+	 * the `stop_capture` reply.
+	 */
+	private async cancelRecording(): Promise<void> {
+		this.cancelInFlight = true;
+		this.recordingSource = null;
+		this.deps.setDictationActive?.(true);
+		this.deps.ui.setPhase('Idle.');
+		this.surfaceHudMessage(HUD_MESSAGES.cancelled);
+		this.deps.notifier.info('Verba: recording discarded.');
+		try {
+			const wavPath = await this.stopCaptureWithTimeout((late) => { void this.discardCapture(late); });
+			await this.discardCapture(wavPath);
+		} catch (err) {
+			if (err instanceof StopCaptureTimeoutError) {
+				this.deps.notifier.error(
+					`Verba: the discarded recording could not be stopped (timed out after ${this.stopCaptureTimeoutMs}ms) — the audio device may be stuck; restart Verba if it persists.`
+				);
+			} else {
+				console.warn(`[Verba] stopping the discarded recording failed: ${errText(err)}`);
+			}
+		} finally {
+			this.cancelInFlight = false;
+			this.deps.setDictationActive?.(false);
 		}
 	}
 
@@ -362,6 +554,7 @@ export class DictationController {
 		// Leave 'recording' synchronously (before the first await) so a re-entrant
 		// hotkey press during transcription is ignored by `handleHotkey`.
 		this.deps.ui.setPhase('Transcribing…');
+		this.recordingSource = null;
 		this.setState('transcribing');
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
@@ -747,9 +940,10 @@ export class DictationController {
 	 * {@link StopCaptureTimeoutError} and abandon the recording. Tauri's `invoke` can't
 	 * be cancelled, so a genuinely stuck native thread leaks until the app restarts; a
 	 * late settlement is logged (never lost) and consumed so it can't surface as an
-	 * unhandledRejection.
+	 * unhandledRejection. `onLateResolve` receives a WAV path that arrives after the
+	 * timeout (the Esc path deletes it: a discarded recording must not stay on disk).
 	 */
-	private stopCaptureWithTimeout(): Promise<string> {
+	private stopCaptureWithTimeout(onLateResolve?: (path: string) => void): Promise<string> {
 		const op = this.deps.invoke<string>('stop_capture');
 		return new Promise<string>((resolve, reject) => {
 			let timedOut = false;
@@ -762,6 +956,7 @@ export class DictationController {
 					clearTimeout(timer);
 					if (timedOut) {
 						console.warn('[Verba] stop_capture resolved after timeout; recording was already abandoned');
+						onLateResolve?.(value);
 						return;
 					}
 					resolve(value);

@@ -1,12 +1,13 @@
 import { register } from '@tauri-apps/plugin-global-shortcut';
 import { listen } from '@tauri-apps/api/event';
 import { createDictationController } from './wiring';
+import type { PttRelease } from './controller';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier, activationMode } = await createDictationController();
+	const { controller, reloadConfig, notifier } = await createDictationController();
 	void listen('config:changed', () => { void reloadConfig(); });
 	// The tray (Rust) emits this when it can't persist a settings change; on an
 	// Accessory app stderr/console are invisible, so relay it to a notification.
@@ -17,18 +18,30 @@ async function main(): Promise<void> {
 	void listen('verba:heartbeat', () => {});
 	await controller.init();
 
-	// Push-to-Talk (primary path when configured). This listens on a Rust
-	// CGEventTap unrelated to the `@tauri-apps/plugin-global-shortcut`
-	// registration below, so it's wired unconditionally here — a toggle-hotkey
-	// conflict (caught below) must not also take PTT down with it.
-	void listen<string>('ptt:down', (event) => {
-		if (activationMode() !== 'push-to-talk') { return; }
-		void controller.handlePttDown(event.payload === 'submit' ? 'submit' : 'insert');
+	// Right-⌘ / right-⌥ (push-to-talk, toggle or both — the controller applies
+	// `activation.mode`) and Esc. These come from a Rust CGEventTap unrelated to
+	// the `@tauri-apps/plugin-global-shortcut` registration below, so they're
+	// wired unconditionally here — a hotkey conflict (caught below) must not
+	// also take the keys down with it.
+	void listen<{ intent?: unknown; chorded?: unknown } | null>('ptt:down', (event) => {
+		const p = event.payload ?? {};
+		// Anything unexpected counts as a chord: such a press never arms a hold.
+		void controller.handlePttDown(p.intent === 'submit' ? 'submit' : 'insert', p.chorded !== false);
 	});
-	void listen('ptt:up', () => {
-		if (activationMode() !== 'push-to-talk') { return; }
-		void controller.handlePttUp();
+	// A held press just became a chord (e.g. right-⌘ + C): drop a pending hold.
+	void listen('ptt:chord', () => { controller.handlePttChord(); });
+	void listen<Partial<PttRelease> | null>('ptt:up', (event) => {
+		const p = event.payload ?? {};
+		void controller.handlePttUp({
+			intent: p.intent === 'submit' ? 'submit' : 'insert',
+			// Anything unexpected counts as a chord: it may end a held
+			// recording, but never toggles one.
+			chorded: p.chorded !== false,
+			secureInput: p.secureInput === true,
+			heldMs: typeof p.heldMs === 'number' ? p.heldMs : undefined,
+		});
 	});
+	void listen('verba:escape', () => { void controller.handleCancel(); });
 
 	try {
 		await register(HOTKEY, (event) => {

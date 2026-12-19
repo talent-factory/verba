@@ -12,7 +12,7 @@ export interface HudMessage {
 }
 
 /**
- * The three actionable messages mirrored to the HUD — the single source of this
+ * The actionable messages mirrored to the HUD — the single source of this
  * German copy. Icon is per-message (not per-severity): no-speech uses 🔇 while
  * the other error, delivery-failure, uses ⚠.
  */
@@ -20,6 +20,7 @@ export const HUD_MESSAGES = {
 	secureInput: { label: '⌘V zum Einfügen', severity: 'warn', icon: '⚠' },
 	noSpeech: { label: 'Keine Sprache erkannt', severity: 'error', icon: '🔇' },
 	deliveryFailed: { label: 'Zustellung fehlgeschlagen', severity: 'error', icon: '⚠' },
+	cancelled: { label: 'Aufnahme verworfen', severity: 'warn', icon: '✕' },
 } as const satisfies Record<string, HudMessage>;
 
 /** Accent color for a severity: warn = amber, error = red. */

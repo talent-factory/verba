@@ -13,6 +13,23 @@ A hotkey press while idle starts recording; a press while recording stops and pr
 
 If Verba can't paste (e.g. Accessibility permission not yet granted, or the paste itself fails), the transcript is shown in Verba's window instead so you never lose it.
 
+## Push-to-Talk and Toggle (right ⌘ / right ⌥)
+
+Besides `Ctrl+Alt+D`, the **right Command** key (insert) and the **right Option** key (insert *and* submit — the Enter is only sent to agent panes) start a dictation. How they behave is set by the **Aktivierung** tray submenu (`activation.mode`):
+
+| Mode | Hold the key | Tap the key |
+|------|--------------|-------------|
+| **Push-to-Talk (halten)** — `push-to-talk`, default | Records while held (after `activation.holdThresholdMs`, 200 ms); release delivers with the held key's intent | Nothing |
+| **Toggle (antippen)** — `toggle` | Same as a tap: counts on release | First tap starts, the next tap stops |
+| **Beide (halten oder antippen)** — `both` | Push-to-talk | A short tap starts, the next tap stops |
+
+- **The stop key decides** for a toggle recording: stop it with right ⌘ to insert, with right ⌥ to insert and submit. (For push-to-talk the held key decides.)
+- **Only a clean tap toggles.** A press counts as a tap only if no other key, modifier, mouse button, drag or scroll is involved while it is down — so right-⌘ + C, right-⌘ + Tab, a ⌘-click or ⌘-scroll zoom never start or stop a recording, and neither does the right ⌥ you press as part of `Ctrl+Alt+D`. A tap is recognised on release, and only if the press began while Verba was idle (not while it was still transcribing or processing). Trackpad gestures such as pinch-zoom are not seen by Verba and do not count as a shortcut. Such a shortcut also never starts a push-to-talk recording, even if the key is held past the threshold before the other key is pressed; once a push-to-talk recording runs, a shortcut doesn't end it — releasing the key does.
+- **`Ctrl+Alt+D` works in every mode** and stops any recording. A recording started with it can also be stopped with a clean tap.
+- **Esc discards the running recording** in every mode (held, toggled or started with `Ctrl+Alt+D`): nothing is transcribed, cleaned, pasted or stored, and the HUD shows "Aufnahme verworfen". It has no effect while idle or once the recording has stopped (transcribing/processing). Verba only *listens* to the keyboard, so the Esc also reaches the app in front, which may close a dialog or leave a mode there.
+- **Switching apps while recording:** the text goes to the app that is in front when you **stop** the recording (as with push-to-talk and the hotkey). Switch apps with right-⌘ + Tab freely — that chord doesn't stop a toggle recording.
+- **Secure Input** (password fields, Terminal's *Secure Keyboard Entry*): macOS then hides keystrokes from Verba, so a chord can't be told from a tap. A tap therefore neither *starts* nor *stops* a toggle recording if Secure Input was on at any point while the key was down (otherwise right-⌘ + V in a password field or a terminal with Secure Keyboard Entry would end it); Esc may not reach Verba there — use `Ctrl+Alt+D` to stop instead, or tap once Secure Input is off. Push-to-talk holds work as usual.
+
 ## The Tray Menu
 
 Click the Verba icon in the menu bar to open the tray menu:
@@ -23,6 +40,7 @@ Click the Verba icon in the menu bar to open the tray menu:
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider (currently Deepgram; a local whisper.cpp option is listed but disabled — not yet wired on macOS) |
 | **Vorlage** | Template picker — choose the active post-processing template |
+| **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
@@ -33,7 +51,7 @@ Changing a setting in the tray menu writes it straight to `~/.config/verba/confi
 
 ## The HUD
 
-A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
+A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. A held push-to-talk recording shows "Aufnahme …"; a recording that runs on its own (toggle tap or `Ctrl+Alt+D`) shows "Aufnahme · Tippen stoppt", and the tray tooltip adds that Esc discards it. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
 
 ## Next Steps
 

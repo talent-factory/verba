@@ -30,7 +30,21 @@ const TABLE: Record<DictationState, Presentation> = {
 	},
 };
 
-/** Pure state → presentation mapping. The single source of the German copy. */
-export function presentationFor(state: DictationState): Presentation {
-	return TABLE[state];
+/**
+ * A latched recording (toggle tap or hotkey, VERBA-11) runs without a held key,
+ * so the HUD and tray must say how it ends — unlike a held push-to-talk
+ * recording, which ends on release.
+ */
+const LATCHED_RECORDING: Presentation = {
+	...TABLE.recording,
+	hudLabel: 'Aufnahme · Tippen stoppt',
+	trayTooltip: 'Verba — Aufnahme (rechte ⌘/⌥ antippen stoppt, Esc verwirft)',
+};
+
+/**
+ * Pure state → presentation mapping. The single source of the German copy.
+ * `latched` only changes `'recording'`.
+ */
+export function presentationFor(state: DictationState, latched = false): Presentation {
+	return state === 'recording' && latched ? LATCHED_RECORDING : TABLE[state];
 }

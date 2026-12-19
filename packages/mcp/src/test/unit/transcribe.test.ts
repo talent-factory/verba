@@ -47,6 +47,20 @@ suite('transcribeAudio', () => {
 		assert.strictEqual(c.prompt, config.activeTemplate.prompt);
 	});
 
+	test('an explicit language also overrides config.language in the cleanup prompt', async () => {
+		const seen: (string | undefined)[] = [];
+		const c: Cleanup = {
+			setGlossary() {},
+			setExpansions() {},
+			async process(input: string, ctx?: { detectedLanguage?: string }) { seen.push(ctx?.detectedLanguage); return input; },
+		};
+		const config = cfg({ language: 'de' });
+		await transcribeAudio({ file: '/a.wav' }, { config, glossary: [], transcriber: transcriber('t', 'de'), cleanup: c });
+		await transcribeAudio({ file: '/a.wav', language: 'en' }, { config, glossary: [], transcriber: transcriber('t', 'en'), cleanup: c });
+		await transcribeAudio({ file: '/a.wav', language: 'multi' }, { config, glossary: [], transcriber: transcriber('t', 'fr'), cleanup: c });
+		assert.deepStrictEqual(seen, ['de', 'en', 'fr']);
+	});
+
 	test('a named template is used; an unknown name fails with the list', async () => {
 		const config = cfg();
 		const c = cleanup();

@@ -101,7 +101,7 @@ export function createServer(deps: ServerDeps): McpServer {
 				path: absolutePath.describe('Absolute path of the audio file (.wav, .mp3, .m4a, .mp4, .ogg, .opus, .flac, .webm; max 100 MB)'),
 				template: z.string().min(1).optional().describe('Template name (see verba_list_templates); default: the active template'),
 				cleanup: z.boolean().optional().describe('false returns the raw transcript without the Claude cleanup'),
-				language: z.string().min(1).optional().describe('Transcription language, e.g. "de", "en-US" or "multi"'),
+				language: z.string().min(1).optional().describe('Language of this audio, e.g. "de", "en-US" or "multi" (auto-detect); used for transcription and cleanup, overriding config.json'),
 				projectRoot: absolutePath.optional().describe('Project root whose .verba-glossary.json is added to the glossary'),
 			}),
 			annotations: { readOnlyHint: true, openWorldHint: true },

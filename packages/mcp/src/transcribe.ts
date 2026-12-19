@@ -149,6 +149,21 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	deps.cleanup.setGlossary(deps.glossary);
 	deps.cleanup.setExpansions(config.expansions);
 	const context = cleanupContextFor(config, detectedLanguage ? { detectedLanguage } : undefined, template);
+	if (req.language) {
+		// A fixed `language` in config.json stands for the user's own dictation
+		// language and replaces the detected one in the cleanup prompt. A language
+		// the agent names for this file is more specific: the cleanup must not be
+		// told the transcript is German when the agent said it is English.
+		if (req.language === 'multi') {
+			if (detectedLanguage) {
+				context.detectedLanguage = detectedLanguage;
+			} else {
+				delete context.detectedLanguage;
+			}
+		} else {
+			context.detectedLanguage = req.language;
+		}
+	}
 	const controller = new AbortController();
 	try {
 		const cleaned = await withTimeout(

@@ -20,6 +20,9 @@ site/
 .superpowers/
 .env
 
+# Personal macOS code-signing identity for `just macos-build` (VERBA-42)
+apps/macos/.signing-identity
+
 # Coverage reports (c8 / llvm-cov)
 coverage/
 **/coverage/

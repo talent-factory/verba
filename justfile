@@ -73,9 +73,37 @@ compile-core:
 macos-dev: compile-core
 	cd apps/macos && npm run tauri dev
 
-# Build the native app bundle (.dmg)
+# Build the native app bundle (.app + .dmg), signed with a stable identity.
+#
+# The signing identity is personal and never committed. It comes from the
+# `APPLE_SIGNING_IDENTITY` env var (read natively by the Tauri bundler) or, if
+# unset, from the git-ignored file `apps/macos/.signing-identity` (one line: the
+# certificate name from `security find-identity -v -p codesigning`). A stable
+# signature keeps TCC grants (Input Monitoring, Accessibility, Microphone) and
+# Keychain access across rebuilds; an ad-hoc build gets a new cdhash every time
+# and macOS forgets them. Without an identity the build falls back to ad-hoc
+# signing and warns. See docs/macos/installation.md → "Stable signing".
 [group('macos')]
 macos-build: compile-core
+	#!/usr/bin/env bash
+	set -euo pipefail
+	identity="${APPLE_SIGNING_IDENTITY:-}"
+	if [ -z "$identity" ] && [ -f apps/macos/.signing-identity ]; then
+	  identity="$(tr -d '\r\n' < apps/macos/.signing-identity | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+	fi
+	if [ -n "$identity" ]; then
+	  if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
+	    echo "error: signing identity \"$identity\" is not a valid codesigning identity in your keychain." >&2
+	    echo "       List valid ones with: security find-identity -v -p codesigning" >&2
+	    exit 1
+	  fi
+	  echo "Signing Verba.app with: $identity"
+	  export APPLE_SIGNING_IDENTITY="$identity"
+	else
+	  echo "warning: no signing identity (APPLE_SIGNING_IDENTITY or apps/macos/.signing-identity)." >&2
+	  echo "warning: building AD-HOC signed — macOS will forget Input Monitoring, Accessibility," >&2
+	  echo "warning: Microphone and Keychain access after every rebuild. See docs/macos/installation.md." >&2
+	fi
 	cd apps/macos && npm run tauri build
 
 # Type-check the macOS frontend against @verba/core

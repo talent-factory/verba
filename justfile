@@ -68,10 +68,12 @@ install-local:
 compile-core:
 	npm run compile:core
 
-# Run the native app (builds @verba/core, starts vite, launches Tauri)
+# Run the native app (builds @verba/core, starts vite, launches Tauri). The raw
+# dev binary has no bundled verba-mcp, so `mcp.autoStart` does nothing here; use
+# `just mcp-http` or `just macos-build`.
 [group('macos')]
-macos-dev: compile-core mcp-compile
-	cd apps/macos && VERBA_MCP_NODE="$(command -v node || true)" npm run tauri dev
+macos-dev: compile-core
+	cd apps/macos && npm run tauri dev
 
 # The signing identity is personal and never committed. It comes from the
 # `APPLE_SIGNING_IDENTITY` env var (read natively by the Tauri bundler) or, if
@@ -85,13 +87,23 @@ macos-dev: compile-core mcp-compile
 # (without it the app records silence under Hardened Runtime). See
 # docs/macos/installation.md.
 #
+# The app also ships verba-mcp (VERBA-44): apps/macos/scripts/stage-mcp.sh
+# bundles packages/mcp into one cli.cjs and copies the current `node` (or
+# $VERBA_MCP_NODE, >= 20), signed with the same identity (ad-hoc without one)
+# and only NodeEntitlements.plist; `tauri build --config` puts both into
+# Verba.app. Every build checks that both files are in the app, that the node
+# has allow-jit and no wider entitlement, and that it starts the bundled
+# server; a signed build is also checked for the node's signer and for an
+# intact app seal (`codesign --verify --deep --strict`).
+#
 # Build the native app bundle (.app + .dmg), signed with a stable identity if configured, else ad-hoc
 [group('macos')]
-macos-build: compile-core mcp-compile
+macos-build: compile-core
 	#!/usr/bin/env bash
 	set -euo pipefail
 	id_file=apps/macos/.signing-identity
 	app=apps/macos/src-tauri/target/release/bundle/macos/Verba.app
+	mcp_stage=apps/macos/src-tauri/target/mcp-bundle
 	adhoc_warning() {
 	  echo "warning: no signing identity (APPLE_SIGNING_IDENTITY or $id_file)." >&2
 	  echo "warning: built AD-HOC signed — macOS forgets Input Monitoring, Accessibility," >&2
@@ -134,7 +146,40 @@ macos-build: compile-core mcp-compile
 	else
 	  adhoc_warning
 	fi
-	(cd apps/macos && VERBA_MCP_NODE="$(command -v node || true)" npm run tauri build)
+	apps/macos/scripts/stage-mcp.sh "$mcp_stage" "$identity"
+	mcp_conf="$(cd "$mcp_stage" && pwd)/tauri.mcp.conf.json"
+	(cd apps/macos && npm run tauri -- build --config "$mcp_conf")
+	# Bundled verba-mcp, checked for signed and ad-hoc builds alike: both files
+	# present, node carries allow-jit and none of Node's wider entitlements, and
+	# the copy inside the app really starts the bundled server.
+	node="$app/Contents/MacOS/verba-mcp-node"
+	server="$app/Contents/Resources/verba-mcp/cli.cjs"
+	for f in "$node" "$server"; do
+	  if [ ! -f "$f" ]; then
+	    echo "error: $f is missing from the app bundle." >&2
+	    exit 1
+	  fi
+	done
+	if ! node_ent="$(codesign -d --entitlements - --xml "$node" 2>&1)"; then
+	  echo "error: codesign could not read the entitlements of the bundled node $node:" >&2
+	  echo "$node_ent" >&2
+	  exit 1
+	fi
+	if ! grep -qF "com.apple.security.cs.allow-jit" <<< "$node_ent"; then
+	  echo "error: the bundled node lacks com.apple.security.cs.allow-jit — it would abort at startup." >&2
+	  exit 1
+	fi
+	for forbidden in allow-dyld-environment-variables disable-library-validation allow-unsigned-executable-memory disable-executable-page-protection get-task-allow device.audio-input; do
+	  if grep -qF "$forbidden" <<< "$node_ent"; then
+	    echo "error: the bundled node carries the entitlement $forbidden; only NodeEntitlements.plist is allowed." >&2
+	    exit 1
+	  fi
+	done
+	if ! smoke="$("$node" "$server" --version 2>&1)"; then
+	  echo "error: the bundled verba-mcp does not start:" >&2
+	  echo "$smoke" >&2
+	  exit 1
+	fi
 	if [ -z "$signer" ]; then
 	  adhoc_warning
 	  exit 0
@@ -160,7 +205,21 @@ macos-build: compile-core mcp-compile
 	  echo "error: $app lacks the com.apple.security.device.audio-input entitlement — the microphone would record silence." >&2
 	  exit 1
 	fi
-	echo "Verified: $app signed by \"$signer\" with the audio-input entitlement."
+	if ! node_info="$(codesign -dvv "$node" 2>&1)"; then
+	  echo "error: codesign could not read the signature of the bundled node $node:" >&2
+	  echo "$node_info" >&2
+	  exit 1
+	fi
+	if ! grep -qxF "Authority=$signer" <<< "$node_info"; then
+	  echo "error: the bundled node is not signed by \"$signer\" (check: codesign -dvv \"$node\")." >&2
+	  exit 1
+	fi
+	if ! seal="$(codesign --verify --deep --strict "$app" 2>&1)"; then
+	  echo "error: the signature of $app does not verify:" >&2
+	  echo "$seal" >&2
+	  exit 1
+	fi
+	echo "Verified: $app signed by \"$signer\" with the audio-input entitlement; bundled verba-mcp node signed with allow-jit only."
 
 # Type-check the macOS frontend against @verba/core
 [group('macos')]
@@ -168,9 +227,8 @@ macos-typecheck: compile-core
 	cd apps/macos && npm run typecheck
 
 # ─── MCP server (packages/mcp, verba-mcp) ─────────────────────────────────────
-# The macOS app starts verba-mcp itself with `mcp.autoStart: true`; the macos-*
-# recipes compile it and bake the current `node` path into the app
-# (VERBA_MCP_NODE) because a Finder-launched app has no shell PATH.
+# The macOS app starts its bundled verba-mcp with `mcp.autoStart: true`;
+# `just macos-build` puts it into Verba.app (see apps/macos/scripts/stage-mcp.sh).
 
 # Compile @verba/core and @verba/mcp
 [group('mcp')]

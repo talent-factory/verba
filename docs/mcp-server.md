@@ -82,6 +82,8 @@ environment are needed and no Keychain dialog appears. Requirements and limits
   Homebrew); otherwise `mcp.log` names the offending path. This keeps out other
   accounts on the Mac, not programs running as you: anything that can edit your
   `config.json` or your checkout can still point the app at its own script.
+  The modules `cli.js` loads (`packages/core/dist`, `node_modules`) are not
+  checked.
 
 ## API keys
 

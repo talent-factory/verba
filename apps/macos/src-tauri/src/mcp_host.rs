@@ -16,9 +16,11 @@
 //! - **Trusted files only.** `node` and `cli.js` receive the API keys and run
 //!   with Verba's TCC grants (a child counts as the app). Each must be owned by
 //!   root or the user, and neither it nor any parent directory may be writable
-//!   by other users ([`untrusted_reason`]). This keeps out other accounts; it
-//!   does not stop a process of the same user, which can write the user's own
-//!   files (a bundled, signed server is the follow-up for that).
+//!   by other users ([`untrusted_reason`]); the resolved paths are spawned and
+//!   re-checked before every restart. This keeps out other accounts; it does
+//!   not stop a process of the same user, which can write the user's own files,
+//!   and it does not cover the modules `cli.js` loads (`packages/core/dist`,
+//!   `node_modules`). A bundled, signed server is the follow-up (VERBA-44).
 //! - **Restarts.** Exit code 3 (port in use) is retried [`PORT_RETRIES`] times
 //!   [`PORT_RETRY_DELAY`] apart, because after "Verba neu starten" the old
 //!   instance's child frees the port only when it sees EOF; then it gives up (a
@@ -398,9 +400,29 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         return;
     };
 
+    // Run exactly the files that were checked: a symlink on the way could be
+    // re-pointed between the check and the spawn.
+    let (node, server) = match (std::fs::canonicalize(&node), std::fs::canonicalize(&server)) {
+        (Ok(n), Ok(s)) => (n, s),
+        (Err(e), _) | (_, Err(e)) => {
+            log(
+                &mut log_file,
+                &format!("could not resolve node or cli.js: {e} (verba-mcp not started)"),
+            );
+            return;
+        }
+    };
+
     let mut restarts: Vec<Instant> = Vec::new();
     let mut port_retries = 0;
     loop {
+        // Checked again before every (re)start, not only once at launch.
+        if let Some(reason) =
+            untrusted_reason(&node, uid).or_else(|| untrusted_reason(&server, uid))
+        {
+            log(&mut log_file, &format!("{reason}; verba-mcp not started"));
+            return;
+        }
         let deepgram = read_key(
             ["VERBA_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"],
             "verba.deepgramApiKey",

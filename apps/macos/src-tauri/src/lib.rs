@@ -92,7 +92,7 @@ pub fn run() {
         // Continuous dictation session (VERBA-65, see streaming.rs).
         .manage(streaming::ContinuousState::default())
         // Registry of in-flight cancellable native HTTP requests (TF-521):
-        // `anthropic_fetch`/`deepgram_transcribe` register a token here and
+        // `anthropic_fetch`(`_stream`)/`deepgram_transcribe` register a token here and
         // `cancel_request` cancels it when the frontend aborts. See cancel.rs.
         .manage(cancel::CancelRegistry::default())
         // Shared flag driving the run-loop heartbeat (see heartbeat.rs): the
@@ -163,6 +163,7 @@ pub fn run() {
             history_cmd::history_target_app,
             history_cmd::discard_capture,
             http::anthropic_fetch,
+            http::anthropic_fetch_stream,
             ollama::ollama_request,
             hud::set_hud_state,
             hud::set_hud_message,

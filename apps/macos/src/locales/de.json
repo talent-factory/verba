@@ -7,6 +7,7 @@
   "state.transcribing.hud": "Transkribiere …",
   "state.transcribing.tooltip": "Verba — Transkribiere",
   "state.processing.hud": "Verarbeite mit Claude …",
+  "state.processing.hudProgress": "Verarbeite mit Claude … {count} Zeichen",
   "state.processingLocal.hud": "Verarbeite lokal …",
   "state.processing.tooltip": "Verba — Verarbeite",
 

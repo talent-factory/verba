@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 
-import { presentationFor, setLocalCleanupActive } from '../../visualization/statePresentation';
+import { cleanupProgressLabel, presentationFor, setLocalCleanupActive } from '../../visualization/statePresentation';
 
 suite('presentationFor', () => {
 	test('idle → HUD hidden, idle tooltip, empty title', () => {
@@ -72,5 +72,15 @@ suite('presentationFor', () => {
 			assert.strictEqual(presentationFor('processing').hudLabel, 'Verarbeite mit Claude …');
 			assert.strictEqual(presentationFor('idle').trayTooltip, 'Verba — bereit');
 		});
+	});
+});
+
+suite('cleanupProgressLabel (VERBA-66)', () => {
+	test('a count adds the characters received to the processing label', () => {
+		assert.strictEqual(cleanupProgressLabel(42), 'Verarbeite mit Claude … 42 Zeichen');
+	});
+
+	test('0 = the plain processing label', () => {
+		assert.strictEqual(cleanupProgressLabel(0), presentationFor('processing').hudLabel);
 	});
 });

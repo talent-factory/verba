@@ -1501,6 +1501,43 @@ suite('CleanupService', () => {
 			assert.ok(fakeStream.abort.calledOnce, 'stream.abort() should be called via event listener');
 		});
 
+		test('an already-aborted signal never starts the stream', async () => {
+			// The abort listener is attached per attempt; on a signal that is
+			// already aborted it would never fire, and the request would run.
+			secretStorage.get.resolves('sk-ant-test-key');
+			const abortController = new AbortController();
+			abortController.abort();
+
+			await assert.rejects(
+				() => service.processStreaming('test', undefined, sinon.stub(), abortController.signal),
+				(err: Error) => err.name === 'AbortError',
+			);
+			assert.strictEqual(fakeClient.messages.stream.called, false);
+		});
+
+		test('a transport-reported lost connection mid-stream surfaces as that CleanupConnectionError', async () => {
+			// The SDK wraps a body error in a plain AnthropicError (cause = the
+			// original); the macOS transport reports a dropped connection as
+			// CleanupConnectionError, which must reach the caller unchanged.
+			secretStorage.get.resolves('sk-ant-test-key');
+			const lost = new CleanupConnectionError('connection reset');
+			const wrapped = new Error('connection reset');
+			(wrapped as Error & { cause?: unknown }).cause = lost;
+			fakeClient.messages.stream.returns({
+				[Symbol.asyncIterator]: async function* () {
+					yield { type: 'content_block_delta', delta: { type: 'text_delta', text: 'part' } };
+					throw wrapped;
+				},
+				abort: sinon.stub(),
+				finalMessage: sinon.stub().resolves({}),
+			});
+
+			await assert.rejects(
+				() => service.processStreaming('test', undefined, sinon.stub()),
+				(err: unknown) => err === lost,
+			);
+		});
+
 		test('throws on 401 error during iteration and clears key', async () => {
 			secretStorage.get.resolves('sk-ant-bad-key');
 			const authError = new Error('Invalid API key');

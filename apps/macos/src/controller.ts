@@ -16,6 +16,11 @@ export interface ControllerUi {
 	 */
 	setState(state: DictationState, latched?: boolean): void;
 	showMessage(message: HudMessage): void;
+	/**
+	 * Characters of Claude's cleanup answer received so far (VERBA-66), shown
+	 * on the HUD while the state is `processing`; `0` = back to the plain label.
+	 */
+	showCleanupProgress(chars: number): void;
 	showTranscript(text: string): Promise<void>;
 	showAccessibilityOnboarding(onOpenSettings: () => Promise<void>): Promise<void>;
 }
@@ -61,12 +66,15 @@ export interface ControllerDeps {
 		 * Core's `CleanupService.process`, plus `meta`: the host fills in the
 		 * template it chose (`wiring.ts` picks it per surface), so the history
 		 * entry can name it. Per call, so overlapping flows can't mix it up.
+		 * `onProgress` (VERBA-66): Claude's answer is streamed and its length so
+		 * far reported (`0` = no count, e.g. the local model took over).
 		 */
 		process(
 			transcript: string,
 			context: Parameters<CleanupService['process']>[1],
 			signal?: AbortSignal,
 			meta?: CleanupMeta,
+			onProgress?: (chars: number) => void,
 		): Promise<string>;
 		/**
 		 * Resolves the cleanup (Anthropic) key *before* the cleanup timeout starts,
@@ -236,6 +244,9 @@ const DEFAULT_HISTORY_TIMEOUT_MS = 2000;
  * fallback.
  */
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+/** Minimum gap between two HUD progress updates during the cleanup (VERBA-66). */
+const CLEANUP_PROGRESS_INTERVAL_MS = 250;
 
 /**
  * Default transcription timeout. A Deepgram call is normally a few seconds; this
@@ -715,13 +726,14 @@ export class DictationController {
 				}
 			}
 			if (cleanupKeyReady) {
+				const progress = this.cleanupProgress();
 				try {
 					// A stall (not just a thrown error) must also fall back: the cleanup
 					// call has no short timeout of its own, so without this a hung request
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
 					text = await this.withCleanupTimeout((signal) =>
-						this.deps.cleanup.process(transcript, { detectedLanguage }, signal, cleanupMeta)
+						this.deps.cleanup.process(transcript, { detectedLanguage }, signal, cleanupMeta, progress.report)
 					);
 					// Only the simplified local cleanup ran (VERBA-15): say so, every
 					// time, so a weaker result is never mistaken for Claude's.
@@ -743,6 +755,8 @@ export class DictationController {
 					} else {
 						this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
 					}
+				} finally {
+					progress.stop();
 				}
 			}
 
@@ -892,6 +906,32 @@ export class DictationController {
 		} catch (err) {
 			console.warn(`[Verba] could not record the Deepgram cost: ${errText(err)}`);
 		}
+	}
+
+	/**
+	 * The HUD progress callback for one cleanup (VERBA-66). Reports at most one
+	 * count per {@link CLEANUP_PROGRESS_INTERVAL_MS} (each update re-shows the
+	 * pill; a reset to `0` always goes through) and nothing once `stop` ran or
+	 * the flow left `processing`: a late chunk after a timeout must not bring
+	 * back the processing pill over the next state or a HUD message.
+	 */
+	private cleanupProgress(): { report: (chars: number) => void; stop: () => void } {
+		let live = true;
+		let lastAt = -Infinity;
+		return {
+			report: (chars) => {
+				if (!live || this.state !== 'processing') { return; }
+				const now = Date.now();
+				if (chars > 0 && now - lastAt < CLEANUP_PROGRESS_INTERVAL_MS) { return; }
+				lastAt = chars > 0 ? now : -Infinity;
+				try {
+					this.deps.ui.showCleanupProgress(chars);
+				} catch (err) {
+					console.warn('[Verba] cleanup progress display failed (non-fatal):', err);
+				}
+			},
+			stop: () => { live = false; },
+		};
 	}
 
 	/** Records the Claude tokens of this dictation's cleanup, once; never throws. */

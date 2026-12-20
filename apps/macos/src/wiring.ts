@@ -1,5 +1,5 @@
 import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, truncateKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
 import { ResilientSecretStore } from './adapters/resilientSecretStore';
@@ -11,7 +11,7 @@ import { WhisperTauriProvider } from './whisperTauriProvider';
 import { TranscriptionSwitch } from './transcriptionSwitch';
 import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
-import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
+import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -148,7 +148,13 @@ export async function createDictationController(): Promise<{
 	// anthropicTauriFetch.ts for details.
 	const cleanup = new TauriCleanupService(cleanupKeyGate, cleanupSecrets, notifier, {
 		dangerouslyAllowBrowser: true,
-		fetch: createAnthropicTauriFetch(invoke),
+		// Streamed cleanups (HUD progress, VERBA-66) get their body piece by
+		// piece over a Tauri channel (`anthropic_fetch_stream`).
+		fetch: createAnthropicTauriFetch(invoke, (onMessage) => {
+			const channel = new Channel<FetchStreamEvent>();
+			channel.onmessage = onMessage;
+			return channel;
+		}),
 	});
 	cleanup.setGlossary(configState.current.glossary);
 	cleanup.setExpansions(configState.current.expansions);
@@ -165,7 +171,11 @@ export async function createDictationController(): Promise<{
 		() => configState.current.cleanupProvider,
 		{
 			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
-			process: (transcript, context, signal) => cleanup.process(transcript, context, signal),
+			// Streamed only when someone shows the progress (the single
+			// dictation's HUD); otherwise one request, as before.
+			process: (transcript, context, signal, onProgress) => onProgress
+				? cleanup.processStreaming(transcript, context, onProgress, signal)
+				: cleanup.process(transcript, context, signal),
 		},
 		localCleanup,
 	);
@@ -256,7 +266,7 @@ export async function createDictationController(): Promise<{
 		// native Rust fetch to the `cancel_request` command, which stops the
 		// in-flight reqwest (TF-521, see anthropicTauriFetch.ts). The
 		// controller's `withCleanupTimeout` still bounds the user-visible wait.
-		process: async (transcript, context, signal, meta) => {
+		process: async (transcript, context, signal, meta, onProgress) => {
 			const cfg = configState.current;
 			let surface: DetectedSurface = { class: 'generic' };
 			try {
@@ -279,7 +289,7 @@ export async function createDictationController(): Promise<{
 			cleanup.lastUsage = undefined;
 			try {
 				// The switch records who cleans in `meta` (HUD, timeout message).
-				return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta);
+				return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta, onProgress);
 			} finally {
 				// (Read back after the await; TS would narrow it to the `undefined` set above.)
 				const usage = cleanup.lastUsage as CleanupService['lastUsage'];
@@ -330,6 +340,7 @@ export async function createDictationController(): Promise<{
 				}
 			},
 			showMessage: visualization.showMessage,
+			showCleanupProgress: (chars) => visualization.showCleanupProgress(chars),
 		},
 	});
 

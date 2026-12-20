@@ -1,10 +1,17 @@
 import { CleanupConnectionError, cleanupProviderKind, type CleanupProviderKind, type PipelineContext } from '@verba/core';
 import { t } from './i18n';
 
+/**
+ * Cleanup progress (VERBA-66): characters of Claude's answer received so far.
+ * `0` = no count to show (yet, or any more: the local model took over).
+ */
+export type CleanupProgress = (chars: number) => void;
+
 /** The Claude cleanup as the switch needs it (`TauriCleanupService` + `CleanupKeyGate`). */
 export interface CloudCleaner {
 	prepareApiKey(signal?: AbortSignal): Promise<void>;
-	process(transcript: string, context: PipelineContext | undefined, signal?: AbortSignal): Promise<string>;
+	/** With `onProgress`, Claude's answer is streamed and counted as it arrives. */
+	process(transcript: string, context: PipelineContext | undefined, signal?: AbortSignal, onProgress?: CleanupProgress): Promise<string>;
 }
 
 /** Core's `LocalCleanupService` (Ollama) as the switch needs it. */
@@ -62,7 +69,17 @@ export class CleanupSwitch {
 		if (this.configured() === 'claude') { await this.cloud.prepareApiKey(signal); }
 	}
 
-	async process(transcript: string, context: PipelineContext | undefined, signal?: AbortSignal, route: CleanupRoute = {}): Promise<string> {
+	/**
+	 * `onProgress` only reaches Claude: the local model answers in one piece,
+	 * so it gets no count (and an offline fallback resets it to `0`).
+	 */
+	async process(
+		transcript: string,
+		context: PipelineContext | undefined,
+		signal?: AbortSignal,
+		route: CleanupRoute = {},
+		onProgress?: CleanupProgress,
+	): Promise<string> {
 		if (this.configured() === 'local') {
 			route.cleanedBy = 'local';
 			route.offlineFallback = false;
@@ -71,7 +88,7 @@ export class CleanupSwitch {
 		route.cleanedBy = 'claude';
 		route.offlineFallback = false;
 		try {
-			return await this.cloud.process(transcript, context, signal);
+			return await this.cloud.process(transcript, context, signal, onProgress);
 		} catch (err) {
 			if (!(err instanceof CleanupConnectionError) || signal?.aborted) { throw err; }
 			if (!(await this.local.isReady(signal))) { throw err; }
@@ -79,6 +96,7 @@ export class CleanupSwitch {
 			console.warn(`[Verba] Claude unreachable (${errText(err)}); cleaning locally`);
 			route.cleanedBy = 'local';
 			route.offlineFallback = true;
+			onProgress?.(0);
 			try {
 				return await this.local.process(transcript, context, signal);
 			} catch (localErr) {

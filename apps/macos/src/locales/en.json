@@ -48,6 +48,7 @@
   "notify.focusNotReturned": "Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.",
   "notify.secureInput": "Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.",
   "notify.focusChanged": "Verba: focus changed while the menu was open — transcript left on the clipboard, press ⌘V to insert.",
+  "notify.verbaFrontmost": "Verba: a Verba window was in front — transcript left on the clipboard. Switch to the target app and press ⌘V.",
   "notify.notSubmitted": "Verba: inserted but not submitted — press Enter to send.",
   "notify.sent": "Verba: sent.",
   "notify.inserted": "Verba: inserted.",

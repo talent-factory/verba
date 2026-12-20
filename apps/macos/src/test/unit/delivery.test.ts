@@ -257,6 +257,26 @@ suite('deliver', () => {
 		assert.strictEqual(outcome, 'focus-changed');
 	});
 
+	test('a Verba window in front → deliver returns verba-frontmost and never presses Enter (VERBA-10)', async () => {
+		const calls: string[] = [];
+		const outcome = await deliver('run tests', 'submit', {
+			detectSurface: async () => ({ class: 'agent', agent: 'codex' }),
+			herdrSend: async () => {
+				throw new Error('unused');
+			},
+			paste: async () => {
+				calls.push('paste');
+				return 'verba-frontmost';
+			},
+			pressEnter: async () => {
+				calls.push('enter');
+			},
+			hasAccessibility: async () => true,
+		});
+		assert.deepEqual(calls, ['paste']);
+		assert.strictEqual(outcome, 'verba-frontmost');
+	});
+
 	test('herdr path is unaffected by hasAccessibility: false — still delivers via herdr, paste is NOT called', async () => {
 		const calls: string[] = [];
 		const outcome = await deliver('run tests', 'submit', {

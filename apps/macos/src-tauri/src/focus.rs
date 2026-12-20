@@ -67,6 +67,14 @@ pub fn frontmost_app_pid() -> Option<i32> {
     other_than_self(front.pid, std::process::id() as i32)
 }
 
+/// Whether Verba itself is the frontmost app (one of its windows is in front,
+/// or the accessory app is active without one). A synthetic ⌘V would then go
+/// to Verba, not to the app the user dictated into (VERBA-10).
+pub(crate) fn verba_is_frontmost() -> bool {
+    let front = objc2::rc::autoreleasepool(|_| frontmost_app());
+    front.is_some_and(|f| other_than_self(f.pid, std::process::id() as i32).is_none())
+}
+
 /// Re-activates the app with `pid` and waits until it is frontmost.
 /// `true` only when it is; `false` if the app is gone, refused activation, or
 /// did not come to the front within [`RESTORE_TIMEOUT`].

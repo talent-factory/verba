@@ -780,7 +780,7 @@ export class DictationController {
 				if (outcome !== 'secure-input') {
 					recordAs(
 						outcome === 'needs-accessibility' ? 'shown'
-							: outcome === 'focus-changed' ? 'failed'
+							: outcome === 'focus-changed' || outcome === 'verba-frontmost' ? 'failed'
 								// The history contract (`history_v1`) has no own value for it: it was pasted.
 								: outcome === 'pasted-no-submit' ? 'pasted'
 									: outcome
@@ -805,6 +805,11 @@ export class DictationController {
 					// A Verba menu was open when the text was ready; after it closed, another
 					// window was in front (e.g. one a menu entry opened). Not pasted blind.
 					this.deps.notifier.warn(t('notify.focusChanged'));
+					this.pendingHudMessage = HUD_MESSAGES.secureInput;
+				} else if (outcome === 'verba-frontmost') {
+					// A Verba window (e.g. "Getting started" on first launch, VERBA-10) was in
+					// front: the ⌘V would have landed there. Text is on the clipboard.
+					this.deps.notifier.warn(t('notify.verbaFrontmost'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'not-submitted') {
 					// The text landed (herdr send-text, or paste) but the Enter/submit

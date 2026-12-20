@@ -9,7 +9,7 @@ export type Intent = 'insert' | 'submit';
  * instead leaves the transcript on the clipboard and reports `'secure-input'`
  * for the caller to tell the user to paste manually.
  */
-export type PasteOutcome = 'pasted' | 'secure-input' | 'focus-changed';
+export type PasteOutcome = 'pasted' | 'secure-input' | 'focus-changed' | 'verba-frontmost';
 
 /**
  * How a transcript was delivered. Derived from {@link PasteOutcome} plus the
@@ -78,6 +78,8 @@ export interface DeliveryPorts {
  *   manually. The transcript is NOT re-delivered.
  * - `'focus-changed'` — a Verba menu was open at paste time and another app or
  *   window was frontmost after it closed (VERBA-46); transcript left on the clipboard.
+ * - `'verba-frontmost'` — Verba itself was frontmost at paste time (e.g. the
+ *   "Getting started" window, VERBA-10); no ⌘V, transcript left on the clipboard.
  * - `'secure-input'` — the paste was blocked and the transcript was left on
  *   the clipboard for the user to paste manually.
  * - `'needs-accessibility'` — the paste path was about to run but Accessibility
@@ -124,7 +126,7 @@ export async function deliver(text: string, intent: Intent, ports: DeliveryPorts
 	// Secure Event Input swallowed the paste: the transcript is on the clipboard
 	// for the user to paste manually. A synthetic Enter would be swallowed too,
 	// so skip it and let the caller surface the manual-paste hint.
-	if (outcome === 'secure-input' || outcome === 'focus-changed') {
+	if (outcome === 'secure-input' || outcome === 'focus-changed' || outcome === 'verba-frontmost') {
 		return outcome;
 	}
 	// Submit's Enter is an agent-only affordance; never fire it into Notes/editors.

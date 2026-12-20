@@ -213,6 +213,13 @@ export interface CleanupMeta {
 	 * must record its tokens itself instead of leaving them in `usage`.
 	 */
 	settled?: boolean;
+	/**
+	 * Who cleaned the transcript (VERBA-15): `local` = the simplified local
+	 * cleanup (Ollama), which the HUD then says. Unset = Claude (test fakes).
+	 */
+	cleanedBy?: 'claude' | 'local';
+	/** Claude was unreachable and the local model cleaned instead. */
+	offlineFallback?: boolean;
 }
 
 /**
@@ -707,6 +714,13 @@ export class DictationController {
 					text = await this.withCleanupTimeout((signal) =>
 						this.deps.cleanup.process(transcript, { detectedLanguage }, signal, cleanupMeta)
 					);
+					// Only the simplified local cleanup ran (VERBA-15): say so, every
+					// time, so a weaker result is never mistaken for Claude's.
+					if (cleanupMeta.cleanedBy === 'local') {
+						this.pendingHudMessage = transcription.offlineFallback ? HUD_MESSAGES.offlineAllLocal
+							: cleanupMeta.offlineFallback ? HUD_MESSAGES.cleanupOfflineFallback
+								: HUD_MESSAGES.localCleanup;
+					}
 				} catch (err) {
 					cleanupStatus = 'raw-fallback';
 					// Cleanup is refinement, not a gate: a cancelled key prompt, an

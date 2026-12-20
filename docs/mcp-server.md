@@ -25,6 +25,11 @@ you for each call; there is no cost tracking in the server. If the cleanup
 fails or times out (30 s), the raw transcript comes back with a warning. With
 `transcription.provider: "local"` the tool refuses instead of silently using
 the cloud.
+With `cleanup.provider: "local"` (VERBA-15) the cleanup runs through Ollama on
+`127.0.0.1:11434` with `cleanup.localModel` and no Anthropic key is needed; if
+Ollama is not running, the raw transcript comes back with a warning and
+nothing goes to Claude. An unknown `cleanup.provider` skips the cleanup the
+same way. Unlike the macOS app there is no automatic offline fallback.
 
 ## Setup
 

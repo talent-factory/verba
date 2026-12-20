@@ -80,6 +80,8 @@ suite('resolveConfig', () => {
 		assert.strictEqual(c.transcriptionLanguage, 'multi');
 		assert.strictEqual(c.provider, 'deepgram');
 		assert.strictEqual(c.localModel, 'base');
+		assert.strictEqual(c.cleanupProvider, 'claude');
+		assert.strictEqual(c.cleanupLocalModel, 'qwen3:4b-instruct');
 		assert.deepStrictEqual(c.glossary, []);
 		assert.deepStrictEqual(c.expansions, []);
 		assert.strictEqual(c.templates.length, 10);
@@ -102,6 +104,18 @@ suite('resolveConfig', () => {
 		assert.deepStrictEqual(c.glossary, ['Verba']);
 		assert.deepStrictEqual(c.expansions, [{ abbreviation: 'mfg', expansion: 'mit freundlichen Grüßen' }]);
 		assert.strictEqual(c.audioDevice, 'Mic 1');
+	});
+
+	test('reads the cleanup provider and local model (VERBA-15)', () => {
+		const c = resolve({ cleanup: { provider: ' local ', localModel: 'gemma3:4b' } });
+		assert.strictEqual(c.cleanupProvider, 'local');
+		assert.strictEqual(c.cleanupLocalModel, 'gemma3:4b');
+	});
+
+	test('keeps an unknown cleanup provider as configured (the host refuses it, never the cloud)', () => {
+		assert.strictEqual(resolve({ cleanup: { provider: 'lokal' } }).cleanupProvider, 'lokal');
+		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, 'claude');
+		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, 'qwen3:4b-instruct');
 	});
 
 	test('coerces wrong-typed fields to defaults', () => {

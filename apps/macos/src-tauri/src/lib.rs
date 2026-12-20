@@ -25,6 +25,7 @@ mod mcp_host;
 mod menu;
 mod menu_shortcut;
 mod models;
+mod ollama;
 mod paste;
 mod permissions;
 mod secret;
@@ -146,6 +147,7 @@ pub fn run() {
             history_cmd::history_target_app,
             history_cmd::discard_capture,
             http::anthropic_fetch,
+            ollama::ollama_request,
             hud::set_hud_state,
             hud::set_hud_message,
             menu_shortcut::open_tray_menu,

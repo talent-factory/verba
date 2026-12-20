@@ -78,6 +78,7 @@ fn setting_title(key: &str) -> String {
         "language" => tr("menu.settingCleanupLanguage"),
         "transcription.provider" => tr("menu.provider"),
         LOCAL_MODEL_KEY => tr("menu.settingLocalModel"),
+        CLEANUP_PROVIDER_KEY => tr("menu.cleanupProvider"),
         "activeTemplate" => tr("menu.template"),
         "activation.mode" => tr("menu.activation"),
         UI_LANGUAGE_KEY => tr("menu.uiLanguage"),
@@ -151,6 +152,43 @@ const PROVIDERS: &[(Label, &str, bool)] = &[
     (Label::Fixed("Deepgram"), "deepgram", true),
     (Label::Key("menu.providerLocal"), "local", true),
 ];
+
+/// Cleanup provider (VERBA-15); `local` = Ollama on this Mac, simplified.
+const CLEANUP_PROVIDERS: &[(Label, &str, bool)] = &[
+    (Label::Fixed("Claude"), "claude", true),
+    (Label::Key("menu.cleanupLocal"), "local", true),
+];
+/// `cleanup.provider` / `cleanup.localModel` in `@verba/core`'s config schema.
+const CLEANUP_PROVIDER_KEY: &str = "cleanup.provider";
+const CLEANUP_LOCAL_MODEL_KEY: &str = "cleanup.localModel";
+/// Mirrors core's `DEFAULT_LOCAL_CLEANUP_MODEL` (a test checks `config.ts`).
+const DEFAULT_CLEANUP_LOCAL_MODEL: &str = "qwen3:4b-instruct";
+
+/// The "Bereinigung" submenu: Claude / local, plus the local model as an
+/// info line (Ollama names contain `:`, which the `set:` ids cannot carry, so
+/// the model is chosen in config.json). While the local cleanup is selected
+/// the title itself says it is the simplified one — the persistent hint.
+fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
+    let items = check_items(app, CLEANUP_PROVIDER_KEY, "claude", CLEANUP_PROVIDERS)?;
+    let model = read_config_value(CLEANUP_LOCAL_MODEL_KEY, DEFAULT_CLEANUP_LOCAL_MODEL);
+    let sep = PredefinedMenuItem::separator(app)?;
+    let info = MenuItem::with_id(
+        app,
+        "cleanup:model-info",
+        tr_with("menu.cleanupLocalModel", &[("model", &model)]),
+        false,
+        None::<&str>,
+    )?;
+    let mut refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    refs.push(&sep);
+    refs.push(&info);
+    let title = if read_config_value(CLEANUP_PROVIDER_KEY, "claude") == "local" {
+        tr("menu.cleanupProviderLocalActive")
+    } else {
+        tr("menu.cleanupProvider")
+    };
+    Submenu::with_items(app, title, true, &refs)
+}
 
 /// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
 const LOCAL_MODEL_KEY: &str = "transcription.localModel";
@@ -270,6 +308,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
     let provider = submenu(app, &tr("menu.provider"), &p)?;
     let local_model = local_model_submenu(app)?;
+    let cleanup_provider = cleanup_provider_submenu(app)?;
     let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
     let activation = submenu(app, &tr("menu.activation"), &a)?;
     let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
@@ -361,6 +400,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &cleanup,
         &provider,
         &local_model,
+        &cleanup_provider,
         &template,
         &activation,
         &ui_language,
@@ -641,6 +681,25 @@ mod tests {
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
         // The disabled info line never triggers an action.
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
+    }
+
+    #[test]
+    fn the_cleanup_provider_can_be_selected() {
+        assert_eq!(
+            parse_menu_id("set:cleanup.provider:local"),
+            Some(MenuAction::SetConfigKey { key: "cleanup.provider".to_string(), value: "local".to_string() })
+        );
+        assert!(CLEANUP_PROVIDERS.iter().any(|(_, v, _)| *v == "claude"));
+        assert!(CLEANUP_PROVIDERS.iter().any(|(_, v, _)| *v == "local"));
+    }
+
+    #[test]
+    fn the_default_cleanup_model_mirrors_core() {
+        let core = include_str!("../../../../packages/core/src/config.ts");
+        assert!(
+            core.contains(&format!("DEFAULT_LOCAL_CLEANUP_MODEL = '{DEFAULT_CLEANUP_LOCAL_MODEL}'")),
+            "menu.rs must mirror core's DEFAULT_LOCAL_CLEANUP_MODEL"
+        );
     }
 
     #[test]

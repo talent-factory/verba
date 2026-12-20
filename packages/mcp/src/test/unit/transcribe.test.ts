@@ -106,6 +106,34 @@ suite('transcribeAudio', () => {
 		assert.match(r.warnings.join(), /cleanup skipped.*Anthropic API key not configured/);
 	});
 
+	test('cleanup.provider "local" cleans locally, never with Claude, and needs no Anthropic key (VERBA-15)', async () => {
+		const claude = cleanup();
+		const local = cleanup(async (i) => `local(${i})`);
+		const asked: string[][] = [];
+		const r = await transcribeAudio({ file: '/a.wav' }, {
+			config: cfg({ cleanup: { provider: 'local' } }), glossary: ['Verba'], transcriber: transcriber(), cleanup: claude, localCleanup: local,
+			prepareKeys: async (names) => { asked.push([...names]); return new Set(['deepgram'] as const); },
+		});
+		assert.strictEqual(r.text, 'local(roh text)');
+		assert.strictEqual(r.cleaned, true);
+		assert.strictEqual(claude.calls, 0);
+		assert.deepStrictEqual(local.glossary, ['Verba']);
+		assert.deepStrictEqual(asked, [['deepgram']]);
+	});
+
+	test('a local or unknown cleanup provider without a local cleanup skips the cleanup, nothing to Claude (VERBA-15)', async () => {
+		for (const provider of ['local', 'lokal']) {
+			const claude = cleanup();
+			const r = await transcribeAudio({ file: '/a.wav' }, {
+				config: cfg({ cleanup: { provider } }), glossary: [], transcriber: transcriber(), cleanup: claude,
+			});
+			assert.strictEqual(r.text, 'roh text');
+			assert.strictEqual(r.cleaned, false);
+			assert.strictEqual(claude.calls, 0);
+			assert.match(r.warnings.join(), /cleanup skipped.*nothing was sent to Claude/);
+		}
+	});
+
 	test('a named template is used; an unknown name fails with the list', async () => {
 		const config = cfg();
 		const c = cleanup();

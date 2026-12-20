@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, truncateKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -13,7 +13,9 @@ import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
-import { DictationController } from './controller';
+import { DictationController, type ControllerDeps } from './controller';
+import { ContinuousSession } from './continuous';
+import type { HudMessage } from './visualization/messagePresentation';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
@@ -22,6 +24,8 @@ import { syncUiLanguage, t } from './i18n';
 
 /** Max. Code-Snippets für die Agent-Scope-Auflösung (grepai --limit). */
 const SCOPE_SEARCH_LIMIT = 5;
+/** How long a HUD message of the continuous dictation stays (as the controller's). */
+const CONTINUOUS_MESSAGE_MS = 5000;
 
 /**
  * CleanupService asks its host for a missing API key from inside `process()`,
@@ -62,6 +66,8 @@ export async function createDictationController(): Promise<{
 	holdCanRecord: () => boolean;
 	/** API cost tracking (VERBA-51); `main.ts` routes the `costs` window's reset/refresh to it. */
 	costs: MacCostTracking;
+	/** Continuous dictation (VERBA-65); `main.ts` routes its hotkey, the tray, Esc and events to it. */
+	continuous: ContinuousSession;
 }> {
 	// Interface language first (VERBA-50): every text below, the first
 	// notification included, already uses it. Rust resolves `uiLanguage`.
@@ -203,6 +209,53 @@ export async function createDictationController(): Promise<{
 
 	// Read once: the controller arms push-to-talk holds with this value for the app's lifetime.
 	const holdThresholdMs = configState.current.activation.holdThresholdMs;
+	// Shared by the single dictation and the continuous one (VERBA-65), so both
+	// use the same template choice and key handling.
+	const cleanupPort: ControllerDeps['cleanup'] = {
+		// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
+		// is never cut off mid-typing by the 30s cleanup bound.
+		prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
+		// Forward the AbortSignal to core. An abort *before* dispatch is honored
+		// (the SDK won't start a retry); a mid-flight abort is bridged by the
+		// native Rust fetch to the `cancel_request` command, which stops the
+		// in-flight reqwest (TF-521, see anthropicTauriFetch.ts). The
+		// controller's `withCleanupTimeout` still bounds the user-visible wait.
+		process: async (transcript, context, signal, meta) => {
+			const cfg = configState.current;
+			let surface: DetectedSurface = { class: 'generic' };
+			try {
+				surface = await invoke<DetectedSurface>('detect_surface', {
+					agentMarkers: cfg.agentMarkers,
+					terminalApps: cfg.terminalApps,
+					editorApps: cfg.editorApps,
+				});
+			} catch (err) {
+				console.warn('[Verba] surface detection failed, using active template:', err);
+			}
+			const template = templateForSurface(cfg, surface.class);
+			// For the history entry (VERBA-13): the template this cleanup used.
+			if (meta) { meta.templateName = template.name; }
+			const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
+			// VERBA-51: hand this call's billed tokens to the controller and
+			// consume them, so a later failed call can't count them twice. If
+			// the flow already ended (cleanup timed out, raw transcript used),
+			// the late but billed call is recorded here directly.
+			cleanup.lastUsage = undefined;
+			try {
+				return await cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
+			} finally {
+				// (Read back after the await; TS would narrow it to the `undefined` set above.)
+				const usage = cleanup.lastUsage as CleanupService['lastUsage'];
+				cleanup.lastUsage = undefined;
+				if (usage && meta?.settled) {
+					costs.trackClaude(usage.inputTokens, usage.outputTokens);
+				} else if (usage && meta) {
+					meta.usage = usage;
+				}
+			}
+		},
+	};
+	const setDictationActive = (active: boolean): void => { void invoke('set_dictation_active', { active }); };
 	const controller = new DictationController({
 		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
@@ -212,56 +265,13 @@ export async function createDictationController(): Promise<{
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
 		},
-		cleanup: {
-			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
-			// is never cut off mid-typing by the 30s cleanup bound.
-			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
-			// Forward the AbortSignal to core. An abort *before* dispatch is honored
-			// (the SDK won't start a retry); a mid-flight abort is bridged by the
-			// native Rust fetch to the `cancel_request` command, which stops the
-			// in-flight reqwest (TF-521, see anthropicTauriFetch.ts). The
-			// controller's `withCleanupTimeout` still bounds the user-visible wait.
-			process: async (transcript, context, signal, meta) => {
-				const cfg = configState.current;
-				let surface: DetectedSurface = { class: 'generic' };
-				try {
-					surface = await invoke<DetectedSurface>('detect_surface', {
-						agentMarkers: cfg.agentMarkers,
-						terminalApps: cfg.terminalApps,
-						editorApps: cfg.editorApps,
-					});
-				} catch (err) {
-					console.warn('[Verba] surface detection failed, using active template:', err);
-				}
-				const template = templateForSurface(cfg, surface.class);
-				// For the history entry (VERBA-13): the template this cleanup used.
-				if (meta) { meta.templateName = template.name; }
-				const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
-				// VERBA-51: hand this call's billed tokens to the controller and
-				// consume them, so a later failed call can't count them twice. If
-				// the flow already ended (cleanup timed out, raw transcript used),
-				// the late but billed call is recorded here directly.
-				cleanup.lastUsage = undefined;
-				try {
-					return await cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
-				} finally {
-					// (Read back after the await; TS would narrow it to the `undefined` set above.)
-					const usage = cleanup.lastUsage as CleanupService['lastUsage'];
-					cleanup.lastUsage = undefined;
-					if (usage && meta?.settled) {
-						costs.trackClaude(usage.inputTokens, usage.outputTokens);
-					} else if (usage && meta) {
-						meta.usage = usage;
-					}
-				}
-			},
-		},
+		cleanup: cleanupPort,
 		notifier,
 		store,
 		costs,
 		invoke,
 		delivery,
-		setDictationActive: (active) => { void invoke('set_dictation_active', { active }); },
+		setDictationActive,
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
 		history,
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
@@ -269,6 +279,45 @@ export async function createDictationController(): Promise<{
 		// Read per key event, so a tray mode change applies without a restart.
 		activationMode: () => configState.current.activation.mode,
 		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
+	});
+
+	// Continuous dictation (VERBA-65): streams via `streaming.rs`, the same
+	// cleanup, delivery, history and costs as above, one utterance at a time.
+	let continuous: ContinuousSession;
+	/** After a short HUD message: back to the running session, or hide (unless a dictation took the HUD). */
+	const flash = (message: HudMessage): void => {
+		visualization.showMessage(message);
+		setTimeout(() => {
+			if (continuous.isActive()) {
+				visualization.showContinuous();
+			} else if (controller.isIdle()) {
+				visualization.setState('idle');
+			}
+		}, CONTINUOUS_MESSAGE_MS);
+	};
+	continuous = new ContinuousSession({
+		invoke,
+		provider: () => configState.current.provider,
+		liveApiKey: (signal) => provider.liveApiKey(signal),
+		rejectApiKey: () => provider.rejectApiKey(),
+		keyterms: () => (configState.current.glossary.length ? truncateKeyterms(configState.current.glossary) : []),
+		language: () => configState.current.transcriptionLanguage,
+		cleanup: cleanupPort,
+		delivery,
+		frontmostPid: () => invoke<number | null>('frontmost_app_pid'),
+		history,
+		costs,
+		notifier,
+		ui: {
+			showContinuous: () => visualization.showContinuous(),
+			flash,
+			setIdle: () => visualization.setState('idle'),
+			showAccessibilityOnboarding,
+		},
+		setDictationActive,
+		dictationBusy: () => !controller.isIdle(),
+		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
+		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),
 	});
 
 	return {
@@ -279,5 +328,6 @@ export async function createDictationController(): Promise<{
 		holdThresholdMs: Math.round(holdThresholdMs),
 		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
 		costs,
+		continuous,
 	};
 }

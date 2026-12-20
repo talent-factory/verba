@@ -85,6 +85,11 @@ pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Resul
     if guard.is_some() {
         return Err("Recording already in progress.".into());
     }
+    // One microphone user at a time (VERBA-65): checked under this lock, which
+    // `streaming::continuous_start` holds while it reserves the microphone.
+    if crate::streaming::session_running() {
+        return Err("Continuous dictation is running.".into());
+    }
 
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

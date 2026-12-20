@@ -29,6 +29,7 @@ mod paste;
 mod permissions;
 mod secret;
 mod store;
+mod streaming;
 mod tap_liveness;
 mod transcribe;
 mod tray;
@@ -86,6 +87,8 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(CaptureState::default())
+        // Continuous dictation session (VERBA-65, see streaming.rs).
+        .manage(streaming::ContinuousState::default())
         // Registry of in-flight cancellable native HTTP requests (TF-521):
         // `anthropic_fetch`/`deepgram_transcribe` register a token here and
         // `cancel_request` cancels it when the frontend aborts. See cancel.rs.
@@ -160,6 +163,10 @@ pub fn run() {
             secret::secret_delete,
             store::kv_load,
             store::kv_set,
+            streaming::continuous_start,
+            streaming::continuous_stop,
+            streaming::continuous_cancel,
+            streaming::continuous_hold_text,
             transcribe::deepgram_transcribe,
             models::whisper_model_status,
             whisper_local::whisper_transcribe,

@@ -4,15 +4,18 @@ import { invoke } from '@tauri-apps/api/core';
 import { createDictationController } from './wiring';
 import { MenuShortcutBinding } from './menuShortcut';
 import type { PttRelease } from './controller';
+import type { SessionSummary, UtteranceEvent } from './continuous';
 import { t } from './i18n';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
+/** Starts/stops a continuous dictation (VERBA-65), like Cmd+Shift+Alt+D in VS Code. */
+const CONTINUOUS_HOTKEY = 'Control+Alt+Shift+D';
 /** How often the cost snapshot is recomputed without a dictation (VERBA-51). */
 const COST_REFRESH_MS = 10 * 60 * 1000;
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs } = await createDictationController();
+	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs, continuous } = await createDictationController();
 	// Opens the tray menu from the keyboard (VERBA-46, `shortcuts.openMenu`):
 	// a modifier-only combination is detected by the Rust event tap, a classic
 	// shortcut is registered here. Independent of the dictation hotkey below.
@@ -50,7 +53,10 @@ async function main(): Promise<void> {
 	// the `@tauri-apps/plugin-global-shortcut` registration below, so they're
 	// wired unconditionally here — a hotkey conflict (caught below) must not
 	// also take the keys down with it.
+	// While a continuous dictation runs (VERBA-65) it owns the microphone:
+	// push-to-talk and the dictation hotkey are ignored, Esc ends the session.
 	void listen<{ intent?: unknown; chorded?: unknown } | null>('ptt:down', (event) => {
+		if (continuous.isActive()) { return; }
 		const p = event.payload ?? {};
 		// Anything unexpected counts as a chord: such a press never arms a hold.
 		void controller.handlePttDown(p.intent === 'submit' ? 'submit' : 'insert', p.chorded !== false);
@@ -58,6 +64,7 @@ async function main(): Promise<void> {
 	// A held press just became a chord (e.g. right-⌘ + C): drop a pending hold.
 	void listen('ptt:chord', () => { controller.handlePttChord(); });
 	void listen<Partial<PttRelease> | null>('ptt:up', (event) => {
+		if (continuous.isActive()) { return; }
 		const p = event.payload ?? {};
 		void controller.handlePttUp({
 			intent: p.intent === 'submit' ? 'submit' : 'insert',
@@ -68,12 +75,18 @@ async function main(): Promise<void> {
 			heldMs: typeof p.heldMs === 'number' ? p.heldMs : undefined,
 		});
 	});
-	void listen('verba:escape', () => { void controller.handleCancel(); });
+	void listen('verba:escape', () => {
+		if (continuous.isActive()) { void continuous.cancel(); } else { void controller.handleCancel(); }
+	});
+	void listen<UtteranceEvent>('continuous:utterance', (event) => { continuous.handleUtterance(event.payload); });
+	void listen<SessionSummary>('continuous:ended', (event) => { continuous.handleEnded(event.payload); });
+	// Tray entry "Durchgehendes Diktat starten/beenden".
+	void listen('continuous:toggle', () => { void continuous.toggle(); });
 
 	try {
 		await register(HOTKEY, (event) => {
 			// The plugin fires for both press and release; act on press only.
-			if (event.state === 'Pressed') {
+			if (event.state === 'Pressed' && !continuous.isActive()) {
 				void controller.handleHotkey();
 			}
 		});
@@ -84,6 +97,15 @@ async function main(): Promise<void> {
 		console.error('[Verba] Failed to register global shortcut:', err);
 		notifier.error(t('notify.hotkeyFailed', { hotkey: HOTKEY }));
 		setStatus(t('main.hotkeyFailed', { hotkey: HOTKEY }));
+	}
+	// Separately: a conflict here must not take the dictation hotkey down, nor the reverse.
+	try {
+		await register(CONTINUOUS_HOTKEY, (event) => {
+			if (event.state === 'Pressed') { void continuous.toggle(); }
+		});
+	} catch (err) {
+		console.error('[Verba] Failed to register the continuous-dictation shortcut:', err);
+		notifier.error(t('notify.hotkeyFailed', { hotkey: CONTINUOUS_HOTKEY }));
 	}
 }
 

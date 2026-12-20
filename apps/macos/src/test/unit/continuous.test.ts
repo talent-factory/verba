@@ -1,0 +1,312 @@
+import * as assert from 'assert';
+import * as sinon from 'sinon';
+import type { DetectedSurface } from '@verba/core';
+import { ContinuousSession, type ContinuousDeps, type SessionSummary, type UtteranceEvent } from '../../continuous';
+import type { CleanupMeta } from '../../controller';
+import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
+import { HUD_MESSAGES } from '../../visualization/messagePresentation';
+import { useUiLanguage } from './uiLanguageHook';
+
+const TARGET_PID = 42;
+const TEXTEDIT: TargetApp = { bundleId: 'com.apple.TextEdit', name: 'TextEdit', secureInput: false };
+
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const never = <T>(): Promise<T> => new Promise<T>(() => {});
+
+function summary(over: Partial<SessionSummary> = {}): SessionSummary {
+	return { sessionId: 7, reason: 'stopped', audioSec: 12.5, utterances: 0, ...over };
+}
+
+function utterance(index: number, text: string): UtteranceEvent {
+	return { sessionId: 7, index, text, detectedLanguage: 'de' };
+}
+
+function createDeps() {
+	const invoke = sinon.stub();
+	invoke.withArgs('continuous_start').resolves(7);
+	invoke.withArgs('continuous_stop').callsFake(async () => summary());
+	invoke.withArgs('continuous_cancel').callsFake(async () => summary({ reason: 'cancelled' }));
+	invoke.withArgs('continuous_hold_text').resolves(undefined);
+	const pasted: string[] = [];
+	const deps = {
+		invoke,
+		provider: sinon.stub().returns('deepgram'),
+		liveApiKey: sinon.stub().resolves('dg-key'),
+		rejectApiKey: sinon.stub().resolves('key rejected'),
+		keyterms: () => ['Verba:2'],
+		language: () => 'multi',
+		cleanup: {
+			prepareApiKey: sinon.stub().resolves(),
+			process: sinon.stub().callsFake(async (t: string, _c: unknown, _s?: AbortSignal, meta?: CleanupMeta) => {
+				if (meta) { meta.templateName = 'Default'; meta.usage = { inputTokens: 10, outputTokens: 5 }; }
+				return `clean(${t})`;
+			}),
+		},
+		delivery: {
+			detectSurface: sinon.stub().resolves({ class: 'generic' } as DetectedSurface),
+			herdrSend: sinon.stub().resolves('delivered'),
+			paste: sinon.stub().callsFake(async (text: string) => { pasted.push(text); return 'pasted'; }),
+			pressEnter: sinon.stub().resolves(),
+			hasAccessibility: sinon.stub().resolves(true),
+		},
+		frontmostPid: sinon.stub().resolves(TARGET_PID),
+		history: {
+			captureTarget: sinon.stub().resolves(TEXTEDIT),
+			record: sinon.stub().resolves(),
+		},
+		costs: { init: sinon.stub().resolves(), trackDeepgram: sinon.stub(), trackClaude: sinon.stub() },
+		notifier: { init: sinon.stub().resolves(), info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() },
+		ui: {
+			showContinuous: sinon.stub(),
+			flash: sinon.stub(),
+			setIdle: sinon.stub(),
+			showAccessibilityOnboarding: sinon.stub().resolves(),
+		},
+		setDictationActive: sinon.stub(),
+		dictationBusy: sinon.stub().returns(false),
+		cleanupTimeoutMs: 30,
+		keyPrepTimeoutMs: 50,
+		ioTimeoutMs: 30,
+		endTimeoutMs: 50,
+		utteranceWaitMs: 30,
+	};
+	return { deps, invoke, pasted };
+}
+
+function session(deps: ReturnType<typeof createDeps>['deps']): ContinuousSession {
+	return new ContinuousSession(deps as unknown as ContinuousDeps);
+}
+
+async function started(): Promise<ReturnType<typeof createDeps> & { s: ContinuousSession }> {
+	const made = createDeps();
+	const s = session(made.deps);
+	await s.toggle();
+	return { ...made, s };
+}
+
+suite('ContinuousSession (VERBA-65)', () => {
+	useUiLanguage('en');
+
+	test('start resolves the key first, then opens the stream with glossary and language', async () => {
+		const { deps, invoke, s } = await started();
+		assert.ok(s.isActive());
+		sinon.assert.calledWith(invoke, 'continuous_start', { apiKey: 'dg-key', keyterms: ['Verba:2'], language: 'multi' });
+		assert.ok(deps.liveApiKey.calledBefore(invoke.withArgs('continuous_start')));
+		assert.ok(deps.cleanup.prepareApiKey.calledOnce, 'the cleanup key is resolved once, at start');
+		sinon.assert.calledWith(deps.setDictationActive, true);
+		assert.ok(deps.ui.showContinuous.calledOnce);
+	});
+
+	test('the local provider cannot stream: nothing starts', async () => {
+		const { deps, invoke } = createDeps();
+		deps.provider.returns('local');
+		const s = session(deps);
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.notCalled(invoke);
+		assert.match(String(deps.notifier.warn.firstCall.args[0]), /needs Deepgram/);
+	});
+
+	test('no start while a single dictation is busy', async () => {
+		const { deps, invoke } = createDeps();
+		deps.dictationBusy.returns(true);
+		await session(deps).toggle();
+		sinon.assert.notCalled(invoke);
+		sinon.assert.calledOnce(deps.notifier.warn);
+	});
+
+	test('no start with Verba itself in front (no target app)', async () => {
+		const { deps, invoke } = createDeps();
+		deps.frontmostPid.resolves(null);
+		const s = session(deps);
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.neverCalledWith(invoke, 'continuous_start');
+		sinon.assert.calledWith(deps.setDictationActive, false);
+	});
+
+	test('a refused Deepgram key is forgotten and reported', async () => {
+		const { deps, invoke } = createDeps();
+		invoke.withArgs('continuous_start').callsFake(() => Promise.reject('deepgram_unauthorized'));
+		const s = session(deps);
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.calledOnce(deps.rejectApiKey);
+		assert.match(String(deps.notifier.error.firstCall.args[0]), /key rejected/);
+	});
+
+	test('a key prompt that never answers is bounded: the start gives up', async () => {
+		const { deps, invoke } = createDeps();
+		deps.liveApiKey.callsFake(() => never());
+		const s = session(deps);
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.neverCalledWith(invoke, 'continuous_start');
+		sinon.assert.calledOnce(deps.notifier.error);
+	});
+
+	test('without a cleanup key the raw text is inserted (no prompt mid-session)', async () => {
+		const { deps, pasted } = createDeps();
+		deps.cleanup.prepareApiKey.rejects(new Error('no key'));
+		const s = session(deps);
+		await s.toggle();
+		s.handleUtterance(utterance(0, 'roh'));
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['roh']);
+		sinon.assert.notCalled(deps.cleanup.process);
+		assert.strictEqual((deps.history.record.firstCall.args[0] as HistoryEntryInput).cleanupStatus, 'skipped');
+	});
+
+	test('utterances are cleaned and inserted in order, separated by a space', async () => {
+		const { s, pasted } = await started();
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['clean(eins)', ' clean(zwei)']);
+	});
+
+	test('a stalled cleanup falls back to the raw text and keeps the order', async () => {
+		const { deps, s, pasted } = await started();
+		deps.cleanup.process.onFirstCall().callsFake(() => never());
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['eins', ' clean(zwei)']);
+		assert.match(String(deps.notifier.warn.firstCall.args[0]), /timed out/);
+	});
+
+	test('a failing cleanup warns once per session, not per utterance', async () => {
+		const { deps, s, pasted } = await started();
+		deps.cleanup.process.rejects(new Error('529 overloaded'));
+		s.handleUtterance(utterance(0, 'a'));
+		s.handleUtterance(utterance(1, 'b'));
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['a', ' b']);
+		sinon.assert.calledOnce(deps.notifier.warn);
+	});
+
+	test('another app in front: not pasted, every held utterance goes to the clipboard', async () => {
+		const { deps, invoke, s, pasted } = await started();
+		deps.frontmostPid.resolves(99);
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await s.toggle();
+		assert.deepStrictEqual(pasted, []);
+		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
+		assert.deepStrictEqual(held, [{ text: 'clean(eins)' }, { text: 'clean(eins) clean(zwei)' }]);
+		sinon.assert.calledOnce(deps.notifier.warn);
+		sinon.assert.calledWith(deps.ui.flash, HUD_MESSAGES.continuousHeld);
+		assert.strictEqual((deps.history.record.firstCall.args[0] as HistoryEntryInput).delivery, 'failed');
+	});
+
+	test('when the target app is back, pasting resumes and the held list starts over', async () => {
+		const { deps, invoke, s, pasted } = await started();
+		deps.frontmostPid.onCall(1).resolves(null); // first utterance: Verba in front
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		s.handleUtterance(utterance(2, 'drei'));
+		deps.frontmostPid.onCall(3).resolves(99); // third: another app
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['clean(zwei)']);
+		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
+		assert.deepStrictEqual(held, [{ text: 'clean(eins)' }, { text: 'clean(drei)' }]);
+	});
+
+	test('Secure Input keeps no history entry', async () => {
+		const { deps, s } = await started();
+		deps.history.captureTarget.resolves({ ...TEXTEDIT, secureInput: true });
+		s.handleUtterance(utterance(0, 'passwort'));
+		await s.toggle();
+		sinon.assert.notCalled(deps.history.record);
+	});
+
+	test('one history entry and the Claude tokens per utterance, the stream seconds once', async () => {
+		const { deps, s } = await started();
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await s.toggle();
+		sinon.assert.calledTwice(deps.history.record);
+		const e = deps.history.record.firstCall.args[0] as HistoryEntryInput;
+		assert.strictEqual(e.rawTranscript, 'eins');
+		assert.strictEqual(e.cleanedText, 'clean(eins)');
+		assert.strictEqual(e.templateName, 'Default');
+		assert.strictEqual(e.targetBundleId, 'com.apple.TextEdit');
+		assert.strictEqual(deps.history.record.firstCall.args[1], null, 'no audio');
+		sinon.assert.calledTwice(deps.costs.trackClaude);
+		sinon.assert.calledOnceWithExactly(deps.costs.trackDeepgram, 12.5);
+	});
+
+	test('stop waits for utterances the summary counts that arrive late', async () => {
+		const { invoke, s, pasted } = await started();
+		invoke.withArgs('continuous_stop').callsFake(async () => {
+			setTimeout(() => s.handleUtterance(utterance(0, 'spät')), 5);
+			return summary({ utterances: 1 });
+		});
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['clean(spät)']);
+		assert.strictEqual(s.isActive(), false);
+	});
+
+	test('Esc ends the session; utterances already received are still inserted', async () => {
+		const { deps, invoke, s, pasted } = await started();
+		s.handleUtterance(utterance(0, 'fertig'));
+		await s.cancel();
+		sinon.assert.calledWith(invoke, 'continuous_cancel');
+		assert.deepStrictEqual(pasted, ['clean(fertig)']);
+		sinon.assert.calledWith(deps.ui.flash, HUD_MESSAGES.cancelled);
+		sinon.assert.calledWith(deps.setDictationActive, false);
+		assert.strictEqual(s.isActive(), false);
+	});
+
+	test('Esc during the start ends the session as soon as it runs', async () => {
+		const { deps, invoke } = createDeps();
+		let release!: (id: number) => void;
+		invoke.withArgs('continuous_start').returns(new Promise<number>((r) => { release = r; }));
+		const s = session(deps);
+		const starting = s.toggle();
+		await tick();
+		await s.cancel();
+		release(7);
+		await starting;
+		sinon.assert.calledWith(invoke, 'continuous_cancel');
+		assert.strictEqual(s.isActive(), false);
+	});
+
+	test('Deepgram ending the session: what was said stays, the error is reported', async () => {
+		const { deps, s, pasted } = await started();
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleEnded(summary({ reason: 'error', error: 'connection lost', utterances: 1 }));
+		await tick();
+		await tick();
+		assert.deepStrictEqual(pasted, ['clean(eins)']);
+		assert.match(String(deps.notifier.error.firstCall.args[0]), /connection lost/);
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.calledWith(deps.setDictationActive, false);
+	});
+
+	test('a stop whose reply never comes ends via the bounded wait', async () => {
+		const { deps, invoke, s } = await started();
+		invoke.withArgs('continuous_stop').rejects(new Error('ended without a result'));
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.calledOnce(deps.notifier.error);
+	});
+
+	test('utterances of another session are ignored', async () => {
+		const { s, pasted } = await started();
+		s.handleUtterance({ ...utterance(0, 'fremd'), sessionId: 3 });
+		await s.toggle();
+		assert.deepStrictEqual(pasted, []);
+	});
+
+	test('a toggle while ending does not start a new session', async () => {
+		const { invoke, s } = await started();
+		let release!: (v: SessionSummary) => void;
+		invoke.withArgs('continuous_stop').returns(new Promise<SessionSummary>((r) => { release = r; }));
+		const stopping = s.toggle();
+		await s.toggle();
+		release(summary());
+		await stopping;
+		assert.strictEqual(invoke.withArgs('continuous_start').callCount, 1);
+	});
+});

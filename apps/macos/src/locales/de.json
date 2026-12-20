@@ -213,5 +213,20 @@
   "hud.offlineFallback": "Offline – lokal transkribiert",
   "notify.modelLoadFailed": "Whisper-Modell „{model}“ liess sich nicht laden. Ein kleineres Modell wählen oder die Datei löschen und neu herunterladen: {path}",
   "error.deepgramOfflineLocalFailed": "Deepgram ist nicht erreichbar ({error}), und die lokale Transkription ist ebenfalls fehlgeschlagen: {local}",
-  "error.providerInvalid": "unbekannter Transkriptions-Provider „{value}“ (transcription.provider: „deepgram“ oder „local“; ist config.json lesbar?). Nichts wurde gesendet"
+  "error.providerInvalid": "unbekannter Transkriptions-Provider „{value}“ (transcription.provider: „deepgram“ oder „local“; ist config.json lesbar?). Nichts wurde gesendet",
+
+  "menu.continuousStart": "Durchgehendes Diktat starten (⌃⌥⇧D)",
+  "menu.continuousStop": "Durchgehendes Diktat beenden (⌃⌥⇧D)",
+  "state.continuous.hud": "Durchgehend · ⌃⌥⇧D beendet",
+  "state.continuous.tooltip": "Verba — Durchgehendes Diktat (⌃⌥⇧D beendet, Esc verwirft das Laufende)",
+  "hud.continuousHeld": "In der Zwischenablage – andere App vorne",
+  "notify.continuousStarted": "Verba: Durchgehendes Diktat läuft — ⌃⌥⇧D beendet, Esc verwirft das Laufende.",
+  "notify.continuousEnded": "Verba: Durchgehendes Diktat beendet ({count} Äusserungen).",
+  "notify.continuousLocal": "Verba: Das durchgehende Diktat braucht Deepgram — mit dem lokalen Provider ist es nicht möglich (Tray › Provider).",
+  "notify.continuousNoTarget": "Verba: Kein Ziel für das durchgehende Diktat — zuerst die App anklicken, in die diktiert werden soll.",
+  "notify.continuousBusy": "Verba: Zuerst die laufende Aufnahme beenden.",
+  "notify.continuousFailed": "Verba: Das durchgehende Diktat konnte nicht starten — {error}",
+  "notify.continuousError": "Verba: Durchgehendes Diktat abgebrochen — {error}. Bereits Eingefügtes bleibt.",
+  "notify.continuousFocusLost": "Verba: Der Fokus liess sich nach der Key-Abfrage nicht an deine App zurückgeben — das durchgehende Diktat startet nicht. Bitte nochmals versuchen.",
+  "notify.continuousHeld": "Verba: Eine andere App ist vorne — der Text liegt in der Zwischenablage, ⌘V drücken."
 }

@@ -36,8 +36,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # 30s bound and still bill the API for a discarded result. See cancel.rs. tokio
 # is already pulled in transitively by reqwest; declared directly here for
 # `select!`, `#[tokio::test]`, and the runtime in async tests.
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
 tokio-util = "0.7"
+# Continuous dictation (VERBA-65): Deepgram live transcription over a WebSocket.
+# Same rustls + webpki-roots stack as reqwest (rustls is pulled in without
+# default features, so the only crypto provider stays reqwest's `ring`; checked
+# by `cargo tree -i rustls -e features` and by streaming.rs at connect time).
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Paste mechanism (M3): clipboard save/set/restore + synthetic ⌘V keystroke.
 # AX value insertion was considered and dropped — see
 # docs/superpowers/specs/2026-07-03-macos-paste-cleanup-design.md.
@@ -76,3 +82,8 @@ core-foundation = "0.9"
 # wiring (activation.rs) must use 0.10 CFRunLoop — not the 0.9 above. Renamed to
 # avoid clashing with the 0.9 dependency the `accessibility` crate needs.
 core-foundation-010 = { package = "core-foundation", version = "0.10" }
+
+[dev-dependencies]
+# streaming.rs test: rustls resolves exactly one crypto provider (no features
+# added here, so the test sees the same provider set as the app).
+rustls = { version = "0.23", default-features = false, features = ["std"] }

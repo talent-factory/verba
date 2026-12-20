@@ -150,6 +150,7 @@
   "menu.openConfig": "Konfiguration öffnen…",
   "menu.reloadConfig": "Konfiguration neu laden",
   "menu.about": "Über Verba…",
+  "about.buildNote": "Aus dem Quellcode gebaut, nicht von Apple notarisiert.",
   "menu.quit": "Verba beenden",
   "menu.configBlocked": "⚠ {path}: {reason} – Tray-Änderungen werden nicht gespeichert (öffnen…)",
   "menu.settingCleanupLanguage": "Cleanup-Sprache",

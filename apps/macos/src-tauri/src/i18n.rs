@@ -199,7 +199,7 @@ mod tests {
         // also covers keys picked by `match`/`if` and `Label::Key(…)`. (`history.` and `store.`
         // are left to the calls: they also name config keys and files, e.g. `store.json`.)
         let re_calls = [
-            "tr(\"", "tr_with(\"", "\"menu.", "\"perm.", "\"refusal.", "\"window.",
+            "tr(\"", "tr_with(\"", "\"menu.", "\"perm.", "\"refusal.", "\"window.", "\"about.",
         ];
         let mut checked = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {

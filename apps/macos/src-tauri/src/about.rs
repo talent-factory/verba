@@ -24,8 +24,6 @@ use tauri::{AppHandle, Manager};
 
 /// Menu id of the tray entry.
 pub const MENU_ID: &str = "about";
-/// Shown in the panel's credits: how this build was made (no notarized DMG yet).
-pub const BUILD_NOTE: &str = "Aus dem Quellcode gebaut, nicht von Apple notarisiert.";
 pub const REPO_URL: &str = "https://github.com/talent-factory/verba";
 
 /// App version (`Cargo.toml`, kept equal to `tauri.conf.json` and `package.json`).
@@ -127,7 +125,7 @@ fn show_panel(app: &AppHandle, known: Option<usize>) -> Option<usize> {
         let ns_app = NSApplication::sharedApplication(mtm);
         let before = visible_windows(&ns_app);
 
-        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{BUILD_NOTE}\n")));
+        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{}\n", crate::i18n::tr("about.buildNote"))));
         let url_text = NSString::from_str(REPO_URL);
         let link = match NSURL::URLWithString(&url_text) {
             Some(url) => {

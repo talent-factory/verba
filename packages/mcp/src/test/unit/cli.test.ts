@@ -148,7 +148,9 @@ suite('cli process', function () {
 		const file = await wavIn(env);
 		const child = spawn(process.execPath, ['--require', FAKE_DEEPGRAM, CLI], { env, stdio: ['pipe', 'pipe', 'pipe'] });
 		let out = '';
+		let err = '';
 		child.stdout!.on('data', (c) => (out += c));
+		child.stderr!.on('data', (c) => (err += c));
 		try {
 			await waitFor(child, /serving on stdio/);
 			const send = (m: unknown): boolean => child.stdin!.write(`${JSON.stringify(m)}\n`);
@@ -164,7 +166,7 @@ suite('cli process', function () {
 			child.kill();
 		}
 		const reply = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2);
-		assert.ok(reply, out);
+		assert.ok(reply, `no reply; stdout: ${out}; stderr: ${err}`);
 		assert.strictEqual(reply.result.isError, undefined, reply.result.content?.[0]?.text);
 		const result = JSON.parse(reply.result.content[0].text);
 		assert.strictEqual(result.text, `fake transcript of ${tinyWav().length} bytes`);

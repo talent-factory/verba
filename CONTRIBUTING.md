@@ -10,7 +10,7 @@ Thank you for your interest in contributing to Verba. This document outlines the
    git clone https://github.com/<your-username>/verba.git
    cd verba
    ```
-3. **Install dependencies:**
+3. **Install dependencies** with Node.js 24 (see `.nvmrc`; `packages/mcp` requires Node 24 or newer, and the test tools mocha 12 and c8 12 need at least Node 20.19 or 22.12):
    ```bash
    npm install
    ```

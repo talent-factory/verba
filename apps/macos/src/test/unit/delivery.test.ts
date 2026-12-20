@@ -143,7 +143,37 @@ suite('deliver', () => {
 			hasAccessibility: async () => true,
 		});
 		assert.deepEqual(calls, ['paste']);
+		assert.strictEqual(outcome, 'pasted-no-submit', 'submit on a non-agent surface is reported as not sent (VERBA-58)');
+	});
+
+	test('generic surface + insert → plain pasted (no submit hint)', async () => {
+		const outcome = await deliver('note text', 'insert', {
+			detectSurface: async () => ({ class: 'generic' }),
+			herdrSend: async () => {
+				throw new Error('unused');
+			},
+			paste: async () => 'pasted',
+			pressEnter: async () => {
+				throw new Error('unused');
+			},
+			hasAccessibility: async () => true,
+		});
 		assert.strictEqual(outcome, 'pasted');
+	});
+
+	test('submit on a non-agent surface under Secure Input stays secure-input', async () => {
+		const outcome = await deliver('note text', 'submit', {
+			detectSurface: async () => ({ class: 'generic' }),
+			herdrSend: async () => {
+				throw new Error('unused');
+			},
+			paste: async () => 'secure-input',
+			pressEnter: async () => {
+				throw new Error('unused');
+			},
+			hasAccessibility: async () => true,
+		});
+		assert.strictEqual(outcome, 'secure-input');
 	});
 
 	test('detectSurface throws → treated as generic → paste', async () => {

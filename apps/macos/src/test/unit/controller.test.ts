@@ -912,10 +912,11 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.info.calledWithMatch(/sent/i), false);
 	});
 
-	test('non-agent (paste) delivery + submit intent → "Verba: pasted." NEVER "Verba: sent." (G2)', async () => {
+	test('non-agent (paste) delivery + submit intent → HUD "Inserted, not sent", NEVER "sent" (G2, VERBA-58)', async () => {
 		// deliver() skips the Enter on a non-agent surface even for a submit
 		// intent, so nothing was actually submitted — the controller must not
-		// over-claim "sent" just because the intent was 'submit'.
+		// over-claim "sent", and since `info` is log-only (VERBA-52) the HUD
+		// must say that nothing was sent. No banner: it is not an error.
 		const deps = createDeps(); // default surface: 'generic' → paste path
 		let armed: (() => void) | null = null;
 		const controller = new DictationController({
@@ -929,8 +930,22 @@ suite('DictationController', () => {
 		await controller.handlePttUp(); // stop → transcribe → cleanup → deliver as 'submit'
 		await tick();
 
-		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: pasted\.$/), true, 'must say pasted');
-		assert.strictEqual(deps.notifier.info.calledWithMatch(/sent/i), false, 'never claim sent when nothing was submitted');
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/not sent/), true, 'the log says not sent');
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: sent\.$/), false, 'never claim sent when nothing was submitted');
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.submitSkipped), 'the HUD says inserted, not sent');
+		assert.strictEqual(deps.notifier.warn.called, false, 'no banner');
+		assert.strictEqual(deps.notifier.error.called, false, 'not an error');
+		assert.strictEqual(deps.ui.showTranscript.called, false, 'the text was pasted');
+	});
+
+	test('insert on a non-agent surface shows no HUD message (only submit gets the hint)', async () => {
+		const deps = createDeps(); // default surface: 'generic' → paste path
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller); // handleHotkey always delivers as 'insert'
+
+		assert.ok(deps.ui.showMessage.notCalled);
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: pasted\.$/), true);
 	});
 
 	test('handleHotkey cancels a pending PTT arm instead of racing it into a second start', async () => {
@@ -1085,8 +1100,7 @@ suite('DictationController', () => {
 	test('not-submitted delivery warns the user but never treats it as a failure', async () => {
 		// The text landed (herdr send-text, or paste) but the Enter/submit step
 		// failed. This is NOT a delivery failure: no error notification, no
-		// transcript window, no deliveryFailed HUD message (the approved
-		// HUD_MESSAGES set has no 4th entry for this case — a plain warn suffices).
+		// transcript window, no HUD message — the warn banner suffices.
 		const deps = createDeps();
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered-not-submitted');
 		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
@@ -1100,7 +1114,7 @@ suite('DictationController', () => {
 		assert.ok(deps.notifier.warn.calledWithMatch(/not submitted|press enter/i), 'the user is told to press Enter manually');
 		assert.strictEqual(deps.notifier.error.called, false, 'not-submitted is not an error');
 		assert.strictEqual(deps.ui.showTranscript.called, false, 'the text landed — no need to fall back to the window');
-		assert.ok(deps.ui.showMessage.notCalled, 'no HUD message is invented for not-submitted (fixed 3-message set)');
+		assert.ok(deps.ui.showMessage.notCalled, 'no HUD message for not-submitted (the warn banner says it)');
 	});
 
 	test('a normal paste surfaces NO HUD message and idles immediately', async () => {

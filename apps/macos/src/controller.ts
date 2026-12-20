@@ -725,7 +725,13 @@ export class DictationController {
 				const outcome = await deliver(text, this.intent, this.deps.delivery);
 				// Secure Input often means a password field: never keep that text.
 				if (outcome !== 'secure-input') {
-					recordAs(outcome === 'needs-accessibility' ? 'shown' : outcome === 'focus-changed' ? 'failed' : outcome);
+					recordAs(
+						outcome === 'needs-accessibility' ? 'shown'
+							: outcome === 'focus-changed' ? 'failed'
+								// The history contract (`history_v1`) has no own value for it: it was pasted.
+								: outcome === 'pasted-no-submit' ? 'pasted'
+									: outcome
+					);
 				}
 				if (outcome === 'needs-accessibility') {
 					// Only the paste path needs Accessibility — deliver() already
@@ -752,14 +758,20 @@ export class DictationController {
 					// step failed. Not a delivery failure — the transcript is NOT
 					// re-delivered and NOT shown as failed, just a warn to press Enter.
 					this.deps.notifier.warn(t('notify.notSubmitted'));
+				} else if (outcome === 'pasted-no-submit') {
+					// Submit on a surface that is not an agent: pasted, Enter deliberately
+					// skipped (VERBA-58). Since VERBA-52 `info` is log-only, so say it on
+					// the HUD; no banner, it is not an error and would fire on every such
+					// dictation.
+					this.deps.notifier.info(t('notify.pastedNoSubmit'));
+					this.pendingHudMessage = HUD_MESSAGES.submitSkipped;
 				} else if (outcome === 'herdr') {
 					// herdr fires the submit Enter itself, so a submit intent really was sent.
 					this.deps.notifier.info(this.intent === 'submit' ? t('notify.sent') : t('notify.inserted'));
 				} else {
-					// 'pasted': submit's Enter is agent-only and is skipped on non-agent
-					// surfaces even when submit was requested — never claim "sent" here,
-					// even for a submit intent. The rare agent-paste-fallback-with-Enter
-					// case is acceptably under-claimed as "pasted".
+					// 'pasted': an insert, or a submit on an agent surface via the paste
+					// fallback (Enter pressed). Never claim "sent" here; the rare
+					// agent-paste-fallback-with-Enter case is acceptably under-claimed.
 					this.deps.notifier.info(t('notify.pasted'));
 				}
 				this.deps.ui.setPhase(t('phase.idle'));

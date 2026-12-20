@@ -13,6 +13,7 @@
   "hud.noSpeech": "Keine Sprache erkannt",
   "hud.deliveryFailed": "Zustellung fehlgeschlagen",
   "hud.cancelled": "Aufnahme verworfen",
+  "hud.submitSkipped": "Eingefügt, nicht gesendet",
 
   "phase.recording": "Aufnahme … zum Stoppen das Tastenkürzel erneut drücken.",
   "phase.transcribing": "Transkribiere …",
@@ -47,6 +48,7 @@
   "notify.sent": "Verba: Gesendet.",
   "notify.inserted": "Verba: Eingefügt.",
   "notify.pasted": "Verba: Eingefügt.",
+  "notify.pastedNoSubmit": "Verba: Eingefügt, nicht gesendet — kein Agent, daher kein Enter.",
   "notify.deliveryFailed": "Verba: Zustellung fehlgeschlagen — {error}",
   "notify.stopTimeout": "Verba: Die Aufnahme liess sich nicht abschliessen (Stopp nach {ms} ms abgebrochen) — das Audiogerät hängt eventuell; nochmals versuchen und Verba neu starten, wenn es so bleibt.",
   "notify.transcribeTimeout": "Verba: Transkription nach {ms} ms abgebrochen — Deepgram ist eventuell nicht erreichbar; Verbindung prüfen und nochmals versuchen.",

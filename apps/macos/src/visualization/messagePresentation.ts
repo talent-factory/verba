@@ -24,6 +24,7 @@ export const HUD_MESSAGES = {
 	noSpeech: { labelKey: 'hud.noSpeech', severity: 'error', icon: '🔇' },
 	deliveryFailed: { labelKey: 'hud.deliveryFailed', severity: 'error', icon: '⚠' },
 	cancelled: { labelKey: 'hud.cancelled', severity: 'warn', icon: '✕' },
+	submitSkipped: { labelKey: 'hud.submitSkipped', severity: 'warn', icon: '↵' },
 } as const satisfies Record<string, HudMessage>;
 
 /** Accent color for a severity: warn = amber, error = red. */

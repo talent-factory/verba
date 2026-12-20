@@ -1,6 +1,7 @@
 import {
 	cleanupContextFor,
 	CleanupService,
+	cleanupProviderKind,
 	NoSpeechError,
 	type ResolvedConfig,
 	type Template,
@@ -60,6 +61,8 @@ export interface TranscribeDeps {
 	glossary: string[];
 	transcriber: Transcriber;
 	cleanup: Cleanup;
+	/** Used instead of `cleanup` with `cleanup.provider: "local"` (VERBA-15). */
+	localCleanup?: Cleanup;
 	transcribeTimeoutMs?: number;
 	cleanupTimeoutMs?: number;
 	/**
@@ -146,14 +149,22 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 		throw new Error(`invalid language "${language}" (use e.g. "de", "en-US" or "multi")`);
 	}
 	const template = req.cleanup === false ? undefined : resolveTemplate(config, req.template);
+	// VERBA-15: `local` cleans through Ollama on this machine and never falls
+	// back to Claude; an unknown value skips the cleanup (fail closed).
+	const cleanupKind = cleanupProviderKind(config.cleanupProvider);
+	const cleanupSkipped = !template ? undefined
+		: !cleanupKind ? `cleanup.provider "${config.cleanupProvider}" is unknown (use "claude" or "local"); nothing was sent to Claude`
+			: cleanupKind === 'local' && !deps.localCleanup ? 'cleanup.provider is "local", but this verba-mcp has no local cleanup; nothing was sent to Claude'
+				: undefined;
+	const needsClaude = !!template && !cleanupSkipped && cleanupKind === 'claude';
 
 	let anthropicMissing = false;
 	if (deps.prepareKeys) {
-		const have = await deps.prepareKeys(template ? ['deepgram', 'anthropic'] : ['deepgram']);
+		const have = await deps.prepareKeys(needsClaude ? ['deepgram', 'anthropic'] : ['deepgram']);
 		if (!have.has('deepgram')) {
 			throw new Error(missingKeyMessage('deepgram'));
 		}
-		anthropicMissing = !!template && !have.has('anthropic');
+		anthropicMissing = needsClaude && !have.has('anthropic');
 	}
 
 	deps.transcriber.setLanguage(language);
@@ -178,6 +189,16 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	if (!template) {
 		return { text: raw, rawTranscript: raw, cleaned: false, detectedLanguage, warnings: [] };
 	}
+	if (cleanupSkipped) {
+		return {
+			text: raw,
+			rawTranscript: raw,
+			cleaned: false,
+			template: template.name,
+			detectedLanguage,
+			warnings: [`cleanup skipped, returning the raw transcript: ${cleanupSkipped}`],
+		};
+	}
 	if (anthropicMissing) {
 		return {
 			text: raw,
@@ -189,8 +210,9 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 		};
 	}
 
-	deps.cleanup.setGlossary(deps.glossary);
-	deps.cleanup.setExpansions(config.expansions);
+	const cleanup = cleanupKind === 'local' && deps.localCleanup ? deps.localCleanup : deps.cleanup;
+	cleanup.setGlossary(deps.glossary);
+	cleanup.setExpansions(config.expansions);
 	const context = cleanupContextFor(config, detectedLanguage ? { detectedLanguage } : undefined, template);
 	if (req.language) {
 		// A fixed `language` in config.json stands for the user's own dictation
@@ -206,7 +228,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	const controller = new AbortController();
 	try {
 		const cleaned = await withTimeout(
-			deps.cleanup.process(raw, context, controller.signal),
+			cleanup.process(raw, context, controller.signal),
 			deps.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS,
 			'cleanup timed out',
 			controller,

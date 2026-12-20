@@ -44,6 +44,17 @@
         "resizable": true
       },
       {
+        "label": "keys",
+        "url": "keys.html",
+        "title": "Verba – API-Keys",
+        "width": 560,
+        "height": 440,
+        "minWidth": 420,
+        "minHeight": 360,
+        "visible": false,
+        "resizable": true
+      },
+      {
         "label": "hud",
         "url": "hud.html",
         "width": 300,

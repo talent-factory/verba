@@ -50,6 +50,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |
 | **Lokales Modell: …** | The whisper model for local transcription, each marked *geladen* / *nicht geladen*, plus **⬇ „…“ herunterladen** for the selected one; while it downloads the entry shows the progress (click to cancel) |
+| **Bereinigung** | Cleanup provider: *Claude* (default) or *Lokal – Ollama (vereinfacht)* (on this Mac — see [Local cleanup](#local-cleanup-ollama)); the info line below shows the local model. While the local cleanup is selected the entry reads **Bereinigung: lokal (vereinfacht)** |
 | **Vorlage** | Template picker — choose the active post-processing template |
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
@@ -57,6 +58,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Kosten: Session $x · Monat $y** | Info line (not clickable): estimated API costs since Verba started and in the current calendar month, updated after every dictation — see [Costs](#costs) |
 | **Kostenübersicht…** | Opens the cost overview: one card per model, a Session/Monat switch, the total and "Zurücksetzen…" |
+| **API-Keys verwalten…** | Shows the Deepgram and Anthropic keys masked, and lets you replace or delete them — see [API keys](#api-keys) |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
 | **Über Verba…** | Shows the macOS About panel: version and build stamp, e.g. "Version 1.0.0 (b44819c, 2026-12-20)", a note that the app was built from source and is not notarized by Apple, and a link to the repository. Close it with the red button or ⌘W; focus then goes back to the app you were working in (see below) |
@@ -80,7 +82,7 @@ Verba can transcribe on your Mac instead of sending the recording to Deepgram. w
 2. **Download it** with **⬇ „base“ herunterladen**. The entry shows the progress (click it to cancel); a notification says when it's done. The file goes to `~/Library/Application Support/ch.talent-factory.verba/models/` and is checked against the size and SHA-256 that Hugging Face announces before it is used; if no SHA-256 is announced, the model is not installed. Delete a model by removing its file there.
 3. **Switch** **Provider** to *Lokal – whisper.cpp*. The next dictation uses it; Verba loads the model in the background so the first one doesn't wait.
 
-**What stays on your Mac.** With *Lokal* the recording is read and transcribed on this machine and never sent anywhere — also not as a fallback when something fails. No Deepgram key is asked for and no Deepgram cost is recorded. **The cleanup is separate:** unless you skip it, the *text* of the transcript still goes to Claude for post-processing (local cleanup is planned, VERBA-15). If the selected model is not downloaded, the dictation fails with a message telling you to download it — Verba never switches to Deepgram on its own in this mode. That also holds when `config.json` becomes unreadable (a syntax error while you edit it): Verba keeps the provider you last chose, and if it never knew one (the file was already broken at startup) or `transcription.provider` holds an unknown value, the dictation fails with a message and nothing is sent.
+**What stays on your Mac.** With *Lokal* the recording is read and transcribed on this machine and never sent anywhere — also not as a fallback when something fails. No Deepgram key is asked for and no Deepgram cost is recorded. **The cleanup is separate:** unless you skip it, the *text* of the transcript still goes to Claude for post-processing — switch **Bereinigung** to the local cleanup (below) to keep it on the Mac too. If the selected model is not downloaded, the dictation fails with a message telling you to download it — Verba never switches to Deepgram on its own in this mode. That also holds when `config.json` becomes unreadable (a syntax error while you edit it): Verba keeps the provider you last chose, and if it never knew one (the file was already broken at startup) or `transcription.provider` holds an unknown value, the dictation fails with a message and nothing is sent.
 
 **Fallback when offline.** With *Deepgram* selected, if Deepgram cannot be reached at all (no network, DNS failure, connection refused, or no connection within 5 s — e.g. Wi-Fi without internet) and a local model is downloaded, the same recording is transcribed locally and the HUD shows "Offline – lokal transkribiert". This only goes from Deepgram to local, never the other way. Without a downloaded model you get a message instead. The fallback has its own time budget (up to 120 s), so a large model is not cut off by Deepgram's 30 s; if it fails too, the message names both causes. A model that cannot be loaded (corrupt file, too large for the memory) is reported by a notification as soon as Verba tries to preload it.
 
@@ -113,6 +115,34 @@ For longer dictations Verba can keep listening and insert each sentence as you g
 - **Deepgram only:** continuous dictation needs a network connection. With *Lokal – whisper.cpp* as provider it does not start (whisper.cpp cannot stream). If the connection breaks mid-session, the session ends with a message; text already inserted stays, and what Deepgram had already recognized is still inserted. There is no switch to local transcription. The same happens when the microphone goes away mid-session (unplugged, AirPods disconnected): the session ends with a message instead of looking alive while nothing is transcribed.
 - **History and costs:** one history entry per utterance (without audio; nothing is stored under Secure Input), Claude tokens per utterance. Deepgram bills streaming by the length of the stream, including pauses; Verba records the streamed seconds once per session, at the pre-recorded Nova-3 list price — an estimate, the live price may be higher.
 
+## Local cleanup (Ollama)
+
+The post-processing (filler words, self-corrections, voice commands, templates) can run on your Mac instead of Claude. Verba then sends the transcript to [Ollama](https://ollama.com) on `127.0.0.1:11434` — the same prompt Claude gets — and never to Anthropic. Together with the [local transcription](#offline-transcription-whispercpp) a dictation needs no network at all.
+
+1. **Install Ollama** (`brew install ollama` or the app from ollama.com) and keep it running.
+2. **Pull the model:** `ollama pull qwen3:4b-instruct` (2.5 GB, the default). Another Ollama model goes into `cleanup.localModel` in `config.json` (the tray shows it but cannot change it, since Ollama names contain `:`).
+3. **Switch** **Bereinigung** to *Lokal – Ollama (vereinfacht)*. Verba loads the model in the background; Ollama keeps it in memory for 15 minutes after each use.
+
+**It is simplified, and Verba says so.** On a fixed testset of 24 dictations (German and English) Claude passes all, `qwen3:4b-instruct` 19 — see the [measurement](#measured-quality). Filler words and self-corrections work well; voice commands for line breaks and bullet points, and templates, are weaker, and a dictated instruction ("write a poem about cats") is sometimes executed instead of cleaned. With the *Freitext* template (the plain cleanup), an answer far longer than the dictation counts as the model answering it: Verba pastes the raw transcript and warns, as it does for an empty answer. Other templates may lengthen the text and are not checked. While the local cleanup is active the tray entry reads **Bereinigung: lokal (vereinfacht)**, the tray tooltip says "Nur vereinfachte lokale Bereinigung aktiv", the HUD shows "Verarbeite lokal …" and after each successful dictation "Lokal bereinigt (vereinfacht)" ("Offline – lokal transkribiert und bereinigt (vereinfacht)" when the transcription fell back to whisper.cpp too).
+
+**Never a silent switch to the cloud.** With *Lokal*, an Ollama that is not running or a model that is not pulled is reported (notification) and the raw transcript is pasted; nothing goes to Claude. Verba already checks this when you select the local cleanup (or change the model) and tells you once if it cannot run. Ollama cloud models (tags ending in `-cloud`) are refused, because they would send the text off the Mac. Any `cleanup.provider` value other than `claude` or `local` (also an empty one) skips the cleanup the same way; a timeout of the local model says so instead of blaming Claude. So does a `config.json` that becomes unreadable while you edit it: Verba keeps the cleanup provider you last chose, and if it never knew one (the file was already broken at startup) the cleanup is skipped. No Anthropic key is asked for and no Claude cost is recorded.
+
+**Fallback when offline.** With *Claude* selected, if Claude cannot be reached at all (no network, DNS failure, connection refused, a connection timeout) and Ollama runs with the model pulled, the same transcript is cleaned locally and the HUD shows "Offline – lokal bereinigt (vereinfacht)" (or "Offline – lokal transkribiert und bereinigt (vereinfacht)" when the transcription fell back too). Only in this direction, and never on an API error such as an invalid key or a rate limit. The whole cleanup stays within its 30 s bound.
+
+### Measured quality
+
+Measured on 2026-12-20 (Apple M4 Pro, 48 GB, Ollama 0.40, warm model) with the production prompt; the testset and the script are in `packages/core/eval/` (`node packages/core/eval/run-cleanup-eval.mjs claude ollama:qwen3:4b-instruct`). A case passes when the output keeps the required words, drops the forbidden ones and does not grow beyond a length limit — it does not judge fluency.
+
+| Model | Size | Passed (of 24) | Median | Main failures |
+|-------|------|----------------|--------|---------------|
+| Claude Haiku 4.5 (default) | cloud | 24 | 0.6 s | — |
+| **qwen3:4b-instruct** (local default) | 2.5 GB | 19 | 0.3 s | line breaks / bullets from voice commands, a leftover filler, executes "write a poem" |
+| gemma3:4b | 3.4 GB | 19 | 0.7 s | keeps the corrected value ("dreißig" instead of "sechzig"), voice-command formatting |
+| qwen3:1.7b | 1.4 GB | 10 | 0.2 s | often leaves fillers and self-corrections in |
+| qwen3:0.6b | 0.5 GB | 4 | 0.1 s | unusable |
+
+`qwen3:4b` (the thinking variant behind the plain tag) is unusable for this: it writes its reasoning into the answer and took ~50 s per dictation. Use the `-instruct` tag. The first dictation after Ollama loaded the model takes a few seconds longer.
+
 ## Costs
 
 Verba records what each dictation costs with your own API keys: Deepgram by the length of the recording it sent (also when no speech was found — Deepgram bills that call too), Claude by the tokens of the cleanup call. A recording you discard with Esc is never sent and costs nothing; a failed or cancelled call is not counted.
@@ -122,6 +152,17 @@ Verba records what each dictation costs with your own API keys: Deepgram by the 
 - **Zurücksetzen…** deletes all recorded costs (this session and all months) after a confirmation.
 - Close the window with Esc or the red button; the app you were working in gets focus back (unless another Verba window has keyboard focus or the About panel is open; a Verba window merely left open behind other apps does not count). Nothing is pasted from this window.
 - The records are stored for six months in `~/Library/Application Support/ch.talent-factory.verba/store.json`. If that file is ever corrupt, Verba moves it aside to `store.json.corrupt-<timestamp>`, notifies you and starts a fresh record instead of silently discarding it.
+
+## API keys
+
+**API-Keys verwalten…** in the tray opens a window with one card per key — Deepgram (transcription) and Anthropic (cleanup):
+
+- **Status:** whether a key is stored in the Keychain, shown masked (first and last four characters; a short key only as `••••`), or that the Keychain could not be read. The full key is never shown, and Verba never logs it.
+- **Environment override:** if `VERBA_DEEPGRAM_API_KEY` / `DEEPGRAM_API_KEY` (or the Anthropic counterparts) is set — only when Verba was started from a terminal — the card says so: that value wins, and a Keychain change takes effect only without the variable.
+- **Replace:** paste a new key and press **Speichern** (or Enter). It goes straight to the Keychain and the field is cleared; the next dictation uses it.
+- **Delete:** **Löschen…** removes the key from the Keychain after a confirmation; the next dictation asks for it again.
+- A running `verba-mcp` (`mcp.autoStart`) reads the keys once at launch: it picks up a change only after Verba restarts.
+- Close the window with Esc or the red button; the app you were working in gets focus back, as with the cost overview.
 
 ## The HUD
 

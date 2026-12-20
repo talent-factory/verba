@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::config::{
-    config_path, config_write_blocked, ensure_config_exists_at, read_config_bool, read_config_value,
-    read_template_choices, write_config_key, WriteRefusal,
+    config_path, config_write_blocked, ensure_config_exists_at, read_config_bool,
+    read_config_setting, read_config_value, read_template_choices, write_config_key,
+    StringSetting, WriteRefusal,
 };
 use crate::i18n::{tr, tr_with};
 use crate::permissions::{self, NoticeItem, PermissionState};
@@ -78,6 +79,7 @@ fn setting_title(key: &str) -> String {
         "language" => tr("menu.settingCleanupLanguage"),
         "transcription.provider" => tr("menu.provider"),
         LOCAL_MODEL_KEY => tr("menu.settingLocalModel"),
+        CLEANUP_PROVIDER_KEY => tr("menu.cleanupProvider"),
         "activeTemplate" => tr("menu.template"),
         "activation.mode" => tr("menu.activation"),
         UI_LANGUAGE_KEY => tr("menu.uiLanguage"),
@@ -153,6 +155,57 @@ const PROVIDERS: &[(Label, &str, bool)] = &[
     (Label::Fixed("Deepgram"), "deepgram", true),
     (Label::Key("menu.providerLocal"), "local", true),
 ];
+
+/// Cleanup provider (VERBA-15); `local` = Ollama on this Mac, simplified.
+const CLEANUP_PROVIDERS: &[(Label, &str, bool)] = &[
+    (Label::Fixed("Claude"), "claude", true),
+    (Label::Key("menu.cleanupLocal"), "local", true),
+];
+/// `cleanup.provider` / `cleanup.localModel` in `@verba/core`'s config schema.
+const CLEANUP_PROVIDER_KEY: &str = "cleanup.provider";
+const CLEANUP_LOCAL_MODEL_KEY: &str = "cleanup.localModel";
+/// Mirrors core's `DEFAULT_LOCAL_CLEANUP_MODEL` (a test checks `config.ts`).
+const DEFAULT_CLEANUP_LOCAL_MODEL: &str = "qwen3:4b-instruct";
+
+/// The "Bereinigung" submenu: Claude / local, plus the local model as an
+/// info line (Ollama names contain `:`, which the `set:` ids cannot carry, so
+/// the model is chosen in config.json). While the local cleanup is selected
+/// the title itself says it is the simplified one — the persistent hint.
+fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
+    let current = cleanup_provider_shown(&read_config_setting(CLEANUP_PROVIDER_KEY));
+    let items = check_items_for(app, CLEANUP_PROVIDER_KEY, &current, CLEANUP_PROVIDERS)?;
+    let model = read_config_value(CLEANUP_LOCAL_MODEL_KEY, DEFAULT_CLEANUP_LOCAL_MODEL);
+    let sep = PredefinedMenuItem::separator(app)?;
+    let info = MenuItem::with_id(
+        app,
+        "cleanup:model-info",
+        tr_with("menu.cleanupLocalModel", &[("model", &model)]),
+        false,
+        None::<&str>,
+    )?;
+    let mut refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    refs.push(&sep);
+    refs.push(&info);
+    let title = match current.as_str() {
+        "local" => tr("menu.cleanupProviderLocalActive"),
+        "claude" => tr("menu.cleanupProvider"),
+        // Refused by the frontend (cleanup skipped): no checkmark, say why.
+        _ => tr("menu.cleanupProviderInvalid"),
+    };
+    Submenu::with_items(app, title, true, &refs)
+}
+
+/// The cleanup provider as the frontend resolves it (core `resolveConfig`):
+/// missing = `claude`, a string trimmed, anything else invalid (`""`, which
+/// matches no entry). A malformed file reads as missing here, while the
+/// frontend keeps its last choice; the config warning entry covers that case.
+fn cleanup_provider_shown(setting: &StringSetting) -> String {
+    match setting {
+        StringSetting::Missing => "claude".to_string(),
+        StringSetting::Str(s) => s.trim().to_string(),
+        StringSetting::Invalid => String::new(),
+    }
+}
 
 /// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
 const LOCAL_MODEL_KEY: &str = "transcription.localModel";
@@ -234,7 +287,16 @@ fn check_items(
     default: &str,
     opts: &[(Label, &str, bool)],
 ) -> Result<Vec<CheckMenuItem<Wry>>, tauri::Error> {
-    let current = read_config_value(key, default);
+    check_items_for(app, key, &read_config_value(key, default), opts)
+}
+
+/// Like [`check_items`], with the current value given (none matches → no checkmark).
+fn check_items_for(
+    app: &AppHandle,
+    key: &str,
+    current: &str,
+    opts: &[(Label, &str, bool)],
+) -> Result<Vec<CheckMenuItem<Wry>>, tauri::Error> {
     opts.iter()
         .map(|(label, value, enabled)| {
             CheckMenuItem::with_id(
@@ -272,6 +334,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
     let provider = submenu(app, &tr("menu.provider"), &p)?;
     let local_model = local_model_submenu(app)?;
+    let cleanup_provider = cleanup_provider_submenu(app)?;
     let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
     let activation = submenu(app, &tr("menu.activation"), &a)?;
     let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
@@ -320,6 +383,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         None => None,
     };
     let costs_open = MenuItem::with_id(app, crate::costs::MENU_ID_OPEN, tr("menu.openCosts"), true, None::<&str>)?;
+    let keys_open = MenuItem::with_id(app, crate::keys::MENU_ID_OPEN, tr("menu.openKeys"), true, None::<&str>)?;
     let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", tr("menu.openConfig"), true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", tr("menu.reloadConfig"), true, None::<&str>)?;
@@ -370,6 +434,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &cleanup,
         &provider,
         &local_model,
+        &cleanup_provider,
         &template,
         &activation,
         &ui_language,
@@ -382,6 +447,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     }
     items.extend([
         &costs_open as &dyn IsMenuItem<Wry>,
+        &keys_open,
         &history_sep,
         &open,
         &reload,
@@ -414,6 +480,8 @@ enum MenuAction {
     About,
     /// Show the cost overview window (VERBA-51).
     OpenCosts,
+    /// Show the API key window (VERBA-64).
+    OpenKeys,
     /// Download the selected local whisper model (VERBA-17).
     DownloadModel,
     /// Cancel the running model download.
@@ -438,6 +506,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
         crate::costs::MENU_ID_OPEN => Some(MenuAction::OpenCosts),
+        crate::keys::MENU_ID_OPEN => Some(MenuAction::OpenKeys),
         MENU_ID_MODEL_DOWNLOAD => Some(MenuAction::DownloadModel),
         MENU_ID_MODEL_CANCEL => Some(MenuAction::CancelModelDownload),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
@@ -478,6 +547,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
         Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
+        Some(MenuAction::OpenKeys) => crate::keys::open_window(app),
         Some(MenuAction::DownloadModel) => {
             let model = read_config_value(LOCAL_MODEL_KEY, crate::models::DEFAULT_MODEL);
             crate::models::start_download(app, &model);
@@ -667,8 +737,38 @@ mod tests {
     #[test]
     fn parses_the_cost_ids() {
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
+        assert_eq!(parse_menu_id(crate::keys::MENU_ID_OPEN), Some(MenuAction::OpenKeys));
         // The disabled info line never triggers an action.
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
+    }
+
+    #[test]
+    fn the_tray_shows_the_cleanup_provider_like_the_frontend_resolves_it() {
+        assert_eq!(cleanup_provider_shown(&StringSetting::Missing), "claude");
+        assert_eq!(cleanup_provider_shown(&StringSetting::Str(" local ".into())), "local");
+        assert_eq!(cleanup_provider_shown(&StringSetting::Str("lokal".into())), "lokal");
+        // Invalid matches no entry: no checkmark on Claude for a value the frontend refuses.
+        let shown = cleanup_provider_shown(&StringSetting::Invalid);
+        assert!(CLEANUP_PROVIDERS.iter().all(|(_, v, _)| *v != shown));
+    }
+
+    #[test]
+    fn the_cleanup_provider_can_be_selected() {
+        assert_eq!(
+            parse_menu_id("set:cleanup.provider:local"),
+            Some(MenuAction::SetConfigKey { key: "cleanup.provider".to_string(), value: "local".to_string() })
+        );
+        assert!(CLEANUP_PROVIDERS.iter().any(|(_, v, _)| *v == "claude"));
+        assert!(CLEANUP_PROVIDERS.iter().any(|(_, v, _)| *v == "local"));
+    }
+
+    #[test]
+    fn the_default_cleanup_model_mirrors_core() {
+        let core = include_str!("../../../../packages/core/src/config.ts");
+        assert!(
+            core.contains(&format!("DEFAULT_LOCAL_CLEANUP_MODEL = '{DEFAULT_CLEANUP_LOCAL_MODEL}'")),
+            "menu.rs must mirror core's DEFAULT_LOCAL_CLEANUP_MODEL"
+        );
     }
 
     #[test]

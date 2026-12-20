@@ -15,6 +15,7 @@ import {
 	type ResolvedConfig,
 } from '../../config';
 import type { ConfigProvider } from '../../adapters';
+import { cleanupProviderKind } from '../../localCleanup';
 
 suite('DEFAULT_TEMPLATES', () => {
 	test('ships the 10 canonical templates', () => {
@@ -80,6 +81,8 @@ suite('resolveConfig', () => {
 		assert.strictEqual(c.transcriptionLanguage, 'multi');
 		assert.strictEqual(c.provider, 'deepgram');
 		assert.strictEqual(c.localModel, 'base');
+		assert.strictEqual(c.cleanupProvider, 'claude');
+		assert.strictEqual(c.cleanupLocalModel, 'qwen3:4b-instruct');
 		assert.deepStrictEqual(c.glossary, []);
 		assert.deepStrictEqual(c.expansions, []);
 		assert.strictEqual(c.templates.length, 10);
@@ -102,6 +105,33 @@ suite('resolveConfig', () => {
 		assert.deepStrictEqual(c.glossary, ['Verba']);
 		assert.deepStrictEqual(c.expansions, [{ abbreviation: 'mfg', expansion: 'mit freundlichen Grüßen' }]);
 		assert.strictEqual(c.audioDevice, 'Mic 1');
+	});
+
+	test('reads the cleanup provider and local model (VERBA-15)', () => {
+		const c = resolve({ cleanup: { provider: ' local ', localModel: 'gemma3:4b' } });
+		assert.strictEqual(c.cleanupProvider, 'local');
+		assert.strictEqual(c.cleanupLocalModel, 'gemma3:4b');
+	});
+
+	test('keeps an unknown cleanup provider as configured (the host refuses it, never the cloud)', () => {
+		assert.strictEqual(resolve({ cleanup: { provider: 'lokal' } }).cleanupProvider, 'lokal');
+		// Present but not a usable string: kept so the host refuses it, never defaulted to Claude.
+		for (const provider of [7, null, true, ['local'], '', '   ']) {
+			const value = resolve({ cleanup: { provider } }).cleanupProvider;
+			assert.notStrictEqual(value, 'claude', JSON.stringify(provider));
+			assert.strictEqual(cleanupProviderKind(value), undefined, JSON.stringify(provider));
+		}
+		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, '7');
+		assert.strictEqual(resolve({ cleanup: { provider: ' local ' } }).cleanupProvider, 'local');
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupProvider, 'claude');
+		// The flat form or a non-object section is no `claude` either.
+		for (const cleanup of ['local', null, ['local'], 7]) {
+			assert.strictEqual(cleanupProviderKind(resolve({ cleanup }).cleanupProvider), undefined, JSON.stringify(cleanup));
+		}
+		// An invalid model name is kept (the error names it), only a missing one is the default.
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupLocalModel, 'qwen3:4b-instruct');
+		assert.strictEqual(resolve({ cleanup: { localModel: ['llama3.2'] } }).cleanupLocalModel, '["llama3.2"]');
+		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, '""');
 	});
 
 	test('coerces wrong-typed fields to defaults', () => {

@@ -66,8 +66,14 @@ export async function loadVerbaConfig(file: string = configPath(), read: ReadTex
 	if (port !== undefined && !isPort(port)) {
 		warnings.push('mcp.port must be an integer between 1024 and 65535; ignored');
 	}
+	const config = resolveConfig(provider);
+	// VERBA-15: the default `claude` must not stand in for a broken file — the
+	// user may have chosen `local`. An unknown provider skips the cleanup.
+	if (malformed) {
+		config.cleanupProvider = '';
+	}
 	return {
-		config: resolveConfig(provider),
+		config,
 		mcp: {
 			exposeHistory: !malformed && provider.get<unknown>('mcp.exposeHistory', false) === true,
 			port: isPort(port) ? port : undefined,

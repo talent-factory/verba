@@ -1,6 +1,6 @@
-import Anthropic, { type ClientOptions } from '@anthropic-ai/sdk';
+import Anthropic, { APIConnectionError, type ClientOptions } from '@anthropic-ai/sdk';
 import { ProcessingStage, PipelineContext } from './pipeline';
-import { SecretStore, Notifier } from './adapters';
+import { SecretStore, Notifier, deleteApiKeyIfUnchanged } from './adapters';
 import { isLanguageCode } from './config';
 
 export interface Expansion {
@@ -74,6 +74,55 @@ const CLEANUP_SYSTEM_PROMPT = `Du erhältst ein rohes Sprach-Transkript in <tran
 - Behalte den exakten Sinn und Stil bei
 - Gib NUR den bereinigten Text zurück, ohne Erklärungen`;
 
+/** System prompt and user message of one cleanup request — the same for every
+ *  cleanup backend (Claude, local LLM), so their outputs are comparable. */
+export interface CleanupPrompt {
+	systemPrompt: string;
+	userMessage: string;
+}
+
+/**
+ * Builds the cleanup request for a transcript: default cleanup prompt or the
+ * template framing, plus language hint, glossary and expansion instructions,
+ * and the user message with optional `<context>`/`<selection>` blocks.
+ */
+export function buildCleanupPrompt(
+	input: string,
+	context: PipelineContext | undefined,
+	glossary: readonly string[] = [],
+	expansions: readonly Expansion[] = [],
+): CleanupPrompt {
+	// Re-validate at the interpolation site (defense in depth): even though
+	// `outputLanguage` is branded upstream, this is the sink where the value
+	// enters the prompt, so the guard stays here regardless of the type.
+	const outputLang = context?.outputLanguage;
+	const langCode = context?.detectedLanguage;
+	const languageHint = isLanguageCode(outputLang)
+		? `\nAlways write the output in the language identified by ISO code "${outputLang}", regardless of the transcript's language.\n`
+		: isLanguageCode(langCode)
+			? `\nThe transcript language is: ${langCode}. Respond in the same language.\n`
+			: '';
+	const glossaryInstruction = glossary.length > 0
+		? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${glossary.join(', ')}.`
+		: '';
+	const expansionInstruction = expansions.length > 0
+		? `\nExpandiere folgende Abkuerzungen im Text (ersetze die Kurzform durch die Langform): ${expansions.map(e => `"${sanitize(e.abbreviation)}" → "${sanitize(e.expansion)}"`).join(', ')}.`
+		: '';
+	const systemPrompt = context?.templatePrompt
+		? TEMPLATE_FRAMING + languageHint + glossaryInstruction + expansionInstruction + '\n' + context.templatePrompt
+		: CLEANUP_SYSTEM_PROMPT + languageHint + glossaryInstruction + expansionInstruction;
+
+	const contextBlock = context?.contextSnippets?.length
+		? `<context>\n${context.contextSnippets.join('\n\n')}\n</context>\n\n`
+		: '';
+	const selectionBlock = context?.selectedText
+		? `<selection>\n${context.selectedText}\n</selection>\n\n`
+		: '';
+	const userMessage = `${contextBlock}${selectionBlock}<transcript>\n${input}\n</transcript>`;
+
+	return { systemPrompt, userMessage };
+}
+
 /** Maximum number of attempts for overloaded (529) errors before giving up. */
 const MAX_ATTEMPTS = 3;
 /** Base delay in milliseconds for exponential backoff between retry attempts. */
@@ -82,6 +131,18 @@ const RETRY_BASE_DELAY_MS = 1000;
 /** Returns true when `err` is an Anthropic 529 "overloaded" error. */
 function isOverloadedError(err: unknown): boolean {
 	return err instanceof Error && (err as any).status === 529;
+}
+
+/**
+ * Claude could not be reached at all (no connection, DNS, refused, TLS):
+ * distinct from an API error so a host can fall back to the local cleanup
+ * (VERBA-15) only when offline, never on a 401/429/5xx.
+ */
+export class CleanupConnectionError extends Error {
+	constructor(detail: string, options?: { cause?: unknown }) {
+		super(`Post-processing failed: Claude is not reachable (${detail})`, options);
+		this.name = 'CleanupConnectionError';
+	}
 }
 
 /** Throws a named `AbortError` if `signal` has been aborted. */
@@ -103,6 +164,8 @@ function throwIfAborted(signal?: AbortSignal): void {
 export class CleanupService implements ProcessingStage {
 	readonly name = 'Text Cleanup';
 	private _client: Anthropic | null = null;
+	/** The key `_client` was built with (a changed key builds a new client). */
+	private _clientKey: string | null = null;
 	private secretStorage: SecretStore;
 	private notifier?: Notifier;
 	private clientOptions?: ClientOptions;
@@ -147,7 +210,7 @@ export class CleanupService implements ProcessingStage {
 	 *   command that stops the reqwest mid-flight.
 	 */
 	async process(input: string, context?: PipelineContext, signal?: AbortSignal): Promise<string> {
-		const { client, systemPrompt, userMessage } = await this.prepareRequest(context, input);
+		const { client, apiKey, systemPrompt, userMessage } = await this.prepareRequest(context, input);
 
 		const requestParams = {
 			model: 'claude-haiku-4-5-20251001' as const,
@@ -177,12 +240,12 @@ export class CleanupService implements ProcessingStage {
 					await this.sleep(delay);
 					continue;
 				}
-				await this.handleApiError(err, '[Verba] Claude API call failed:'); // always throws
+				await this.handleApiError(err, apiKey, '[Verba] Claude API call failed:'); // always throws
 			}
 		}
 
 		if (!response) {
-			await this.handleApiError(lastError, '[Verba] Claude API call failed:');
+			await this.handleApiError(lastError, apiKey, '[Verba] Claude API call failed:');
 		}
 
 		this.lastUsage = response!.usage
@@ -209,7 +272,7 @@ export class CleanupService implements ProcessingStage {
 		onChunk: (charCount: number) => void,
 		signal?: AbortSignal,
 	): Promise<string> {
-		const { client, systemPrompt, userMessage } = await this.prepareRequest(context, input);
+		const { client, apiKey, systemPrompt, userMessage } = await this.prepareRequest(context, input);
 
 		const requestParams = {
 			model: 'claude-haiku-4-5-20251001' as const,
@@ -270,7 +333,7 @@ export class CleanupService implements ProcessingStage {
 					await this.sleep(delay);
 					continue;
 				}
-				await this.handleApiError(err, '[Verba] Claude API streaming failed:');
+				await this.handleApiError(err, apiKey, '[Verba] Claude API streaming failed:');
 			} finally {
 				if (signal) {
 					signal.removeEventListener('abort', abortHandler);
@@ -286,41 +349,19 @@ export class CleanupService implements ProcessingStage {
 	private async prepareRequest(
 		context: PipelineContext | undefined,
 		input: string,
-	): Promise<{ client: Anthropic; systemPrompt: string; userMessage: string }> {
-		// Re-validate at the interpolation site (defense in depth): even though
-		// `outputLanguage` is branded upstream, this is the sink where the value
-		// enters the prompt, so the guard stays here regardless of the type.
-		const outputLang = context?.outputLanguage;
-		const langCode = context?.detectedLanguage;
-		const languageHint = isLanguageCode(outputLang)
-			? `\nAlways write the output in the language identified by ISO code "${outputLang}", regardless of the transcript's language.\n`
-			: isLanguageCode(langCode)
-				? `\nThe transcript language is: ${langCode}. Respond in the same language.\n`
-				: '';
-		const glossaryInstruction = this.glossary.length > 0
-			? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${this.glossary.join(', ')}.`
-			: '';
-		const expansionInstruction = this.expansions.length > 0
-			? `\nExpandiere folgende Abkuerzungen im Text (ersetze die Kurzform durch die Langform): ${this.expansions.map(e => `"${sanitize(e.abbreviation)}" → "${sanitize(e.expansion)}"`).join(', ')}.`
-			: '';
-		const systemPrompt = context?.templatePrompt
-			? TEMPLATE_FRAMING + languageHint + glossaryInstruction + expansionInstruction + '\n' + context.templatePrompt
-			: CLEANUP_SYSTEM_PROMPT + languageHint + glossaryInstruction + expansionInstruction;
+	): Promise<{ client: Anthropic; apiKey: string; systemPrompt: string; userMessage: string }> {
+		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, this.glossary, this.expansions);
 		const apiKey = await this.getApiKey();
 		const client = this.getClient(apiKey);
-
-		const contextBlock = context?.contextSnippets?.length
-			? `<context>\n${context.contextSnippets.join('\n\n')}\n</context>\n\n`
-			: '';
-		const selectionBlock = context?.selectedText
-			? `<selection>\n${context.selectedText}\n</selection>\n\n`
-			: '';
-		const userMessage = `${contextBlock}${selectionBlock}<transcript>\n${input}\n</transcript>`;
-
-		return { client, systemPrompt, userMessage };
+		return { client, apiKey, systemPrompt, userMessage };
 	}
 
-	private async handleApiError(err: unknown, logPrefix: string): Promise<never> {
+	/**
+	 * @param usedKey The key the failed request was sent with. A 401 deletes the
+	 *   stored key only if it is still this one (it may have been replaced while
+	 *   the request was in flight, VERBA-64).
+	 */
+	private async handleApiError(err: unknown, usedKey: string, logPrefix: string): Promise<never> {
 		console.error(logPrefix, err);
 		const originalStatus = err instanceof Error ? (err as any).status : undefined;
 
@@ -334,10 +375,14 @@ export class CleanupService implements ProcessingStage {
 
 		if (originalStatus === 401) {
 			this._client = null;
+			let replaced = false;
 			try {
-				await this.secretStorage.delete(API_KEY_STORAGE_KEY);
+				replaced = !await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, usedKey);
 			} catch (deleteErr: unknown) {
 				console.error('[Verba] Failed to remove invalid Anthropic API key from storage:', deleteErr);
+			}
+			if (replaced) {
+				throwWithStatus('The Anthropic API key used for this request was rejected. A new key has been saved since — please try again.');
 			}
 			throwWithStatus('Invalid Anthropic API key. Please update it via "Verba: Manage API Keys".');
 		}
@@ -348,6 +393,9 @@ export class CleanupService implements ProcessingStage {
 			throwWithStatus('Anthropic API is currently overloaded. Please try again in a few seconds.');
 		}
 		const detail = err instanceof Error ? err.message : String(err);
+		if (err instanceof APIConnectionError) {
+			throw new CleanupConnectionError(detail, { cause: err });
+		}
 		return throwWithStatus(`Post-processing failed: ${detail}`);
 	}
 
@@ -393,10 +441,22 @@ export class CleanupService implements ProcessingStage {
 		return new Promise(resolve => setTimeout(resolve, ms));
 	}
 
+	/**
+	 * The cached client, rebuilt when the key differs from the one it was built
+	 * with — e.g. replaced outside the prompt path (macOS key window, VERBA-64).
+	 * A stale client would send the old key, and its 401 would then delete the
+	 * new key from storage.
+	 */
 	private getClient(apiKey: string): Anthropic {
-		if (!this._client) {
-			this._client = new Anthropic({ ...this.clientOptions, apiKey });
+		if (!this._client || this._clientKey !== apiKey) {
+			this._client = this.createClient(apiKey);
+			this._clientKey = apiKey;
 		}
 		return this._client;
+	}
+
+	/** Builds an Anthropic client for `apiKey`. Extracted for test stubbing. */
+	protected createClient(apiKey: string): Anthropic {
+		return new Anthropic({ ...this.clientOptions, apiKey });
 	}
 }

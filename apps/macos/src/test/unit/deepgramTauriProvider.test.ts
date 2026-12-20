@@ -122,6 +122,7 @@ suite('DeepgramTauriProvider', () => {
 	test('clears the stored key and rethrows a friendly message when the sentinel arrives as an Error', async () => {
 		// Keychain-sourced key: after delete, nothing resolves → generic message.
 		secretStorage.get.onFirstCall().resolves('stored-key');
+		secretStorage.get.onSecondCall().resolves('stored-key'); // unchanged at 401 time
 		secretStorage.get.resolves(undefined);
 		invoke.rejects(new Error('deepgram_unauthorized'));
 
@@ -134,6 +135,7 @@ suite('DeepgramTauriProvider', () => {
 
 	test('clears the stored key when the raw rejection value is the bare sentinel string', async () => {
 		secretStorage.get.onFirstCall().resolves('stored-key');
+		secretStorage.get.onSecondCall().resolves('stored-key');
 		secretStorage.get.resolves(undefined);
 		invoke.callsFake(() => Promise.reject('deepgram_unauthorized'));
 
@@ -180,6 +182,32 @@ suite('DeepgramTauriProvider', () => {
 			() => provider.transcribe('/tmp/rec.wav'),
 			/Invalid Deepgram API key\. It has been removed/
 		);
+	});
+
+	test('a 401 does not delete a key that was replaced while the request ran (VERBA-64)', async () => {
+		// Sent with the old key; the key window saved a new one before the 401.
+		secretStorage.get.onFirstCall().resolves('old-key');
+		secretStorage.get.resolves('new-key');
+		invoke.rejects(new Error('deepgram_unauthorized'));
+
+		await assert.rejects(
+			() => provider.transcribe('/tmp/rec.wav'),
+			(err: Error) => /new key has been saved since/.test(err.message) && !/environment/.test(err.message)
+		);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('rejectApiKey (continuous, VERBA-65) deletes the refused key', async () => {
+		const message = await provider.rejectApiKey('stored-key');
+		sinon.assert.calledOnce(secretStorage.delete);
+		assert.doesNotMatch(message, /new key has been saved since/);
+	});
+
+	test('rejectApiKey keeps a key that was replaced meanwhile (VERBA-64)', async () => {
+		secretStorage.get.resolves('new-key');
+		const message = await provider.rejectApiKey('old-key');
+		assert.strictEqual(secretStorage.delete.called, false);
+		assert.match(message, /new key has been saved since/);
 	});
 
 	test('does not clear the stored key for a non-sentinel error', async () => {

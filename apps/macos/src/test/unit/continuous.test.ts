@@ -131,7 +131,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 		const s = session(deps);
 		await s.toggle();
 		assert.strictEqual(s.isActive(), false);
-		sinon.assert.calledOnce(deps.rejectApiKey);
+		sinon.assert.calledOnceWithExactly(deps.rejectApiKey, 'dg-key');
 		assert.match(String(deps.notifier.error.firstCall.args[0]), /key rejected/);
 	});
 

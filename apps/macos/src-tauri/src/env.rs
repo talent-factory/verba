@@ -35,7 +35,7 @@ pub fn env_var(name: String) -> Option<String> {
 /// out so tests can exercise the positive path (allowlisted name → trimmed
 /// value) and the blank filter without mutating the process environment — a
 /// concurrent `setenv`/`getenv` across test threads aborts on macOS.
-fn env_var_with(name: &str, read: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn env_var_with(name: &str, read: impl Fn(&str) -> Option<String>) -> Option<String> {
     if !ALLOWED.contains(&name) {
         return None;
     }

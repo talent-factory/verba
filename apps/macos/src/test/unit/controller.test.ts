@@ -4,7 +4,7 @@ import * as sinon from 'sinon';
 import type { DetectedSurface } from '@verba/core';
 import { NoSpeechError } from '@verba/core';
 
-import { DictationController, type ControllerDeps } from '../../controller';
+import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
 import type { DeliveryPorts, Intent, PasteOutcome } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { KeyPromptCoordinator } from '../../keyPrompt';
@@ -1137,6 +1137,71 @@ suite('DictationController', () => {
 
 		assert.ok(deps.delivery.paste.calledOnce, 'the locally transcribed text is still delivered');
 		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineFallback));
+	});
+
+	test('a local cleanup says on the HUD that only the simplified cleanup ran (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			return 'cleaned locally';
+		});
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.delivery.paste.calledOnceWith('cleaned locally'));
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.localCleanup));
+	});
+
+	test('a cleanup offline fallback names it; with an offline transcription too, both (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; meta.offlineFallback = true; }
+			return 'cleaned locally';
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.cleanupOfflineFallback));
+
+		const both = createDeps();
+		both.deepgram.transcribe = sinon.stub().resolves({ text: 'hello', offlineFallback: true });
+		both.cleanup.process = deps.cleanup.process;
+		await dictate(new DictationController(both as unknown as ControllerDeps));
+		assert.ok(both.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineAllLocal));
+	});
+
+	test('a local cleanup that times out names the local model, not Claude, and shows no "cleaned" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake((_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			return new Promise(() => {});
+		});
+		await dictate(new DictationController({ ...(deps as unknown as ControllerDeps), cleanupTimeoutMs: 10 }));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'), 'the raw transcript is delivered');
+		assert.ok(deps.notifier.warn.calledWithMatch(/local cleanup timed out/));
+		assert.ok(deps.notifier.warn.neverCalledWithMatch(/Claude may be unreachable/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('a rejected local result delivers the raw transcript without the "cleaned locally" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			throw new Error('Local cleanup result discarded: the local model answered the dictation instead of cleaning it');
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'));
+		assert.ok(deps.notifier.warn.calledWithMatch(/cleanup skipped/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('a Claude cleanup shows no local hint', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'claude'; }
+			return 'cleaned by claude';
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.ui.showMessage.notCalled);
 	});
 
 	test('the active provider sets the transcribe bound and its timeout message (VERBA-17)', async () => {

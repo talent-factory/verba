@@ -39,11 +39,11 @@ pub(crate) fn get(key: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn set(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn set(key: &str, value: &str) -> Result<(), String> {
     entry(key)?.set_password(value).map_err(|e| e.to_string())
 }
 
-fn delete(key: &str) -> Result<(), String> {
+pub(crate) fn delete(key: &str) -> Result<(), String> {
     match entry(key)?.delete_credential() {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -54,7 +54,7 @@ fn delete(key: &str) -> Result<(), String> {
 /// macOS "allow access" dialog (e.g. after an ad-hoc rebuild changes the code
 /// signature); a sync Tauri command runs on the main thread and would freeze the
 /// event loop (HUD, tray, heartbeat) for as long as that dialog is open.
-async fn off_main<T: Send + 'static>(
+pub(crate) async fn off_main<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
@@ -81,11 +81,16 @@ fn simulated_read_failure(key: &str, sim: Option<&str>) -> bool {
     }
 }
 
+/// Whether the debug read-failure simulation covers `key` right now (always
+/// `false` in release builds). Also used by the key window (keys.rs).
+pub(crate) fn read_failure_simulated(key: &str) -> bool {
+    cfg!(debug_assertions)
+        && simulated_read_failure(key, std::env::var(SIMULATE_READ_FAILURE_ENV).ok().as_deref())
+}
+
 #[tauri::command]
 pub async fn secret_get(key: String) -> Result<Option<String>, String> {
-    if cfg!(debug_assertions)
-        && simulated_read_failure(&key, std::env::var(SIMULATE_READ_FAILURE_ENV).ok().as_deref())
-    {
+    if read_failure_simulated(&key) {
         return Err(format!("simulated read failure ({SIMULATE_READ_FAILURE_ENV})"));
     }
     off_main(move || get(&key)).await

@@ -176,6 +176,18 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.strictEqual(secretStorage.delete.calledOnceWith(API_KEY_STORAGE_KEY), true);
 	});
 
+	test('a 401 does not delete a key that was replaced while the request ran (VERBA-64)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		secretStorage.get.onFirstCall().resolves('old-key');
+		secretStorage.get.resolves('new-key');
+		const err: any = new Error('unauthorized');
+		err.status = 401;
+		transcribeFile.rejects(err);
+
+		await assert.rejects(() => provider.transcribe('audio.wav'), /new key has been saved since/);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
 	test('wraps a generic SDK error', async () => {
 		const { provider, transcribeFile } = makeProvider();
 		transcribeFile.rejects(new Error('network boom'));

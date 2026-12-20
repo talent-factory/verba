@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
-import { validateTranscript, API_KEY_STORAGE_KEY, truncateKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
+import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
 // `../src-tauri/src/transcribe.rs` — there is no shared type across the
@@ -93,11 +93,14 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	}
 
 	/**
-	 * Deepgram refused the key of a continuous session: forget it, as after a
-	 * refused dictation, and return the message to show.
+	 * Deepgram refused `usedKey` for a continuous session: forget it, as after a
+	 * refused dictation — unless it was replaced meanwhile (VERBA-64 key
+	 * window), then the new key stays — and return the message to show.
 	 */
-	async rejectApiKey(): Promise<string> {
-		await this.secretStorage.delete(API_KEY_STORAGE_KEY);
+	async rejectApiKey(usedKey: string): Promise<string> {
+		if (!await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, usedKey)) {
+			return REPLACED_DEEPGRAM_API_KEY_MESSAGE;
+		}
 		return this.invalidKeyMessage();
 	}
 
@@ -154,7 +157,9 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			});
 		} catch (err: unknown) {
 			if (err === UNAUTHORIZED_SENTINEL || (err instanceof Error && err.message === UNAUTHORIZED_SENTINEL)) {
-				await this.secretStorage.delete(API_KEY_STORAGE_KEY);
+				if (!await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey)) {
+					throw new Error(REPLACED_DEEPGRAM_API_KEY_MESSAGE);
+				}
 				throw new Error(await this.invalidKeyMessage());
 			}
 			const detail = err instanceof Error ? err.message : String(err);

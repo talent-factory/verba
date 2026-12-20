@@ -44,8 +44,8 @@ export interface ContinuousDeps {
 	provider(): string;
 	/** The Deepgram key; may ask for it (Keychain dialog, key prompt). */
 	liveApiKey(signal: AbortSignal): Promise<string>;
-	/** Deepgram refused the key: forget it; returns the message to show. */
-	rejectApiKey(): Promise<string>;
+	/** Deepgram refused this key: forget it (unless replaced meanwhile); returns the message to show. */
+	rejectApiKey(usedKey: string): Promise<string>;
 	/** Glossary terms, already truncated for Deepgram's `keyterm`. */
 	keyterms(): string[];
 	/** Deepgram `language` (`multi` or a code). */
@@ -201,6 +201,7 @@ export class ContinuousSession {
 		this.phase = 'starting';
 		this.reset();
 		const run = this.run;
+		let apiKey: string | undefined;
 		this.deps.setDictationActive?.(true);
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before its
@@ -219,7 +220,7 @@ export class ContinuousSession {
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] continuous: could not capture the key-prompt target app: ${errText(err)}`);
 			});
-			const apiKey = await this.withKeyPrep((signal) => this.deps.liveApiKey(signal));
+			apiKey = await this.withKeyPrep((signal) => this.deps.liveApiKey(signal));
 			// The cleanup key now, not per utterance: no key prompt mid-session.
 			const prepareCleanup = this.deps.cleanup.prepareApiKey;
 			if (prepareCleanup) {
@@ -253,8 +254,8 @@ export class ContinuousSession {
 			if (pending && this.phase === 'running') { await this.end(pending); }
 		} catch (err) {
 			let message = errText(err);
-			if (message === UNAUTHORIZED_SENTINEL) {
-				message = await this.deps.rejectApiKey().catch((e: unknown) => {
+			if (message === UNAUTHORIZED_SENTINEL && apiKey !== undefined) {
+				message = await this.deps.rejectApiKey(apiKey).catch((e: unknown) => {
 					console.warn(`[Verba] continuous: could not forget the refused Deepgram key: ${errText(e)}`);
 					return t('error.keychainDelete', { error: errText(e) });
 				});

@@ -31,6 +31,7 @@ export default defineConfig({
 				hud: 'hud.html',
 				history: 'history.html',
 				costs: 'costs.html',
+				keys: 'keys.html',
 			},
 		},
 	},

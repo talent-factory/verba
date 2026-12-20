@@ -28,6 +28,10 @@ export const HUD_MESSAGES = {
 	offlineFallback: { labelKey: 'hud.offlineFallback', severity: 'warn', icon: '⇣' },
 	/** Continuous dictation (VERBA-65): another app was in front, the text is on the clipboard. */
 	continuousHeld: { labelKey: 'hud.continuousHeld', severity: 'warn', icon: '⧉' },
+	// VERBA-15: only the simplified local cleanup ran.
+	localCleanup: { labelKey: 'hud.localCleanup', severity: 'warn', icon: '◐' },
+	cleanupOfflineFallback: { labelKey: 'hud.cleanupOfflineFallback', severity: 'warn', icon: '⇣' },
+	offlineAllLocal: { labelKey: 'hud.offlineAllLocal', severity: 'warn', icon: '⇣' },
 } as const satisfies Record<string, HudMessage>;
 
 /** Accent color for a severity: warn = amber, error = red. */

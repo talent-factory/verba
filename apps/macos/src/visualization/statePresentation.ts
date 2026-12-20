@@ -13,12 +13,25 @@ export interface Presentation {
 	trayTitle: string;
 }
 
+/**
+ * True while `cleanup.provider` is `local` (VERBA-15): the HUD then says the
+ * transcript is processed locally, and the idle tooltip carries the
+ * "simplified local cleanup" hint permanently. Set by `wiring.ts` on startup
+ * and every config change.
+ */
+let localCleanupActive = false;
+
+export function setLocalCleanupActive(active: boolean): void {
+	localCleanupActive = active;
+}
+
 /** Colors, icons and the text keys per state; texts are resolved per call (VERBA-50). */
 function table(state: DictationState): Presentation {
 	switch (state) {
 		case 'idle': return {
 			hudVisible: false, hudIcon: '', hudLabel: '', hudAccent: '',
-			trayTooltip: t('state.idle.tooltip'), trayTitle: '',
+			trayTooltip: localCleanupActive ? `${t('state.idle.tooltip')} · ${t('tray.localCleanupHint')}` : t('state.idle.tooltip'),
+			trayTitle: '',
 		};
 		case 'recording': return {
 			hudVisible: true, hudIcon: '🎙', hudLabel: t('state.recording.hud'), hudAccent: '#e5484d',
@@ -29,7 +42,7 @@ function table(state: DictationState): Presentation {
 			trayTooltip: t('state.transcribing.tooltip'), trayTitle: '…',
 		};
 		case 'processing': return {
-			hudVisible: true, hudIcon: '⚙', hudLabel: t('state.processing.hud'), hudAccent: '#3b82f6',
+			hudVisible: true, hudIcon: '⚙', hudLabel: t(localCleanupActive ? 'state.processingLocal.hud' : 'state.processing.hud'), hudAccent: '#3b82f6',
 			trayTooltip: t('state.processing.tooltip'), trayTitle: '…',
 		};
 	}

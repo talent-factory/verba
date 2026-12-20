@@ -18,6 +18,11 @@ export interface ServerDeps {
 	 *  the key, so shared instances would leak settings between parallel calls. */
 	createTranscriber(): Transcriber;
 	createCleanup(): Cleanup;
+	/**
+	 * The local cleanup (VERBA-15, Ollama on 127.0.0.1) for `cleanup.provider:
+	 * "local"`. Absent: such a call skips the cleanup (never Claude instead).
+	 */
+	createLocalCleanup?(model: string): Cleanup;
 	/** Present only with `mcp.exposeHistory: true` (opt-in); else no history tools. */
 	history?: HistoryReader;
 	/** Scrubs known key values from any text leaving the process. */
@@ -120,6 +125,7 @@ export function createServer(deps: ServerDeps): McpServer {
 					glossary: glossary.merged,
 					transcriber: deps.createTranscriber(),
 					cleanup: deps.createCleanup(),
+					localCleanup: deps.createLocalCleanup?.(config.cleanupLocalModel),
 					transcribeTimeoutMs: deps.transcribeTimeoutMs,
 					cleanupTimeoutMs: deps.cleanupTimeoutMs,
 					prepareKeys: deps.prepareKeys,

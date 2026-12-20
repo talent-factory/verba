@@ -16,6 +16,9 @@ which cannot run inside Tauri's WebView — see the Status section below.
   transcription (`transcribe.rs`) — `@deepgram/sdk` refuses to run inside
   Tauri's WebView, so this replaces `@verba/core`'s SDK-based
   `DeepgramProvider` with a plain REST call.
+- ✅ Local cleanup through Ollama (`cleanup.provider: "local"`, `ollama.rs`,
+  `cleanupSwitch.ts`) and as offline fallback for Claude, marked in the UI as
+  simplified (VERBA-15)
 - ✅ Offline transcription with whisper.cpp compiled into the app (`whisper-rs`
   + Metal, `whisper_local.rs`; models downloaded from the tray, `models.rs`) —
   `transcription.provider: "local"`; Deepgram falls back to it when offline.

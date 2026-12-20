@@ -1,6 +1,6 @@
 [package]
 name = "verba-macos"
-version = "0.1.0-beta"
+version = "1.0.0"
 description = "Verba for macOS — system-wide dictation menu-bar app"
 edition = "2021"
 rust-version = "1.77"

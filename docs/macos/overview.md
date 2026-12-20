@@ -1,7 +1,7 @@
 # Overview & Status
 
-!!! warning "Public Beta"
-    The macOS app is a **Public Beta**. It is functional and used daily during development, but there is no packaged build yet — you run it from source. Expect rough edges.
+!!! note "Installation from source"
+    The macOS app (version 1.0.0) is stable and in daily use. There is no notarized `.dmg` yet: you install it by building it from source with `just macos-build` — see [Installation](installation.md).
 
 Verba's macOS app brings the same dictation pipeline as the VS Code extension to the entire operating system: **system-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.** Email, chat, browser forms, notes — anywhere you can paste, you can dictate.
 
@@ -17,8 +17,8 @@ See [Usage](usage.md) for the full interaction details and [Configuration](confi
 
 ## Status
 
-- **Functional**, actively developed, no packaged `.dmg` build published yet.
-- Run it via `just macos-dev` — see [Installation](installation.md) for build-from-source setup.
+- **Stable**, version 1.0.0, in daily use and actively developed.
+- Installed by building from source (`just macos-build`); no notarized `.dmg` is published yet — see [Installation](installation.md). For development, `just macos-dev` runs it directly.
 - Requires macOS; Microphone and Accessibility permissions (see [Permissions](permissions.md)).
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->

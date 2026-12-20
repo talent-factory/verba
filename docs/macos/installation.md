@@ -1,6 +1,6 @@
 # Installation
 
-!!! warning "Public Beta"
+!!! note "Build from source"
     There is no downloadable, notarized `.dmg` yet. The macOS app is installed by building it from source.
 
 ## Prerequisites

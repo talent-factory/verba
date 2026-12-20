@@ -13,14 +13,14 @@ Use the **VS Code extension** if you:
 
 → [Install the VS Code extension](../vscode/installation.md)
 
-## macOS App — Public Beta
+## macOS App
 
-Use the **macOS app (Public Beta)** if you:
+Use the **macOS app** if you:
 
 - want dictation **system-wide**, in any app — email, chat, browser, notes, not just VS Code
 - prefer a lightweight menu-bar companion over an editor extension
 
-The macOS app is currently a **Public Beta**, built from source (no packaged `.dmg` yet). It shares the same bring-your-own-key model and post-processing pipeline as the extension.
+The macOS app is stable (version 1.0.0). It is installed by building it from source; there is no notarized `.dmg` yet. It shares the same bring-your-own-key model and post-processing pipeline as the extension.
 
 → [Install the macOS app](../macos/installation.md)
 

@@ -134,8 +134,9 @@ impl TextClipboard for Clipboard {
 }
 
 pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
-    // VERBA-46: while a menu Verba opened is open, the synthetic ⌘V would go to
-    // the menu, not the target app (e.g. a recording stopped with the menu open).
+    // VERBA-46/59: while a Verba menu is open — opened by the shortcut or by a
+    // click on the menu-bar icon — the synthetic ⌘V would go to the menu, not
+    // the target app (e.g. a recording stopped with the menu open).
     use crate::menu_shortcut::{wait_until_menu_closed, MenuWait};
     match wait_until_menu_closed(std::time::Duration::from_secs(60)) {
         MenuWait::NotOpen | MenuWait::Closed { focus_kept: true } => {}

@@ -48,6 +48,16 @@ pub(crate) fn other_verba_window_focused(app: &tauri::AppHandle, except: &[&str]
     })
 }
 
+/// Label of the Verba window (not the HUD) that has keyboard focus, if any.
+/// Used by the About panel's watcher while the panel is open (VERBA-53).
+pub(crate) fn focused_verba_window(app: &tauri::AppHandle) -> Option<String> {
+    use tauri::Manager;
+    app.webview_windows()
+        .into_iter()
+        .find(|(label, w)| label.as_str() != "hud" && w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        .map(|(label, _)| label)
+}
+
 /// pid of the frontmost app, or `None` when there is none or it is Verba itself
 /// (then there is no other app to hand focus back to).
 #[tauri::command]

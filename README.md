@@ -101,7 +101,7 @@ Full guide: [MCP Server](docs/mcp-server.md)
 ## Prerequisites
 
 - [ffmpeg](https://ffmpeg.org/) -- required for the VS Code extension's microphone recording (the macOS app captures audio natively via `cpal` and does not need ffmpeg)
-- Deepgram API Key (Nova-3 transcription), shared by both surfaces -- *or* [whisper-cpp](https://github.com/ggml-org/whisper.cpp) for offline transcription (VS Code only, for now)
+- Deepgram API Key (Nova-3 transcription), shared by both surfaces -- *or* [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for offline transcription (VS Code: whisper-cpp CLI; macOS: built into the app)
 - Anthropic API Key (Claude post-processing), shared by both surfaces
 
 ### Installing ffmpeg

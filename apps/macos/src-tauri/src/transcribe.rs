@@ -23,6 +23,11 @@ use crate::cancel::{run_cancellable, CancelRegistry, Cancelled};
 /// user sees a raw `Transcription failed: deepgram_unauthorized` instead).
 const DEEPGRAM_UNAUTHORIZED: &str = "deepgram_unauthorized";
 
+/// Prefix of the error when Deepgram could not be reached at all (VERBA-17
+/// fallback to local whisper). Keep in sync with `OFFLINE_SENTINEL` in
+/// `../../src/transcriptionSwitch.ts`.
+const DEEPGRAM_OFFLINE: &str = "deepgram_offline";
+
 /// Requests hang instead of failing without this: `reqwest::Client::new()`
 /// has no default timeout, and a stalled connection would otherwise leave
 /// the frontend's "Transcribing…" phase stuck forever with no error.
@@ -119,6 +124,10 @@ pub async fn deepgram_transcribe(
                 if e.is_timeout() {
                     "Transcription failed: request timed out — check your network connection"
                         .to_string()
+                } else if e.is_connect() {
+                    // No connection at all (offline, DNS, refused): the frontend
+                    // may fall back to local whisper (VERBA-17). Nothing was sent.
+                    format!("{DEEPGRAM_OFFLINE}: {e}")
                 } else {
                     format!("Transcription failed: {e}")
                 }
@@ -424,5 +433,11 @@ mod tests {
             build_error_message(503, ""),
             "Transcription failed (503): (empty response body)"
         );
+    }
+
+    #[test]
+    fn the_offline_sentinel_matches_the_frontend() {
+        let ts = include_str!("../../src/transcriptionSwitch.ts");
+        assert!(ts.contains(&format!("'{DEEPGRAM_OFFLINE}'")));
     }
 }

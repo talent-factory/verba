@@ -24,6 +24,7 @@ mod hud;
 mod mcp_host;
 mod menu;
 mod menu_shortcut;
+mod models;
 mod paste;
 mod permissions;
 mod secret;
@@ -31,6 +32,7 @@ mod store;
 mod tap_liveness;
 mod transcribe;
 mod tray;
+mod whisper_local;
 
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
@@ -159,6 +161,9 @@ pub fn run() {
             store::kv_load,
             store::kv_set,
             transcribe::deepgram_transcribe,
+            models::whisper_model_status,
+            whisper_local::whisper_transcribe,
+            whisper_local::whisper_preload,
             tray::set_tray_state,
         ])
         .setup(|app| {
@@ -194,6 +199,9 @@ pub fn run() {
             // Dictation history (VERBA-13): SQLite in the app data dir. A failure
             // to open it disables history only; the app still starts.
             app.manage(history::HistoryState::open(app.path().app_data_dir().ok()));
+            // Whisper models for offline transcription (VERBA-17), in the app
+            // data dir as well; needed before the tray lists them.
+            models::init(app.path().app_data_dir().ok());
 
             let menu = menu::build_settings_menu(app.handle())?;
 

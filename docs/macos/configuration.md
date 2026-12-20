@@ -42,7 +42,8 @@ For the bundled `Verba.app`, store them in the Keychain: launch the app and dict
 |-----|------|---------|-------------|
 | `language` | String | `"auto"` | Language used by Claude for post-processing/cleanup. |
 | `transcription.language` | String | `"multi"` | Language passed to Deepgram for transcription (`"multi"` for multilingual code-switching, or a specific code like `"de"`). |
-| `transcription.provider` | String | `"deepgram"` | Transcription provider. `"local"` is listed in the tray menu but not yet wired on macOS — Deepgram is always used regardless of this value. |
+| `transcription.provider` | String | `"deepgram"` | Transcription provider: `"deepgram"` (cloud, Deepgram Nova-3) or `"local"` (whisper.cpp inside the app, offline — see [Offline transcription](usage.md#offline-transcription-whispercpp)). Any other value counts as `"deepgram"`. Tray: **Provider**. Read per dictation. |
+| `transcription.localModel` | String | `"base"` | Whisper model for `"local"`: `"tiny"`, `"base"`, `"small"`, `"medium"` or `"large-v3-turbo"` (same names and default as the VS Code extension). Downloaded from the tray (**Lokales Modell**) into `~/Library/Application Support/ch.talent-factory.verba/models/`. An unknown name fails the dictation with a message. |
 | `glossary` | String[] | `[]` | Terms preserved during transcription (Deepgram) and cleanup (Claude). Non-string or blank entries are dropped. |
 | `expansions` | `{abbreviation, expansion}[]` | `[]` | Text abbreviations expanded during Claude post-processing. Malformed entries are dropped individually. |
 | `templates` | Template[] | 9 bundled defaults | Post-processing templates — see [Templates](#templates) below. |
@@ -90,7 +91,8 @@ The 9 bundled defaults are: **Freitext**, **Commit Message**, **JavaDoc**, **Mar
   "language": "de",
   "transcription": {
     "language": "multi",
-    "provider": "deepgram"
+    "provider": "deepgram",
+    "localModel": "base"
   },
   "glossary": ["Verba", "Kubernetes", "PostgreSQL"],
   "expansions": [

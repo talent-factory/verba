@@ -196,5 +196,19 @@
   "perm.openSettingsFailed": "Could not open System Settings: {error}. Open Privacy & Security manually.",
   "perm.pttActivationFailed": "Push-to-Talk could not be activated ({error}) — use Ctrl+Alt+D.",
 
-  "store.corrupt": "Saved Verba data (store.json) was corrupt and has been backed up to {path}. Cost tracking starts over."
+  "store.corrupt": "Saved Verba data (store.json) was corrupt and has been backed up to {path}. Cost tracking starts over.",
+
+  "menu.localModel": "Local model: {model}",
+  "menu.settingLocalModel": "Local model",
+  "menu.modelInstalled": "downloaded",
+  "menu.modelMissing": "not downloaded",
+  "menu.modelDownload": "⬇ Download “{model}” ({size})",
+  "menu.modelDownloading": "⬇ {model}: {progress} – click to cancel",
+  "notify.modelDownloaded": "Whisper model “{model}” is downloaded. Local transcription is ready.",
+  "notify.modelDownloadFailed": "Could not download the whisper model “{model}”: {error}",
+  "notify.transcribeTimeoutLocal": "Verba: local transcription timed out after {ms}ms — choose a smaller model (Tray → “Local model”).",
+  "error.localModelMissing": "the local whisper model “{model}” is not downloaded. Tray → “Local model” → download, or switch the provider to Deepgram",
+  "error.localModelUnknown": "unknown local model “{model}” (transcription.localModel); allowed: tiny, base, small, medium, large-v3-turbo",
+  "error.deepgramOffline": "Deepgram is unreachable ({error}). For offline dictation, download a local model (Tray → “Local model”)",
+  "hud.offlineFallback": "Offline – transcribed locally"
 }

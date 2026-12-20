@@ -1127,6 +1127,46 @@ suite('DictationController', () => {
 		assert.ok(deps.ui.setState.calledWith('idle'), 'idles immediately');
 	});
 
+	test('an offline fallback to local whisper is shown on the HUD after delivery (VERBA-17)', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().resolves({ text: 'hello', offlineFallback: true });
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.delivery.paste.calledOnce, 'the locally transcribed text is still delivered');
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineFallback));
+	});
+
+	test('the active provider sets the transcribe bound and its timeout message (VERBA-17)', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().returns(new Promise(() => {}));
+		const controller = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			transcribeTimeoutMs: 60_000,
+			deepgram: { ...deps.deepgram, timeoutMs: () => 10, kind: () => 'local' },
+		} as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.notifier.error.calledWithMatch(/local transcription timed out after 10ms/), 'the local bound (10 ms) applies, not the default');
+		assert.ok(deps.cleanup.process.notCalled);
+	});
+
+	test('a provider without its own bound keeps the default and the Deepgram message', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().returns(new Promise(() => {}));
+		const controller = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			transcribeTimeoutMs: 10,
+			deepgram: { ...deps.deepgram, timeoutMs: () => undefined, kind: () => 'deepgram' },
+		} as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.notifier.error.calledWithMatch(/Deepgram may be unreachable/));
+	});
+
 	test('a new recording during the message window cancels the pending hide timer (supersession)', async () => {
 		let cancelled = false;
 		const deps = createDeps();

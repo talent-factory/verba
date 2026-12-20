@@ -12,7 +12,9 @@
 //! running model through whisper.cpp's abort callback.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -24,12 +26,18 @@ use crate::models;
 /// whisper.cpp's input rate.
 pub const WHISPER_RATE: u32 = 16_000;
 
-/// Below this RMS (of samples in -1..1) the recording counts as silence and
-/// is not run through the model: whisper tends to invent text for silence
-/// ("Thank you.", subtitle credits). Roughly -50 dBFS.
+/// If even the loudest [`GATE_FRAME`] stays below this RMS (of samples in
+/// -1..1), the recording counts as silence and is not run through the model:
+/// whisper tends to invent text for silence ("Thank you.", subtitle credits).
+/// Roughly -50 dBFS.
 const SILENCE_RMS: f32 = 0.003;
 
-/// Segments whisper itself rates as "no speech" above this are dropped.
+/// Frame of the silence gate: 50 ms at 16 kHz. Per frame, not over the whole
+/// recording, so a long take with a little quiet speech is not averaged away.
+const GATE_FRAME: usize = 800;
+
+/// whisper.cpp's no-speech threshold. whisper.cpp drops a window only when it
+/// is above this *and* decoded with low confidence, so no own filter on top.
 const NO_SPEECH_PROB: f32 = 0.6;
 
 /// whisper's prompt window is 224 tokens; a glossary longer than this many
@@ -97,6 +105,11 @@ pub fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
     Ok(to_whisper_input(&samples, spec.channels, spec.sample_rate))
 }
 
+/// The RMS of the loudest [`GATE_FRAME`] (the whole input if shorter).
+pub fn peak_frame_rms(samples: &[f32]) -> f32 {
+    samples.chunks(GATE_FRAME).map(rms).fold(0.0, f32::max)
+}
+
 pub fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -129,12 +142,12 @@ pub fn initial_prompt(glossary: &[String]) -> Option<String> {
     (!prompt.is_empty()).then_some(prompt)
 }
 
-/// Joins the kept segments into one transcript.
-pub fn join_segments<'a>(segments: impl IntoIterator<Item = (&'a str, f32)>) -> String {
+/// Joins whisper's segments into one transcript. whisper.cpp has already
+/// left out the windows it judged to be no speech ([`NO_SPEECH_PROB`]).
+pub fn join_segments<'a>(segments: impl IntoIterator<Item = &'a str>) -> String {
     segments
         .into_iter()
-        .filter(|(_, no_speech)| *no_speech < NO_SPEECH_PROB)
-        .map(|(text, _)| text.trim())
+        .map(str::trim)
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -177,20 +190,61 @@ fn context_for(path: &Path) -> Result<Arc<WhisperContext>, String> {
     Ok(ctx)
 }
 
-/// Frees the cached model. Must run before ggml's own exit-time teardown:
-/// its static Metal device asserts that no buffers are left
-/// (`GGML_ASSERT([rsets->data count] == 0)` → SIGABRT on every quit).
-extern "C" fn unload_at_exit() {
-    // `try_lock`: never block process exit. The lock is only held for a
-    // moment (loads and runs happen outside it); a run still in flight keeps
-    // its own reference, which this cannot free.
-    match CONTEXT.try_lock() {
-        Ok(mut guard) => drop(guard.take()),
-        Err(std::sync::TryLockError::Poisoned(p)) => drop(p.into_inner().take()),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            eprintln!("[Verba] whisper model busy at exit; not unloaded");
-        }
+/// Model loads and runs in flight; each holds Metal buffers of its own.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// Set at exit: every run in flight aborts at its next check.
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// How long the exit waits for runs and loads to end.
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+/// Counts one load or run in [`BUSY`] for its lifetime.
+struct Busy;
+
+impl Busy {
+    fn enter() -> Self {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        Busy
     }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits until no load or run is in flight; `false` after `timeout`.
+fn wait_idle(timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    while BUSY.load(Ordering::SeqCst) > 0 {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Frees every model before ggml's own exit-time teardown: its static Metal
+/// device asserts that no buffers are left (`GGML_ASSERT([rsets->data count]
+/// == 0)` → SIGABRT). Runs in flight are aborted and awaited (bounded); a
+/// load that does not end in time (it cannot be aborted) leaves buffers
+/// behind, so the process then ends with `_exit`, skipping that teardown.
+extern "C" fn unload_at_exit() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let idle = wait_idle(EXIT_WAIT);
+    if idle {
+        CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        return;
+    }
+    eprintln!("[Verba] whisper still busy at exit; skipping the ggml teardown");
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    // SAFETY: plain libc call; the process is exiting anyway.
+    unsafe { _exit(0) }
 }
 
 /// Registers [`unload_at_exit`] once, after the first model load. `atexit`
@@ -222,6 +276,8 @@ fn run_whisper(
     prompt: Option<&str>,
     cancel: CancellationToken,
 ) -> Result<LocalTranscription, String> {
+    // First, so it is dropped last: after `state` and `ctx`.
+    let _busy = Busy::enter();
     let ctx = context_for(model)?;
     if cancel.is_cancelled() {
         return Err("cancelled".to_string());
@@ -246,7 +302,7 @@ fn run_whisper(
     // on this stack frame until `full` has returned.
     unsafe extern "C" fn should_abort(data: *mut std::ffi::c_void) -> bool {
         // SAFETY: `data` is `&cancel` below, valid for the whole `full` call.
-        unsafe { (*(data as *const CancellationToken)).is_cancelled() }
+        SHUTTING_DOWN.load(Ordering::SeqCst) || unsafe { (*(data as *const CancellationToken)).is_cancelled() }
     }
     // SAFETY: the callback only reads the token; `cancel` outlives `state.full`.
     unsafe {
@@ -259,11 +315,9 @@ fn run_whisper(
         return Err("cancelled".to_string());
     }
     ran.map_err(|e| format!("whisper failed: {e}"))?;
-    let segments: Vec<(String, f32)> = state
-        .as_iter()
-        .map(|s| (s.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default(), s.no_speech_probability()))
-        .collect();
-    let text = join_segments(segments.iter().map(|(t, p)| (t.as_str(), *p)));
+    let segments: Vec<String> =
+        state.as_iter().map(|s| s.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default()).collect();
+    let text = join_segments(segments.iter().map(String::as_str));
     let detected_language = if language.is_none() {
         whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string)
     } else {
@@ -294,7 +348,7 @@ pub async fn whisper_transcribe(
     let work = |token: CancellationToken| async move {
         tokio::task::spawn_blocking(move || {
             let audio = read_wav(Path::new(&audio_path))?;
-            let level = rms(&audio);
+            let level = peak_frame_rms(&audio);
             if level < SILENCE_RMS {
                 eprintln!("[Verba] whisper: recording below the silence gate (rms {level:.4} < {SILENCE_RMS}), not transcribed");
                 return Ok(LocalTranscription { text: String::new(), detected_language: None });
@@ -320,6 +374,7 @@ pub async fn whisper_transcribe(
 pub fn whisper_preload(app: tauri::AppHandle, model: String) {
     let Some(path) = models::installed_path(&model) else { return };
     std::thread::spawn(move || {
+        let _busy = Busy::enter();
         if let Err(e) = context_for(&path) {
             eprintln!("[Verba] whisper preload: {e}");
             models::notify(
@@ -414,9 +469,37 @@ mod tests {
     }
 
     #[test]
-    fn drops_no_speech_segments() {
-        let segs = [(" Hallo", 0.1), (" Untertitel von Amara.org", 0.9), (" Welt ", 0.2), ("  ", 0.0)];
+    fn joins_the_segments_whisper_kept() {
+        let segs = [" Hallo", " Welt ", " ", ""];
         assert_eq!(join_segments(segs), "Hallo Welt");
+    }
+
+    #[test]
+    fn quiet_speech_in_a_long_take_passes_the_gate() {
+        // 28 s of silence and 2 s of speech at about -40 dBFS (RMS 0.01):
+        // the mean over the take is below the gate, the loudest frame is not.
+        let rate = WHISPER_RATE as usize;
+        let mut take = vec![0.0f32; 28 * rate];
+        take.extend((0..2 * rate).map(|i| if i % 2 == 0 { 0.01 } else { -0.01 }));
+        assert!(rms(&take) < SILENCE_RMS);
+        assert!(peak_frame_rms(&take) >= SILENCE_RMS);
+        assert!(peak_frame_rms(&vec![0.001; 30 * rate]) < SILENCE_RMS);
+        assert_eq!(peak_frame_rms(&[]), 0.0);
+    }
+
+    #[test]
+    fn exit_waits_for_runs_in_flight() {
+        assert!(wait_idle(Duration::from_millis(10)));
+        let busy = Busy::enter();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(busy);
+        });
+        assert!(wait_idle(Duration::from_secs(2)), "ends once the run is done");
+        release.join().unwrap();
+        let stuck = Busy::enter();
+        assert!(!wait_idle(Duration::from_millis(30)), "gives up after the timeout");
+        drop(stuck);
     }
 
     /// End to end without the app: downloads `$VERBA_WHISPER_TEST_MODEL`

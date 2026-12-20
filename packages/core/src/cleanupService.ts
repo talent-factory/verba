@@ -393,6 +393,15 @@ export class CleanupService implements ProcessingStage {
 		return new Promise(resolve => setTimeout(resolve, ms));
 	}
 
+	/**
+	 * Drops the cached Anthropic client, so the next request builds one with
+	 * the then-stored key. Call after the key was replaced or deleted outside
+	 * the prompt path (macOS key window, VERBA-64).
+	 */
+	resetClient(): void {
+		this._client = null;
+	}
+
 	private getClient(apiKey: string): Anthropic {
 		if (!this._client) {
 			this._client = new Anthropic({ ...this.clientOptions, apiKey });

@@ -12,7 +12,7 @@ const HOTKEY = 'Control+Alt+D';
 const COST_REFRESH_MS = 10 * 60 * 1000;
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs } = await createDictationController();
+	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs, onApiKeysChanged } = await createDictationController();
 	// Opens the tray menu from the keyboard (VERBA-46, `shortcuts.openMenu`):
 	// a modifier-only combination is detected by the Rust event tap, a classic
 	// shortcut is registered here. Independent of the dictation hotkey below.
@@ -40,6 +40,8 @@ async function main(): Promise<void> {
 	// WebView owns the records (see costTracking.ts).
 	void listen('costs:reset-requested', () => { void costs.reset(); });
 	void listen('costs:refresh-requested', () => { void costs.publish(); });
+	// API key window (VERBA-64): a key was stored or deleted.
+	void listen('keys:changed', () => { onApiKeysChanged(); });
 	// Recompute now and then, so the tray's month total turns over at the start
 	// of a month without a dictation (Rust rebuilds the menu only on a change).
 	setInterval(() => { void costs.publish(); }, COST_REFRESH_MS);

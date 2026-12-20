@@ -313,6 +313,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         None => None,
     };
     let costs_open = MenuItem::with_id(app, crate::costs::MENU_ID_OPEN, tr("menu.openCosts"), true, None::<&str>)?;
+    let keys_open = MenuItem::with_id(app, crate::keys::MENU_ID_OPEN, tr("menu.openKeys"), true, None::<&str>)?;
     let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", tr("menu.openConfig"), true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", tr("menu.reloadConfig"), true, None::<&str>)?;
@@ -373,6 +374,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     }
     items.extend([
         &costs_open as &dyn IsMenuItem<Wry>,
+        &keys_open,
         &history_sep,
         &open,
         &reload,
@@ -403,6 +405,8 @@ enum MenuAction {
     About,
     /// Show the cost overview window (VERBA-51).
     OpenCosts,
+    /// Show the API key window (VERBA-64).
+    OpenKeys,
     /// Download the selected local whisper model (VERBA-17).
     DownloadModel,
     /// Cancel the running model download.
@@ -426,6 +430,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
         crate::costs::MENU_ID_OPEN => Some(MenuAction::OpenCosts),
+        crate::keys::MENU_ID_OPEN => Some(MenuAction::OpenKeys),
         MENU_ID_MODEL_DOWNLOAD => Some(MenuAction::DownloadModel),
         MENU_ID_MODEL_CANCEL => Some(MenuAction::CancelModelDownload),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
@@ -462,6 +467,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
         Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
+        Some(MenuAction::OpenKeys) => crate::keys::open_window(app),
         Some(MenuAction::DownloadModel) => {
             let model = read_config_value(LOCAL_MODEL_KEY, crate::models::DEFAULT_MODEL);
             crate::models::start_download(app, &model);
@@ -639,6 +645,7 @@ mod tests {
     #[test]
     fn parses_the_cost_ids() {
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
+        assert_eq!(parse_menu_id(crate::keys::MENU_ID_OPEN), Some(MenuAction::OpenKeys));
         // The disabled info line never triggers an action.
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
     }

@@ -125,6 +125,17 @@ suite('CleanupService', () => {
 
 			assert.strictEqual(client.apiKey, 'resolved-key');
 		});
+
+		test('the client is cached until resetClient(), then built with the new key', () => {
+			const svc = new CleanupService(secretStorage as any);
+
+			assert.strictEqual((svc as any).getClient('old-key').apiKey, 'old-key');
+			assert.strictEqual((svc as any).getClient('new-key').apiKey, 'old-key', 'cached client keeps the old key');
+
+			svc.resetClient();
+
+			assert.strictEqual((svc as any).getClient('new-key').apiKey, 'new-key');
+		});
 	});
 
 	test('has name "Text Cleanup"', () => {

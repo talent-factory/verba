@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
+import { CleanupConnectionError } from '@verba/core';
 
 import { createAnthropicTauriFetch, type FetchStreamEvent, type StreamChannelFactory } from '../../adapters/anthropicTauriFetch';
 import type { InvokeFn } from '../../controller';
@@ -211,7 +212,7 @@ suite('anthropicTauriFetch', () => {
 			await assert.rejects(p, /dns error/);
 		});
 
-		test('a failure after the head errors the body stream', async () => {
+		test('a failure after the head errors the body stream as a lost connection', async () => {
 			const ch = fakeChannel();
 			const { invoke, settle } = pendingInvoke();
 			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
@@ -222,7 +223,7 @@ suite('anthropicTauriFetch', () => {
 			const res = await p;
 			settle().reject('failed to read the Anthropic response body: reset');
 
-			await assert.rejects(res.text(), /reset/);
+			await assert.rejects(res.text(), (err: Error) => err instanceof CleanupConnectionError && /reset/.test(err.message));
 		});
 
 		test('an error status passes its body through, so core still sees 401/429', async () => {

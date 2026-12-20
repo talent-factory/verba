@@ -85,6 +85,43 @@ suite('streamed Claude cleanup through the native transport (VERBA-66)', () => {
 		await assert.rejects(result, CleanupConnectionError);
 	});
 
+	test('a connection lost mid-answer is CleanupConnectionError too (offline fallback stays possible)', async () => {
+		const { calls, service } = fakeNative();
+
+		const result = service.processStreaming('hallo', undefined, sinon.stub());
+		await until(() => calls.length === 1);
+		calls[0].emit({ event: 'head', data: { status: 200, headers: { 'content-type': 'text/event-stream' } } });
+		calls[0].emit(sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }));
+		calls[0].reject('failed to read the Anthropic response body: connection reset');
+
+		await assert.rejects(result, (err: Error) => err instanceof CleanupConnectionError && /connection reset/.test(err.message));
+	});
+
+	for (const when of ['before', 'after'] as const) {
+		test(`an abort ${when} the head cancels the native request and rejects as AbortError`, async () => {
+			const { calls, invoke, service } = fakeNative();
+			const ac = new AbortController();
+
+			const result = service.processStreaming('hallo', undefined, sinon.stub(), ac.signal);
+			await until(() => calls.length === 1);
+			if (when === 'after') {
+				calls[0].emit({ event: 'head', data: { status: 200, headers: { 'content-type': 'text/event-stream' } } });
+				calls[0].emit(sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }));
+			}
+			ac.abort();
+
+			// The native call never settles: the abort alone must end the cleanup.
+			await assert.rejects(result, (err: Error) => err.name === 'AbortError');
+			const streamCall = invoke.getCalls().find((c) => c.args[0] === 'anthropic_fetch_stream');
+			const cancel = invoke.getCalls().find((c) => c.args[0] === 'cancel_request');
+			assert.ok(cancel, 'cancel_request fired');
+			assert.strictEqual(
+				(cancel.args[1] as { requestId: string }).requestId,
+				(streamCall!.args[1] as { request: { requestId: string } }).request.requestId,
+			);
+		});
+	}
+
 	test('a 401 after the head still reaches the API error handling', async () => {
 		const { calls, service } = fakeNative();
 

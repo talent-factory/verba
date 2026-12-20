@@ -1,3 +1,4 @@
+import { CleanupConnectionError } from '@verba/core';
 import type { InvokeFn } from '../controller';
 
 /** `fetch`-compatible signature (matches the Anthropic SDK's `Fetch` type). */
@@ -84,7 +85,9 @@ interface NativeRequest {
  * so the SDK's stream (and the HUD's character count) sees the answer as it
  * arrives. A failure before the headers rejects (the SDK reports a
  * connection error, which keeps the offline fallback working); after them it
- * errors the body. An abort cancels the native request and ends the stream.
+ * errors the body with a `CleanupConnectionError` (core unwraps it, so the
+ * fallback works mid-answer too). An abort cancels the native request and
+ * ends the stream.
  */
 function streamingFetch(
 	invoke: InvokeFn,
@@ -106,7 +109,14 @@ function streamingFetch(
 				reject(err);
 				return;
 			}
-			try { body?.error(asError(err)); } catch { /* already closed */ }
+			// After the headers a native failure means the connection broke
+			// mid-answer: say so in core's terms, so it still counts as "Claude
+			// unreachable" (offline fallback) — the SDK would otherwise turn it
+			// into a generic error. An abort stays an AbortError.
+			const bodyError = asError(err).name === 'AbortError'
+				? asError(err)
+				: new CleanupConnectionError(asError(err).message, { cause: err });
+			try { body?.error(bodyError); } catch { /* already closed */ }
 		};
 
 		const channel = openChannel((message) => {

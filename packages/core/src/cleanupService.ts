@@ -395,6 +395,14 @@ export class CleanupService implements ProcessingStage {
 		if (isOverloadedError(err)) {
 			throwWithStatus('Anthropic API is currently overloaded. Please try again in a few seconds.');
 		}
+		// A transport that loses the connection mid-stream (after the headers)
+		// reports it as a CleanupConnectionError in the body; the SDK wraps that
+		// in a plain AnthropicError, so unwrap it here — otherwise a dropped
+		// connection mid-answer would not count as "Claude unreachable".
+		const cause = (err as { cause?: unknown } | null | undefined)?.cause;
+		if (cause instanceof CleanupConnectionError) {
+			throw cause;
+		}
 		const detail = err instanceof Error ? err.message : String(err);
 		if (err instanceof APIConnectionError) {
 			throw new CleanupConnectionError(detail, { cause: err });

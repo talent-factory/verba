@@ -26,6 +26,8 @@ export const HUD_MESSAGES = {
 	cancelled: { labelKey: 'hud.cancelled', severity: 'warn', icon: '✕' },
 	submitSkipped: { labelKey: 'hud.submitSkipped', severity: 'warn', icon: '↵' },
 	offlineFallback: { labelKey: 'hud.offlineFallback', severity: 'warn', icon: '⇣' },
+	/** Continuous dictation (VERBA-65): another app was in front, the text is on the clipboard. */
+	continuousHeld: { labelKey: 'hud.continuousHeld', severity: 'warn', icon: '⧉' },
 	// VERBA-15: only the simplified local cleanup ran.
 	localCleanup: { labelKey: 'hud.localCleanup', severity: 'warn', icon: '◐' },
 	cleanupOfflineFallback: { labelKey: 'hud.cleanupOfflineFallback', severity: 'warn', icon: '⇣' },

@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { presentationFor, type DictationState } from './statePresentation';
+import { continuousPresentation, presentationFor, type DictationState } from './statePresentation';
 import { t } from '../i18n';
 import { accentForSeverity, type HudMessage } from './messagePresentation';
 
@@ -16,12 +16,16 @@ export function createVisualization(
 	setState(state: DictationState, latched?: boolean): void;
 	showMessage(message: HudMessage): void;
 	refreshTray(): void;
+	showContinuous(): void;
+	showHudMessage(message: HudMessage): void;
 } {
 	// The tray's last state, so a language switch (VERBA-50) can re-send its text.
 	let trayState: DictationState = 'idle';
 	let trayLatched = false;
+	/** A continuous dictation runs (VERBA-65); a `setState`/`showMessage` ends it. */
+	let trayContinuous = false;
 	const sendTray = (): void => {
-		const p = presentationFor(trayState, trayLatched);
+		const p = trayContinuous ? continuousPresentation() : presentationFor(trayState, trayLatched);
 		void invoke('set_tray_state', { state: trayState, tooltip: p.trayTooltip, title: p.trayTitle })
 			.catch((err) => console.warn('[Verba] set_tray_state failed:', err));
 	};
@@ -30,6 +34,7 @@ export function createVisualization(
 			const p = presentationFor(state, latched);
 			trayState = state;
 			trayLatched = latched;
+			trayContinuous = false;
 			sendTray();
 			void invoke('set_hud_state', { state, label: p.hudLabel, icon: p.hudIcon, accent: p.hudAccent })
 				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
@@ -39,6 +44,7 @@ export function createVisualization(
 			// actionable message for its own lifetime (owned by the controller).
 			trayState = 'idle';
 			trayLatched = false;
+			trayContinuous = false;
 			sendTray();
 			void invoke('set_hud_message', {
 				label: t(message.labelKey),
@@ -49,6 +55,24 @@ export function createVisualization(
 		/** Re-sends the tray text in the current language; the HUD follows at its next state. */
 		refreshTray(): void {
 			sendTray();
+		},
+		/** Only the HUD message; the tray keeps showing the running continuous dictation. */
+		showHudMessage(message: HudMessage): void {
+			void invoke('set_hud_message', {
+				label: t(message.labelKey),
+				icon: message.icon,
+				accent: accentForSeverity(message.severity),
+			}).catch((err) => console.warn('[Verba] set_hud_message failed:', err));
+		},
+		/** HUD and tray for a running continuous dictation. */
+		showContinuous(): void {
+			const p = continuousPresentation();
+			trayState = 'recording';
+			trayLatched = false;
+			trayContinuous = true;
+			sendTray();
+			void invoke('set_hud_state', { state: 'recording', label: p.hudLabel, icon: p.hudIcon, accent: p.hudAccent })
+				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
 		},
 	};
 }

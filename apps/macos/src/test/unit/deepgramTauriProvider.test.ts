@@ -197,6 +197,19 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(secretStorage.delete.called, false);
 	});
 
+	test('rejectApiKey (continuous, VERBA-65) deletes the refused key', async () => {
+		const message = await provider.rejectApiKey('stored-key');
+		sinon.assert.calledOnce(secretStorage.delete);
+		assert.doesNotMatch(message, /new key has been saved since/);
+	});
+
+	test('rejectApiKey keeps a key that was replaced meanwhile (VERBA-64)', async () => {
+		secretStorage.get.resolves('new-key');
+		const message = await provider.rejectApiKey('old-key');
+		assert.strictEqual(secretStorage.delete.called, false);
+		assert.match(message, /new key has been saved since/);
+	});
+
 	test('does not clear the stored key for a non-sentinel error', async () => {
 		invoke.rejects(new Error('network down'));
 

@@ -85,6 +85,26 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	}
 
 	/**
+	 * The key for a continuous session (VERBA-65), which streams over its own
+	 * native socket: stored, or asked for exactly as before a dictation.
+	 */
+	async liveApiKey(signal?: AbortSignal): Promise<string> {
+		return resolveApiKey(this.secretStorage, () => this.promptForApiKey(signal), API_KEY_STORAGE_KEY);
+	}
+
+	/**
+	 * Deepgram refused `usedKey` for a continuous session: forget it, as after a
+	 * refused dictation — unless it was replaced meanwhile (VERBA-64 key
+	 * window), then the new key stays — and return the message to show.
+	 */
+	async rejectApiKey(usedKey: string): Promise<string> {
+		if (!await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, usedKey)) {
+			return REPLACED_DEEPGRAM_API_KEY_MESSAGE;
+		}
+		return this.invalidKeyMessage();
+	}
+
+	/**
 	 * Returns and clears the audio length Deepgram billed for the last request
 	 * (VERBA-51 cost tracking). Set as soon as Deepgram answered successfully —
 	 * also when the transcript then turns out empty (`NoSpeechError`), since

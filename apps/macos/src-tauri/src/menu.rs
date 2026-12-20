@@ -88,6 +88,8 @@ fn setting_title(key: &str) -> String {
     }
 }
 
+/// Starts or ends a continuous dictation (VERBA-65); the frontend owns the session.
+const MENU_ID_CONTINUOUS: &str = "continuous:toggle";
 /// Opens the dictation history window (VERBA-13).
 const MENU_ID_OPEN_HISTORY: &str = "history:open";
 /// Toggles `history.saveAudio` (a JSON bool, unlike the string `set:` keys).
@@ -359,6 +361,11 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         .collect::<Result<_, _>>()?;
     let template = submenu(app, &tr("menu.template"), &template_items)?;
 
+    // Continuous dictation (VERBA-65): the label follows the running session
+    // (streaming.rs rebuilds the menu when one starts or ends).
+    let continuous_label = if crate::streaming::session_running() { "menu.continuousStop" } else { "menu.continuousStart" };
+    let continuous = MenuItem::with_id(app, MENU_ID_CONTINUOUS, tr(continuous_label), true, None::<&str>)?;
+    let continuous_sep = PredefinedMenuItem::separator(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let history_open = MenuItem::with_id(app, MENU_ID_OPEN_HISTORY, tr("menu.openHistory"), true, None::<&str>)?;
     let save_audio = CheckMenuItem::with_id(
@@ -421,7 +428,9 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         items.push(&notice_sep);
     }
     items.extend([
-        &transcription as &dyn IsMenuItem<Wry>,
+        &continuous as &dyn IsMenuItem<Wry>,
+        &continuous_sep,
+        &transcription,
         &cleanup,
         &provider,
         &local_model,
@@ -461,6 +470,8 @@ enum MenuAction {
     OpenPrivacyPane(String),
     /// Restart Verba so a newly granted Input Monitoring reaches the event tap.
     Restart,
+    /// Start or end a continuous dictation (VERBA-65).
+    ToggleContinuous,
     /// Show the dictation history window.
     OpenHistory,
     /// Flip the `history.saveAudio` bool.
@@ -490,6 +501,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         "open-config" | MENU_ID_CONFIG_BLOCKED => Some(MenuAction::OpenConfig),
         "reload-config" => Some(MenuAction::ReloadConfig),
         permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
+        MENU_ID_CONTINUOUS => Some(MenuAction::ToggleContinuous),
         MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
@@ -528,6 +540,10 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(app, &id),
         Some(MenuAction::Restart) => app.restart(),
+        // The main WebView decides (start, stop, refuse) like for the hotkey.
+        Some(MenuAction::ToggleContinuous) => {
+            let _ = app.emit_to("main", "continuous:toggle", ());
+        }
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
         Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
@@ -704,6 +720,18 @@ mod tests {
         // Must not be mistaken for a `set:` / `settmpl:` id.
         assert!(!MENU_ID_OPEN_HISTORY.starts_with("set"));
         assert!(!MENU_ID_TOGGLE_SAVE_AUDIO.starts_with("set"));
+    }
+
+    #[test]
+    fn parses_the_continuous_id() {
+        assert_eq!(parse_menu_id(MENU_ID_CONTINUOUS), Some(MenuAction::ToggleContinuous));
+        assert!(!MENU_ID_CONTINUOUS.starts_with("set"));
+        // Both labels exist in both languages (they are not literal `tr("…")` calls).
+        for lang in [crate::i18n::Lang::De, crate::i18n::Lang::En] {
+            for key in ["menu.continuousStart", "menu.continuousStop"] {
+                assert_ne!(crate::i18n::tr_in(lang, key), key, "{key} missing");
+            }
+        }
     }
 
     #[test]

@@ -45,6 +45,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 
 | Item | Purpose |
 |------|---------|
+| **Durchgehendes Diktat starten (⌃⌥⇧D)** | Starts a continuous dictation; while one runs, the entry reads **… beenden** and stops it (see [Continuous dictation](#continuous-dictation)) |
 | **Transkriptionssprache** | Language passed to Deepgram for transcription |
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |
@@ -101,6 +102,18 @@ The very first local dictation after installing Verba can take a few seconds lon
 Verba logs each local run to stderr (`[Verba] whisper: 9.8 s audio in 640 ms`, `[Verba] whisper model … loaded in … ms`), so you can measure on your own Mac. A local transcription may take up to 120 s before Verba gives up (Deepgram: 30 s); if that happens, choose a smaller model.
 
 **Licences.** whisper.cpp (MIT) is linked into the app through the `whisper-rs` crate (Unlicense); the models are OpenAI's Whisper weights (MIT) in ggml format from `huggingface.co/ggerganov/whisper.cpp`. They are downloaded at your request, not shipped with the app.
+
+## Continuous dictation
+
+For longer dictations Verba can keep listening and insert each sentence as you go, like **Verba: Start Continuous Dictation** in VS Code.
+
+- **Start and stop** with `Ctrl+Alt+Shift+D` or the tray entry **Durchgehendes Diktat starten (⌃⌥⇧D)** / **Start Continuous Dictation**. The HUD shows "Durchgehend · ⌃⌥⇧D beendet" while the session runs.
+- **Segmentation:** the microphone is streamed to Deepgram's live API (Nova-3); after a pause of about 1.5 s Deepgram ends the utterance. Each utterance is cleaned up with the active template (same template choice, glossary and expansions as a single dictation) and inserted, one after another, separated by a space. If the cleanup fails or takes longer than 30 s, the raw text is inserted.
+- **Target app:** the app in front when the session starts. If another app (or a Verba window) is in front when an utterance is ready, Verba does not paste it: the text goes to the clipboard (all utterances held back since the last insert, joined) and the HUD shows "In der Zwischenablage – andere App vorne". Pasting resumes once the target app is in front again.
+- **Esc** ends the session and drops only the utterance still being spoken; utterances already finished are still inserted. Stopping with `Ctrl+Alt+Shift+D` inserts everything said up to then.
+- While a session runs, push-to-talk and `Ctrl+Alt+D` are ignored (the session owns the microphone), and a session does not start while a single dictation is recording or being processed.
+- **Deepgram only:** continuous dictation needs a network connection. With *Lokal – whisper.cpp* as provider it does not start (whisper.cpp cannot stream). If the connection breaks mid-session, the session ends with a message; text already inserted stays, and what Deepgram had already recognized is still inserted. There is no switch to local transcription. The same happens when the microphone goes away mid-session (unplugged, AirPods disconnected): the session ends with a message instead of looking alive while nothing is transcribed.
+- **History and costs:** one history entry per utterance (without audio; nothing is stored under Secure Input), Claude tokens per utterance. Deepgram bills streaming by the length of the stream, including pauses; Verba records the streamed seconds once per session, at the pre-recorded Nova-3 list price — an estimate, the live price may be higher.
 
 ## Local cleanup (Ollama)
 

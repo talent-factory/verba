@@ -378,6 +378,14 @@ export class DictationController {
 	}
 
 	/**
+	 * Nothing is recording, starting, being discarded or in flight. A continuous
+	 * session (VERBA-65, `continuous.ts`) may only start then.
+	 */
+	isIdle(): boolean {
+		return this.state === 'idle' && !this.startInFlight && !this.cancelInFlight && this.arming === null;
+	}
+
+	/**
 	 * Invoked by the global hotkey. First press starts capture; second press
 	 * stops it, transcribes, cleans up, and pastes.
 	 */

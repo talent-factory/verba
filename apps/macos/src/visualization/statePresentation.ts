@@ -68,3 +68,12 @@ function latchedRecording(): Presentation {
 export function presentationFor(state: DictationState, latched = false): Presentation {
 	return state === 'recording' && latched ? latchedRecording() : table(state);
 }
+
+/** A running continuous dictation (VERBA-65): recording colors, and how it ends. */
+export function continuousPresentation(): Presentation {
+	return {
+		...table('recording'),
+		hudLabel: t('state.continuous.hud'),
+		trayTooltip: t('state.continuous.tooltip'),
+	};
+}

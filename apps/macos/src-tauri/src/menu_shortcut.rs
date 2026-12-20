@@ -205,7 +205,9 @@ pub(crate) fn ptt_chorded() {
 /// A menu opened by Verba is open: Esc then closes the menu and must not
 /// discard a recording.
 pub(crate) fn menu_open() -> bool {
-    MENU_OPEN.load(Ordering::Relaxed)
+    // Acquire pairs with the Release store in `spawn_open`, so a reader that
+    // sees the menu closed also sees `MENU_CLOSED_AT` from that close.
+    MENU_OPEN.load(Ordering::Acquire)
 }
 
 /// Pure: Esc belongs to a menu (closes it) and must not discard a recording —
@@ -223,13 +225,14 @@ pub(crate) fn esc_closes_menu(
 
 /// [`esc_closes_menu`] for the live state; called by the event tap on Esc.
 pub(crate) fn esc_belongs_to_menu() -> bool {
-    esc_closes_menu(
-        menu_open(),
-        MENU_TRACKING.load(Ordering::Relaxed),
-        MENU_CLOSED_AT.load(Ordering::Relaxed),
-        clock_ms(),
-        ESC_GRACE_MS,
-    )
+    // Order matters: the flags are loaded (Acquire) *before* `MENU_CLOSED_AT`.
+    // Each close stores `MENU_CLOSED_AT` first and clears its flag with Release,
+    // so seeing a flag cleared guarantees seeing that close's timestamp — the
+    // grace cannot be missed on a weakly ordered CPU (Apple Silicon).
+    let shortcut_open = menu_open();
+    let tracking = MENU_TRACKING.load(Ordering::Acquire);
+    let closed_at = MENU_CLOSED_AT.load(Ordering::Relaxed);
+    esc_closes_menu(shortcut_open, tracking, closed_at, clock_ms(), ESC_GRACE_MS)
 }
 
 /// Registers observers for `NSMenuDidBeginTrackingNotification` /
@@ -269,8 +272,9 @@ pub(crate) fn install_menu_tracking_observers() {
     });
     let end = RcBlock::new(|note: NonNull<NSNotification>| {
         if top_level(note) {
+            // Timestamp first, then clear with Release (see `esc_belongs_to_menu`).
             MENU_CLOSED_AT.store(clock_ms(), Ordering::Relaxed);
-            MENU_TRACKING.store(false, Ordering::Relaxed);
+            MENU_TRACKING.store(false, Ordering::Release);
             #[cfg(debug_assertions)]
             eprintln!("[Verba] Menü-Tracking: Ende");
         }

@@ -11,7 +11,10 @@
 #                          with the given identity, or ad-hoc without one
 #   tauri.mcp.conf.json    `bundle.macOS.files` for `tauri build --config`
 #
-# The source node is $VERBA_MCP_NODE, else `node` on PATH (>= 20). Tauri copies
+# The source node is $VERBA_MCP_NODE, else `node` on PATH. It must be an LTS
+# line (even major) of at least Node 24, `min_major` below (VERBA-56): this process gets the
+# API keys over stdin and runs with Verba's TCC grants, so an unsupported Node
+# without security fixes must not end up in the app. Tauri copies
 # `bundle.macOS.files` verbatim and does not re-sign them, so the signature made
 # here is the one in the app (the recipe checks the bundled node's entitlements
 # after every build, its signer only for signed builds).
@@ -19,7 +22,10 @@ set -euo pipefail
 
 out="${1:?usage: stage-mcp.sh <out-dir> [signing-identity]}"
 identity="${2:-}"
-min_major=20
+# Lowest Node major accepted for the bundled runtime: a supported LTS line
+# (24 "Krypton", maintenance until 2028-04). Raise it when 24 reaches end of life;
+# keep `engines` in packages/mcp/package.json and docs/mcp-server.md in step.
+min_major=24
 here="$(cd "$(dirname "$0")" && pwd)"
 entitlements="$here/../src-tauri/NodeEntitlements.plist"
 
@@ -35,7 +41,7 @@ out="$(cd "$out" && pwd)"
 # 2. The Node runtime: a real Mach-O file, not a version-manager shim script.
 src="${VERBA_MCP_NODE:-$(command -v node || true)}"
 if [ -z "$src" ]; then
-  echo "error: no node found; install Node >= $min_major or set VERBA_MCP_NODE." >&2
+  echo "error: no node found; install an LTS Node >= $min_major or set VERBA_MCP_NODE." >&2
   exit 1
 fi
 src="$(readlink -f "$src")"
@@ -47,7 +53,13 @@ version="$("$src" --version)"
 major="${version#v}"
 major="${major%%.*}"
 if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$min_major" ]; then
-  echo "error: $src is Node $version; verba-mcp needs Node >= $min_major." >&2
+  echo "error: $src is Node $version; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
+  echo "       Install one, or set VERBA_MCP_NODE to its binary (e.g. VERBA_MCP_NODE=\"\$(mise which node)\")." >&2
+  exit 1
+fi
+if [ $((major % 2)) -ne 0 ]; then
+  echo "error: $src is Node $version, an odd (non-LTS, short-lived) release line; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
+  echo "       Install one, or set VERBA_MCP_NODE to its binary." >&2
   exit 1
 fi
 arch="$(uname -m)"
@@ -88,4 +100,5 @@ cat > "$out/tauri.mcp.conf.json" <<EOF
   }
 }
 EOF
-echo "Staged verba-mcp (Node $version, $arch, signed ${identity:+with $identity}${identity:-ad-hoc}) in $out"
+signed_by="${identity:+with $identity}"
+echo "Staged verba-mcp (Node $version, $arch, signed ${signed_by:-ad-hoc}) in $out"

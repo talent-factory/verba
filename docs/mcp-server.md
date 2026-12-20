@@ -70,8 +70,11 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
 
 - The server ships inside the app: `just macos-build` bundles `packages/mcp`
   into `Verba.app/Contents/Resources/verba-mcp/cli.cjs` and copies the build
-  machine's Node (≥ 20; `VERBA_MCP_NODE=/path/to/node` picks another one) to
-  `Contents/MacOS/verba-mcp-node`, signed with the app's identity under
+  machine's Node (`VERBA_MCP_NODE=/path/to/node` picks another one than `node`
+  on the `PATH`) to `Contents/MacOS/verba-mcp-node`. That Node must be an LTS
+  line (even major version) of at least Node 24; an older or odd-numbered
+  release stops the build with a message, because this process receives the
+  API keys and Verba's privacy permissions. It is signed with the app's identity under
   Hardened Runtime with only the JIT entitlement. The app starts exactly these
   two files; the Node installation on the Mac and the checkout no longer
   matter after the build. The former `mcp.nodePath` / `mcp.serverPath` keys are

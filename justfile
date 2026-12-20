@@ -89,7 +89,8 @@ macos-dev: compile-core
 #
 # The app also ships verba-mcp (VERBA-44): apps/macos/scripts/stage-mcp.sh
 # bundles packages/mcp into one cli.cjs and copies the current `node` (or
-# $VERBA_MCP_NODE, >= 20), signed with the same identity (ad-hoc without one)
+# $VERBA_MCP_NODE; an LTS line >= 24, else the build stops — VERBA-56), signed
+# with the same identity (ad-hoc without one)
 # and only NodeEntitlements.plist; `tauri build --config` puts both into
 # Verba.app. Every build checks that both files are in the app, that the node
 # has allow-jit and no wider entitlement, and that it starts the bundled

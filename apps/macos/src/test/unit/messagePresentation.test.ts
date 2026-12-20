@@ -12,5 +12,6 @@ suite('messagePresentation', () => {
 		assert.deepStrictEqual(HUD_MESSAGES.noSpeech, { labelKey: 'hud.noSpeech', severity: 'error', icon: '🔇' });
 		assert.deepStrictEqual(HUD_MESSAGES.deliveryFailed, { labelKey: 'hud.deliveryFailed', severity: 'error', icon: '⚠' });
 		assert.deepStrictEqual(HUD_MESSAGES.cancelled, { labelKey: 'hud.cancelled', severity: 'warn', icon: '✕' });
+		assert.deepStrictEqual(HUD_MESSAGES.submitSkipped, { labelKey: 'hud.submitSkipped', severity: 'warn', icon: '↵' });
 	});
 });

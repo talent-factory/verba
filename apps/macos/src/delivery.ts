@@ -14,13 +14,15 @@ export type PasteOutcome = 'pasted' | 'secure-input' | 'focus-changed';
 /**
  * How a transcript was delivered. Derived from {@link PasteOutcome} plus the
  * outcomes that only exist on the router's own decisions: `'herdr'` (sent
- * to an agent pane and, on submit, submitted there), `'not-submitted'` (the
+ * to an agent pane and, on submit, submitted there), `'pasted-no-submit'`
+ * (submit was requested on a non-agent surface: pasted, Enter deliberately
+ * skipped — VERBA-58), `'not-submitted'` (the
  * text landed — via herdr or paste — but the submit/Enter step failed, so the
  * user must press Enter manually), and `'needs-accessibility'` (the paste
  * path was about to run but Accessibility permission is missing; nothing was
  * delivered — the caller should show the Accessibility onboarding instead).
  */
-export type DeliveryOutcome = PasteOutcome | 'herdr' | 'not-submitted' | 'needs-accessibility';
+export type DeliveryOutcome = PasteOutcome | 'herdr' | 'pasted-no-submit' | 'not-submitted' | 'needs-accessibility';
 
 /** Injected primitives the router drives; wiring.ts supplies the Tauri-backed set. */
 export interface DeliveryPorts {
@@ -66,9 +68,11 @@ export interface DeliveryPorts {
  *   `'pasted'` — delivered via clipboard + ⌘V. Submit's Enter is an
  *   agent-only affordance: it fires on `'herdr'` (herdr sends it itself) and,
  *   on the paste path, only when the surface is also `'agent'` (e.g. a paste
- *   fallback after herdr had no pane id) — it is intentionally SKIPPED for
- *   `'pasted'` on any non-agent surface, even when submit was requested, so a
- *   `'pasted'` outcome must never be reported to the user as "sent".
+ *   fallback after herdr had no pane id). A `'pasted'` outcome must never be
+ *   reported to the user as "sent".
+ * - `'pasted-no-submit'` — submit was requested but the surface is not an
+ *   agent: the text was pasted and the Enter intentionally SKIPPED (never fire
+ *   Enter into Notes/editors). The caller tells the user that nothing was sent.
  * - `'not-submitted'` — the text landed (herdr send-text, or paste) but the
  *   Enter/submit step failed; the caller should tell the user to press Enter
  *   manually. The transcript is NOT re-delivered.
@@ -124,7 +128,10 @@ export async function deliver(text: string, intent: Intent, ports: DeliveryPorts
 		return outcome;
 	}
 	// Submit's Enter is an agent-only affordance; never fire it into Notes/editors.
-	if (submit && surface.class === 'agent') {
+	if (submit && surface.class !== 'agent') {
+		return 'pasted-no-submit';
+	}
+	if (submit) {
 		try {
 			await ports.pressEnter();
 		} catch (err) {

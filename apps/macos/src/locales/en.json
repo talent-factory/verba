@@ -13,6 +13,7 @@
   "hud.noSpeech": "No speech detected",
   "hud.deliveryFailed": "Delivery failed",
   "hud.cancelled": "Recording discarded",
+  "hud.submitSkipped": "Inserted, not sent",
 
   "phase.recording": "Recording… press the hotkey again to stop.",
   "phase.transcribing": "Transcribing…",
@@ -47,6 +48,7 @@
   "notify.sent": "Verba: sent.",
   "notify.inserted": "Verba: inserted.",
   "notify.pasted": "Verba: pasted.",
+  "notify.pastedNoSubmit": "Verba: inserted, not sent — not an agent, so no Enter.",
   "notify.deliveryFailed": "Verba: delivery failed — {error}",
   "notify.stopTimeout": "Verba: recording could not be finalized (stop timed out after {ms}ms) — the audio device may be stuck; retry, and restart Verba if it persists.",
   "notify.transcribeTimeout": "Verba: transcription timed out after {ms}ms — Deepgram may be unreachable; check your connection and try again.",

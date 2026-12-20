@@ -61,6 +61,25 @@ suite('DictationController history (VERBA-13)', () => {
 		assert.ok(typeof e.createdAt === 'number' && e.createdAt > 0);
 	});
 
+	test('a submit on a non-agent surface (Enter skipped) is recorded as pasted (VERBA-58)', async () => {
+		const deps = depsWithHistory();
+		let armed: (() => void) | null = null;
+		const controller = new DictationController({
+			...deps,
+			schedule: (fn: () => void) => { armed = fn; return () => {}; },
+		} as unknown as ControllerDeps);
+
+		await controller.handlePttDown('submit');
+		armed!(); // threshold elapsed → begins recording
+		await new Promise((r) => setTimeout(r, 0));
+		await controller.handlePttUp();
+		await new Promise((r) => setTimeout(r, 0));
+
+		const e = recorded(deps.history);
+		assert.strictEqual(e.delivery, 'pasted', 'history_v1 has no own value for it');
+		assert.strictEqual(e.intent, 'submit');
+	});
+
 	test('the target app is read before stop_capture (the user app is still in front)', async () => {
 		const deps = depsWithHistory();
 		await dictate(new DictationController(deps as unknown as ControllerDeps));

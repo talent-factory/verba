@@ -2,12 +2,9 @@
 
 ## Install from the DMG
 
-Download the DMG for your Mac from the [GitHub Releases](https://github.com/talent-factory/verba/releases) page — look for a release tagged `macos-v…`:
+Download `Verba_<version>_aarch64.dmg` from the [GitHub Releases](https://github.com/talent-factory/verba/releases) page — look for a release tagged `macos-v…`. The DMG is for **Apple Silicon** Macs (M1 and later); on an **Intel** Mac, [build from source](#build-from-source).
 
-- **Apple Silicon** (M1 and later): `Verba_<version>_aarch64.dmg`
-- **Intel**: `Verba_<version>_x64.dmg`
-
-Open the DMG, drag **Verba** to **Applications** and start it from there. The app is signed with a Developer ID and notarized by Apple, so macOS opens it without a Gatekeeper warning. Each DMG has a `.sha256` file next to it; check it with `shasum -a 256 -c Verba_<version>_<arch>.dmg.sha256` in the download folder.
+Open the DMG, drag **Verba** to **Applications** and start it from there. The app is signed with a Developer ID and notarized by Apple, so macOS opens it without a Gatekeeper warning. The DMG has a `.sha256` file next to it; check it with `shasum -a 256 -c Verba_<version>_aarch64.dmg.sha256` in the download folder.
 
 On the first launch a **Getting started** window explains the three permissions Verba needs (Microphone, Input Monitoring, Accessibility), shows which are granted and opens the right System Settings pane — see [Permissions](permissions.md). Reopen it any time from the tray menu (**Erste Schritte…** / **Getting started…**). The first dictation asks for your Deepgram and Anthropic API keys (stored in the Keychain).
 
@@ -17,7 +14,7 @@ On the first launch a **Getting started** window explains the three permissions 
 
 ## Build from source
 
-Building from source is for development, or for trying unreleased changes.
+Building from source is for development, for trying unreleased changes, and for Intel Macs (there is no Intel DMG).
 
 ### Prerequisites
 

@@ -2,10 +2,10 @@
 #
 # Trigger: pushing a tag `macos-vX.Y.Z` whose version equals the app version
 # (apps/macos/package.json, src-tauri/Cargo.toml, src-tauri/tauri.conf.json).
-# Builds one DMG per architecture on native runners (Apple Silicon, Intel),
-# signs everything with the Developer ID Application certificate, lets Tauri
+# Builds one DMG for Apple Silicon (no Intel build: Homebrew no longer ships
+# Intel bottles, so the Intel runner compiled tools for over 20 min), signs everything with the Developer ID Application certificate, lets Tauri
 # notarize and staple the .app, then notarizes and staples the DMG itself.
-# The DMGs and their SHA-256 sums land in a DRAFT release; publishing it is a
+# The DMG and its SHA-256 sum land in a DRAFT release; publishing it is a
 # manual step. Separate from release-please, which versions the VS Code
 # extension only.
 #
@@ -64,7 +64,7 @@ jobs:
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # One job creates the release, so the two build jobs never race for it.
+      # One job creates the release, so a build job never races for it.
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,7 +81,7 @@ jobs:
           else
             gh release create "$TAG" --draft --verify-tag \
               --title "Verba for macOS $VERSION" \
-              --notes "Signed and notarized DMGs of Verba for macOS $VERSION. Apple Silicon: *_aarch64.dmg, Intel: *_x64.dmg. Installation: docs/macos/installation.md."
+              --notes "Signed and notarized DMG of Verba for macOS $VERSION for Apple Silicon (*_aarch64.dmg). Intel Macs: build from source. Installation: docs/macos/installation.md."
           fi
 
   build:
@@ -91,10 +91,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Apple Silicon only; Intel Macs build from source (docs/macos/installation.md).
           - runner: macos-15
             arch: aarch64
-          - runner: macos-15-intel
-            arch: x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:

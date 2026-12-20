@@ -1,6 +1,6 @@
 # Releasing the macOS App
 
-The macOS app ships as two signed, notarized DMGs per version — one for Apple Silicon (`Verba_<version>_aarch64.dmg`) and one for Intel Macs (`Verba_<version>_x64.dmg`) — built by the GitHub Actions workflow `.github/workflows/macos-release.yml`. It is separate from release-please, which versions the VS Code extension only.
+The macOS app ships as one signed, notarized DMG per version for Apple Silicon (`Verba_<version>_aarch64.dmg`), built by the GitHub Actions workflow `.github/workflows/macos-release.yml`. It is separate from release-please, which versions the VS Code extension only.
 
 This page is for maintainers. Users install from the DMG as described in [Installation](installation.md).
 
@@ -10,9 +10,9 @@ This page is for maintainers. Users install from the DMG as described in [Instal
 2. Tag that commit `macos-v<version>` (for example `macos-v1.1.0`) and push the tag.
 3. The workflow:
     - checks that the tag matches all three version fields and creates a **draft** GitHub Release;
-    - builds on two native runners (`macos-15` for Apple Silicon, `macos-15-intel` for Intel) with `just macos-build`, signed with the **Developer ID Application** certificate. The recipe's checks run as locally: the bundled verba-mcp is present and starts, Node carries only `allow-jit`, the app carries the microphone entitlement and nothing that would weaken Hardened Runtime, the signer is the expected one, the seal verifies, and every Mach-O in the bundle has Hardened Runtime and a secure timestamp;
+    - builds on a `macos-15` runner (Apple Silicon) with `just macos-build`, signed with the **Developer ID Application** certificate. The recipe's checks run as locally: the bundled verba-mcp is present and starts, Node carries only `allow-jit`, the app carries the microphone entitlement and nothing that would weaken Hardened Runtime, the signer is the expected one, the seal verifies, and every Mach-O in the bundle has Hardened Runtime and a secure timestamp;
     - lets Tauri notarize and staple `Verba.app`, then notarizes and staples the DMG itself (on a rejection the notary log is printed in the job);
-    - checks Gatekeeper acceptance (`spctl`, `stapler validate`) and uploads each DMG with its `.sha256` file to the draft release.
+    - checks Gatekeeper acceptance (`spctl`, `stapler validate`) and uploads the DMG with its `.sha256` file to the draft release.
 4. Review the draft on GitHub, add release notes and publish it. Only published releases count for the in-app update notice.
 
 A re-run of the workflow for the same tag replaces the files of a **draft** release; once the release is published, the workflow refuses to touch it — bump the version instead. Missing secrets stop the build job right at the start, naming each one.
@@ -64,7 +64,7 @@ If the certificate import step reports no valid Developer ID identity, the `.p12
 
 ## Runner notes
 
-- `macos-15-intel` is GitHub's last Intel macOS image. When it is retired, drop the Intel entry from the build matrix (or build the Intel DMG on Apple Silicon with `--target x86_64-apple-darwin`, which needs an x86_64 Node for the bundled verba-mcp).
+- There is no Intel DMG. The first release run (1.0.0) hung for over 20 minutes on the `macos-15-intel` runner in `brew install`: Homebrew no longer ships Intel bottles, so it compiled the tools from source. Intel Macs build from source instead. To bring an Intel DMG back, build it on Apple Silicon with `--target x86_64-apple-darwin` (which also needs an x86_64 Node for the bundled verba-mcp) rather than on an Intel runner.
 - The bundled Node is the runner's Node 24 from `actions/setup-node`; `stage-mcp.sh` rejects anything older than 24 or an odd release line.
 
 ## Switching from a source build

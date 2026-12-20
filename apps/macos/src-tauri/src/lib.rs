@@ -35,6 +35,8 @@ mod streaming;
 mod tap_liveness;
 mod transcribe;
 mod tray;
+mod updates;
+mod welcome;
 mod whisper_local;
 
 use tauri::tray::TrayIconBuilder;
@@ -113,6 +115,14 @@ pub fn run() {
                     tauri::async_runtime::spawn(history_cmd::close_window(app));
                 }
             }
+            // Same for the "Getting started" window (VERBA-10).
+            if window.label() == welcome::WINDOW {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(welcome::close_window(app));
+                }
+            }
             // Same for the cost overview window (VERBA-51).
             if window.label() == costs::WINDOW {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -189,6 +199,10 @@ pub fn run() {
             whisper_local::whisper_transcribe,
             whisper_local::whisper_preload,
             tray::set_tray_state,
+            welcome::welcome_status,
+            welcome::welcome_open_settings,
+            welcome::welcome_restart,
+            welcome::welcome_close,
         ])
         .setup(|app| {
             // Interface language first (VERBA-50): the event tap below may
@@ -250,6 +264,11 @@ pub fn run() {
             // MCP server (VERBA-14): with `mcp.autoStart: true` start verba-mcp
             // --http as a child on its own thread (keys over stdin; see mcp_host.rs).
             mcp_host::start(app.handle().clone());
+            // Update notice (VERBA-10): background check for a newer macOS
+            // release; tray entry only, never downloads anything.
+            updates::start(app.handle().clone());
+            // First launch (VERBA-10): explain the three macOS permissions once.
+            welcome::show_on_first_launch(app.handle());
 
             Ok(())
         })

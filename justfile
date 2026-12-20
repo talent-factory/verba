@@ -220,7 +220,32 @@ macos-build: compile-core
 	  echo "$seal" >&2
 	  exit 1
 	fi
-	echo "Verified: $app signed by \"$signer\" with the audio-input entitlement; bundled verba-mcp node signed with allow-jit only."
+	# Notarization (VERBA-10) rejects any Mach-O without Hardened Runtime or a
+	# secure timestamp. Check every one in the bundle, not only the two known
+	# ones, so a library that whisper.cpp or Tauri add later is caught here
+	# rather than by Apple's notary service. codesign adds the timestamp by
+	# itself for Developer ID certificates only (Tauri never passes
+	# --timestamp), so it is required for those; a local Apple Development
+	# build has none and is not notarized.
+	need_timestamp=false
+	case "$signer" in "Developer ID Application:"*) need_timestamp=true ;; esac
+	while IFS= read -r -d '' f; do
+	  file -b "$f" | grep -q 'Mach-O' || continue
+	  if ! info="$(codesign -dvv "$f" 2>&1)"; then
+	    echo "error: codesign could not read the signature of $f:" >&2
+	    echo "$info" >&2
+	    exit 1
+	  fi
+	  if ! grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\(.*runtime' <<< "$info"; then
+	    echo "error: $f is not signed with Hardened Runtime; notarization would reject it." >&2
+	    exit 1
+	  fi
+	  if $need_timestamp && ! grep -q '^Timestamp=' <<< "$info"; then
+	    echo "error: $f has no secure timestamp; notarization would reject it." >&2
+	    exit 1
+	  fi
+	done < <(find "$app" -type f -print0)
+	echo "Verified: $app signed by \"$signer\" with the audio-input entitlement; bundled verba-mcp node signed with allow-jit only; every Mach-O has Hardened Runtime (and, for Developer ID, a secure timestamp)."
 
 # Type-check the macOS frontend against @verba/core
 [group('macos')]

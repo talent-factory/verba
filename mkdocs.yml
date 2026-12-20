@@ -81,6 +81,7 @@ nav:
     - Configuration: macos/configuration.md
     - Permissions: macos/permissions.md
     - History Storage Format: macos/history-schema.md
+    - Releasing (Maintainers): macos/release.md
   - MCP Server: mcp-server.md
   - Development:
     - Architecture: development/architecture.md

@@ -501,7 +501,19 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", tr("menu.openConfig"), true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", tr("menu.reloadConfig"), true, None::<&str>)?;
+    let welcome = MenuItem::with_id(app, crate::welcome::MENU_ID, tr("menu.welcome"), true, None::<&str>)?;
     let about = MenuItem::with_id(app, crate::about::MENU_ID, tr("menu.about"), true, None::<&str>)?;
+    // Update notice (VERBA-10): only while a newer macOS release exists.
+    let update = match crate::updates::available() {
+        Some(a) => Some(MenuItem::with_id(
+            app,
+            crate::updates::MENU_ID,
+            crate::i18n::tr_with("menu.updateAvailable", &[("version", &a.version)]),
+            true,
+            None::<&str>,
+        )?),
+        None => None,
+    };
     let quit = MenuItem::with_id(app, "quit", tr("menu.quit"), true, None::<&str>)?;
 
     // Permission notice (VERBA-36): missing Input Monitoring / Accessibility is
@@ -566,9 +578,11 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &history_sep,
         &open,
         &reload,
-        &about,
-        &quit,
     ]);
+    if let Some(item) = &update {
+        items.push(item);
+    }
+    items.extend([&welcome as &dyn IsMenuItem<Wry>, &about, &quit]);
     Menu::with_items(app, &items)
 }
 
@@ -603,6 +617,10 @@ enum MenuAction {
     DownloadModel,
     /// Cancel the running model download.
     CancelModelDownload,
+    /// Open the release page of an available update (VERBA-10).
+    OpenUpdate,
+    /// Show the "Getting started" window (VERBA-10).
+    OpenWelcome,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -627,6 +645,8 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         MENU_ID_MODEL_DOWNLOAD => Some(MenuAction::DownloadModel),
         MENU_ID_MODEL_CANCEL => Some(MenuAction::CancelModelDownload),
         MENU_ID_MIC_DEFAULT => Some(MenuAction::SetMicrophone(String::new())),
+        crate::updates::MENU_ID => Some(MenuAction::OpenUpdate),
+        crate::welcome::MENU_ID => Some(MenuAction::OpenWelcome),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
@@ -673,6 +693,8 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
             crate::models::start_download(app, &model);
         }
         Some(MenuAction::CancelModelDownload) => crate::models::cancel_download(),
+        Some(MenuAction::OpenUpdate) => crate::updates::open_release_page(app),
+        Some(MenuAction::OpenWelcome) => crate::welcome::open_window(app),
         Some(MenuAction::ToggleSaveAudio) => {
             let next = !read_config_bool(SAVE_AUDIO_KEY, false);
             write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));

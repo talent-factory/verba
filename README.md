@@ -45,7 +45,7 @@ Full guide: [VS Code Installation](docs/vscode/installation.md)
 
 *System-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.*
 
-**Stable (1.0.0) -- installed from source.** There is no notarized `.dmg` yet. To build an installable `Verba.app`, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)). For development, `just macos-dev` (or `npm run tauri dev` from `apps/macos`) runs it directly.
+**Stable (1.0.0).** Download the signed, notarized DMG for Apple Silicon (`*_aarch64.dmg`) or Intel (`*_x64.dmg`) from [GitHub Releases](https://github.com/talent-factory/verba/releases) (tags `macos-v…`), drag Verba to Applications and start it; a Getting started window explains the permissions on the first launch. To build it from source instead, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)). For development, `just macos-dev` (or `npm run tauri dev` from `apps/macos`) runs it directly.
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->
 
@@ -149,7 +149,7 @@ On all platforms, you can select the microphone anytime with the command `Verba:
 ## Get started
 
 - **VS Code:** press `Cmd+Alt+V` / `Ctrl+Alt+V`, pick a template on first use, speak, then press the shortcut again -- the result appears at your cursor. Full walkthrough: [VS Code Quick Start](docs/vscode/quickstart.md).
-- **macOS:** build from source with `just macos-build` (or run `just macos-dev`), then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the frontmost app. Full walkthrough: [macOS Installation](docs/macos/installation.md).
+- **macOS:** install the DMG from [GitHub Releases](https://github.com/talent-factory/verba/releases) (or build from source with `just macos-build`), then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the frontmost app. Full walkthrough: [macOS Installation](docs/macos/installation.md).
 
 ## Configuration
 

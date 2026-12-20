@@ -32,6 +32,7 @@ export default defineConfig({
 				history: 'history.html',
 				costs: 'costs.html',
 				keys: 'keys.html',
+				welcome: 'welcome.html',
 			},
 		},
 	},

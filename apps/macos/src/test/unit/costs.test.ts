@@ -90,6 +90,23 @@ suite('costs (macOS): MacCostTracking', () => {
 		assert.match(String(last.trayLine), /Monat \$0\.4043/);
 	});
 
+	test('a failed store load builds no tracker: nothing is recorded, the stored records stay', async () => {
+		const disk: Record<string, unknown> = { [COST_RECORDS_STORAGE_KEY]: [dg(Date.now(), 1)] };
+		const store = Object.assign(new LazyStore(disk), { loadFailed: true }); // cache stays empty
+		const ipc = fakeInvoke();
+		const warnings: string[] = [];
+		const notifier = { info() {}, warn: (m: string) => warnings.push(m), error() {} };
+		const costs = new MacCostTracking(store, ipc.invoke, notifier);
+		await costs.init();
+		costs.trackDeepgram(60);
+		costs.trackClaude(10, 10);
+		await costs.publish();
+		await flush();
+		assert.strictEqual((disk[COST_RECORDS_STORAGE_KEY] as UsageRecord[]).length, 1, 'the stored month survives');
+		assert.strictEqual(ipc.published().length, 0);
+		assert.strictEqual(warnings.length, 1);
+	});
+
 	test('tracking before init records nothing and never writes the store', async () => {
 		const disk: Record<string, unknown> = { [COST_RECORDS_STORAGE_KEY]: [dg(Date.now(), 1)] };
 		const store = new LazyStore(disk);

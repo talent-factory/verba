@@ -15,14 +15,23 @@ export class TauriKeyValueStore implements KeyValueStore {
 	private cache: Record<string, unknown> = {};
 	/** Writes are sent one at a time, in call order. */
 	private readonly writes = new SerialQueue();
+	/**
+	 * `true` when {@link init} could not load the persisted store, so the
+	 * cache is empty although the file may hold data. A consumer that writes
+	 * whole values derived from the cache (the cost tracker) must not write
+	 * then, or it would replace the stored data (VERBA-51).
+	 */
+	loadFailed = false;
 
 	/** Loads the persisted store into memory. Call once during app startup. */
 	async init(): Promise<void> {
 		try {
 			this.cache = (await invoke<Record<string, unknown>>('kv_load')) ?? {};
+			this.loadFailed = false;
 		} catch (err) {
 			console.warn('[Verba] Failed to load key-value store; starting empty:', err);
 			this.cache = {};
+			this.loadFailed = true;
 		}
 	}
 

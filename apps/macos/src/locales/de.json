@@ -175,6 +175,8 @@
   "menu.micSystemDefault": "Systemstandard",
   "menu.micUnavailable": "{name} (nicht verbunden)",
   "menu.micNone": "Keine Eingabegeräte gefunden",
+  "menu.microphoneMissing": "Mikrofon ⚠",
+  "menu.micListFailed": "Geräteliste nicht verfügbar",
   "audio.deviceFallback": "Mikrofon „{name}“ nicht gefunden – es wird das Standard-Mikrofon verwendet.",
   "menu.openHistory": "Historie öffnen…",
   "menu.saveAudio": "Audio in Historie speichern",

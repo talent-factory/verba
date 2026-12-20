@@ -214,36 +214,83 @@ fn cleanup_provider_shown(setting: &StringSetting) -> String {
 const MENU_ID_MIC_PREFIX: &str = "setmic:";
 const MENU_ID_MIC_DEFAULT: &str = "mic:default";
 
-/// The device list the installed menu shows, so the 3 s poll rebuilds the menu
-/// only when a microphone was connected or removed. `None` = no menu yet.
-static SHOWN_DEVICES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The device list the installed menu shows, so the 3 s poll rebuilds the
+/// menu only when a microphone was connected or removed. `None` = no menu yet;
+/// `Some(Err(()))` = the menu showed a failed listing.
+static SHOWN_DEVICES: Mutex<Option<Result<Vec<String>, ()>>> = Mutex::new(None);
+/// Set when a rebuild failed after the device list was taken, so the poll
+/// retries instead of trusting `SHOWN_DEVICES`.
+static DEVICES_STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the poll's last listing failed, to log a failure once, not every 3 s.
+static LISTING_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the poll should rebuild for the device list `now`. A failed listing
+/// is never a change (a transient CoreAudio error must not flip the menu to
+/// "unavailable" and back); no menu yet is none either. Pure for tests.
+fn devices_changed(shown: Option<&Result<Vec<String>, ()>>, now: &Result<Vec<String>, String>, stale: bool) -> bool {
+    match (shown, now) {
+        (_, Err(_)) | (None, _) => false,
+        (Some(_), Ok(_)) if stale => true,
+        (Some(Ok(shown)), Ok(now)) => shown != now,
+        (Some(Err(())), Ok(_)) => true,
+    }
+}
 
 /// Whether the input devices changed since the installed menu was built.
-/// Called by the 3 s permission poll.
+/// Called by the 3 s permission poll. Also re-arms the fallback warning when
+/// the configured device is back ([`crate::audio::rearm_warning`]).
 pub(crate) fn input_devices_changed() -> bool {
+    use std::sync::atomic::Ordering;
+    let now = crate::audio::input_device_names();
+    match &now {
+        Ok(names) => {
+            if LISTING_FAILED.swap(false, Ordering::Relaxed) {
+                eprintln!("[Verba] input devices can be listed again");
+            }
+            crate::audio::rearm_warning(names);
+        }
+        Err(e) => {
+            if !LISTING_FAILED.swap(true, Ordering::Relaxed) {
+                eprintln!("[Verba] could not list input devices: {e}");
+            }
+        }
+    }
     let shown = SHOWN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    shown.is_some_and(|shown| shown != crate::audio::input_device_names())
+    devices_changed(shown.as_ref(), &now, DEVICES_STALE.load(Ordering::Relaxed))
 }
 
 /// One entry of the "Mikrofon" submenu: (menu id, label, checked, enabled).
 type MicEntry = (String, String, bool, bool);
 
-/// The "Mikrofon" entries for the connected `devices` and the configured
-/// `raw` value: system default first, then one per device; a configured
-/// device that is not connected stays visible, checked and disabled, so the
-/// user sees that the default is used instead. Pure for tests.
-fn microphone_entries(devices: &[String], raw: &str) -> Vec<MicEntry> {
-    let wanted = raw.trim();
+/// The "Mikrofon" entries for the listed `devices` and the configured `raw`
+/// value: system default first, then one per device; a configured device
+/// that is not connected stays visible, checked and disabled, so the user
+/// sees that the default is used instead. Matching is `audio`'s, so the
+/// checkmark and the recording agree. If the listing failed, a disabled
+/// "unavailable" line and nothing about connected or missing devices.
+/// Returns the entries and whether the configured device is missing (the
+/// submenu title then warns). Pure for tests.
+fn microphone_entries(devices: &Result<Vec<String>, String>, raw: &str) -> (Vec<MicEntry>, bool) {
+    let wanted = crate::audio::wanted_device(raw);
     let mut entries = vec![(
         MENU_ID_MIC_DEFAULT.to_string(),
         tr("menu.micSystemDefault"),
-        wanted.is_empty(),
+        wanted.is_none(),
         true,
     )];
-    for name in devices {
-        entries.push((format!("{MENU_ID_MIC_PREFIX}{name}"), name.clone(), name.trim() == wanted, true));
+    let devices = match devices {
+        Ok(devices) => devices,
+        Err(_) => {
+            entries.push(("mic:failed".to_string(), tr("menu.micListFailed"), false, false));
+            return (entries, false);
+        }
+    };
+    let picked = wanted.and_then(|w| crate::audio::pick_device(devices, w));
+    for (i, name) in devices.iter().enumerate() {
+        entries.push((format!("{MENU_ID_MIC_PREFIX}{name}"), name.clone(), picked == Some(i), true));
     }
-    if !wanted.is_empty() && !devices.iter().any(|n| n.trim() == wanted) {
+    let missing = wanted.is_some() && picked.is_none();
+    if let (Some(wanted), true) = (wanted, missing) {
         entries.push((
             "mic:unavailable".to_string(),
             tr_with("menu.micUnavailable", &[("name", wanted)]),
@@ -254,19 +301,23 @@ fn microphone_entries(devices: &[String], raw: &str) -> Vec<MicEntry> {
     if devices.is_empty() {
         entries.push(("mic:none".to_string(), tr("menu.micNone"), false, false));
     }
-    entries
+    (entries, missing)
 }
 
-/// The "Mikrofon" submenu (VERBA-63).
+/// The "Mikrofon" submenu (VERBA-63); its title reads "Mikrofon ⚠" while the
+/// configured microphone is not connected.
 fn microphone_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
     let devices = crate::audio::input_device_names();
     let raw = read_config_value(crate::audio::AUDIO_DEVICE_KEY, "");
-    let items: Vec<CheckMenuItem<Wry>> = microphone_entries(&devices, &raw)
+    let (entries, missing) = microphone_entries(&devices, &raw);
+    let items: Vec<CheckMenuItem<Wry>> = entries
         .into_iter()
         .map(|(id, label, checked, enabled)| CheckMenuItem::with_id(app, id, label, enabled, checked, None::<&str>))
         .collect::<Result<_, _>>()?;
-    *SHOWN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()) = Some(devices);
-    submenu(app, &tr("menu.microphone"), &items)
+    *SHOWN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()) = Some(devices.map_err(|_| ()));
+    DEVICES_STALE.store(false, std::sync::atomic::Ordering::Relaxed);
+    let title = if missing { tr("menu.microphoneMissing") } else { tr("menu.microphone") };
+    submenu(app, &title, &items)
 }
 
 /// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
@@ -697,6 +748,7 @@ pub(crate) fn rebuild_menu(app: &AppHandle) -> bool {
             eprintln!("[Verba] Could not rebuild tray menu: {e}");
             // The installed menu is unknown now; let the poll try again.
             *SHOWN_WARNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            DEVICES_STALE.store(true, std::sync::atomic::Ordering::Relaxed);
             false
         }
     }
@@ -964,28 +1016,45 @@ mod tests {
         assert_eq!(setting_title(crate::audio::AUDIO_DEVICE_KEY), "Mikrofon");
     }
 
+    fn ok(names: &[&str]) -> Result<Vec<String>, String> {
+        Ok(names.iter().map(|n| n.to_string()).collect())
+    }
+
     #[test]
     fn the_microphone_menu_checks_the_configured_device() {
-        let devices = vec!["MacBook Pro Microphone".to_string(), "USB: Mic".to_string()];
-        let checked = |entries: &[MicEntry]| -> Vec<String> {
+        let devices = ok(&["MacBook Pro Microphone", "USB: Mic"]);
+        let checked = |(entries, _): (Vec<MicEntry>, bool)| -> Vec<String> {
             entries.iter().filter(|e| e.2).map(|e| e.0.clone()).collect()
         };
-        assert_eq!(checked(&microphone_entries(&devices, "")), vec![MENU_ID_MIC_DEFAULT]);
-        assert_eq!(checked(&microphone_entries(&devices, "  ")), vec![MENU_ID_MIC_DEFAULT]);
-        assert_eq!(checked(&microphone_entries(&devices, " USB: Mic ")), vec!["setmic:USB: Mic"]);
+        assert_eq!(checked(microphone_entries(&devices, "")), vec![MENU_ID_MIC_DEFAULT]);
+        assert_eq!(checked(microphone_entries(&devices, "  ")), vec![MENU_ID_MIC_DEFAULT]);
+        assert_eq!(checked(microphone_entries(&devices, " USB: Mic ")), vec!["setmic:USB: Mic"]);
         // Every id is parsed back to the device it names.
-        for (id, label, _, enabled) in microphone_entries(&devices, "") {
+        for (id, label, _, enabled) in microphone_entries(&devices, "").0 {
             if id.starts_with(MENU_ID_MIC_PREFIX) {
                 assert!(enabled);
                 assert_eq!(parse_menu_id(&id), Some(MenuAction::SetMicrophone(label)));
             }
         }
+        // Names equal after trimming: only the one the recording takes is checked.
+        assert_eq!(checked(microphone_entries(&ok(&["Mic", "Mic "]), "Mic")), vec!["setmic:Mic"]);
+    }
+
+    #[test]
+    fn the_checkmark_and_the_recording_use_the_same_rule() {
+        for (names, raw) in [(ok(&["USB: Mic"]), " USB: Mic "), (ok(&["Mic "]), "Mic"), (ok(&["Mac"]), "AirPods")] {
+            let (entries, missing) = microphone_entries(&names, raw);
+            let list = names.as_ref().unwrap();
+            let found = crate::audio::pick_device(list, crate::audio::wanted_device(raw).unwrap()).is_some();
+            assert_eq!(missing, !found, "{raw:?}");
+            assert_eq!(entries.iter().any(|e| e.0 == "mic:unavailable"), !found, "{raw:?}");
+        }
     }
 
     #[test]
     fn a_missing_configured_microphone_stays_visible() {
-        let devices = vec!["MacBook Pro Microphone".to_string()];
-        let entries = microphone_entries(&devices, "AirPods Pro");
+        let (entries, missing) = microphone_entries(&ok(&["MacBook Pro Microphone"]), "AirPods Pro");
+        assert!(missing, "the submenu title warns");
         let last = entries.last().unwrap();
         assert_eq!(last.1, "AirPods Pro (nicht verbunden)");
         assert!(last.2 && !last.3, "checked and disabled");
@@ -993,8 +1062,35 @@ mod tests {
         // The default is not checked: the user chose a device, Verba falls back.
         assert!(!entries[0].2);
         // No devices at all: a disabled hint.
-        let none = microphone_entries(&[], "");
+        let (none, _) = microphone_entries(&ok(&[]), "");
         assert!(none.iter().any(|e| e.0 == "mic:none" && !e.3));
+        assert_ne!(tr("menu.microphoneMissing"), tr("menu.microphone"));
+    }
+
+    #[test]
+    fn a_failed_listing_blames_no_device() {
+        let (entries, missing) = microphone_entries(&Err("CoreAudio".into()), "AirPods");
+        assert!(!missing);
+        let ids: Vec<&str> = entries.iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(ids, vec![MENU_ID_MIC_DEFAULT, "mic:failed"]);
+        assert!(!entries[1].3);
+        assert_eq!(parse_menu_id("mic:failed"), None);
+    }
+
+    #[test]
+    fn the_poll_rebuilds_only_for_a_real_device_change() {
+        let shown: Result<Vec<String>, ()> = Ok(vec!["Mac".into()]);
+        let failed: Result<Vec<String>, String> = Err("CoreAudio".into());
+        // No menu yet, or a failed listing: never a change.
+        assert!(!devices_changed(None, &ok(&["Mac"]), false));
+        assert!(!devices_changed(Some(&shown), &failed, false));
+        assert!(!devices_changed(Some(&shown), &failed, true));
+        assert!(!devices_changed(Some(&shown), &ok(&["Mac"]), false));
+        assert!(devices_changed(Some(&shown), &ok(&["Mac", "USB"]), false));
+        assert!(devices_changed(Some(&shown), &ok(&[]), false));
+        // A failed rebuild or a menu that showed a failed listing: retry.
+        assert!(devices_changed(Some(&shown), &ok(&["Mac"]), true));
+        assert!(devices_changed(Some(&Err(())), &ok(&["Mac"]), false));
     }
 
     #[test]

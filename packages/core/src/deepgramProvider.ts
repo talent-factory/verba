@@ -47,7 +47,8 @@ interface NodeBufferStatics {
  *
  * `Buffer` is looked up on `globalThis` so core keeps no hard Node dependency
  * and stays importable in a WebView. Without `Buffer` the bytes pass through
- * unchanged — there the SDK refuses to run anyway (see `deepgramTauriProvider.ts`).
+ * unchanged: such hosts cannot use the SDK path (in a browser-like environment
+ * the SDK refuses to run without a `proxy` option; see `deepgramTauriProvider.ts`).
  */
 function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
 	const NodeBuffer = (globalThis as { Buffer?: NodeBufferStatics }).Buffer;

@@ -256,10 +256,10 @@ suite('DeepgramProvider audio source normalization (VERBA-60)', () => {
 		const audio = new Uint8Array([1, 2, 3, 4, 5]);
 		// No injected client: getClient() builds a real SDK client.
 		const provider = new DeepgramProvider(secretStorage as any, async () => audio, sinon.stub());
-		const sentBytes: number[] = [];
+		const sentBodies: number[][] = [];
 		const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(async (_input: any, init?: RequestInit) => {
 			const body = init?.body;
-			sentBytes.push(ArrayBuffer.isView(body) ? body.byteLength : -1);
+			sentBodies.push(ArrayBuffer.isView(body) ? [...new Uint8Array(body.buffer, body.byteOffset, body.byteLength)] : []);
 			return new Response(
 				JSON.stringify({
 					metadata: { request_id: 'fake' },
@@ -271,7 +271,7 @@ suite('DeepgramProvider audio source normalization (VERBA-60)', () => {
 		try {
 			const result = await provider.transcribe('audio.wav');
 			assert.strictEqual(result.text, 'hello sdk');
-			assert.deepStrictEqual(sentBytes, [5]);
+			assert.deepStrictEqual(sentBodies, [[1, 2, 3, 4, 5]]);
 		} finally {
 			fetchStub.restore();
 		}

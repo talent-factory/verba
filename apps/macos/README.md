@@ -8,7 +8,7 @@ hotkey, mic capture, Accessibility paste, keychain) plus a native Deepgram
 transcription call that replaces `@verba/core`'s SDK-based `DeepgramProvider`,
 which cannot run inside Tauri's WebView — see the Status section below.
 
-## Status: Public Beta
+## Status: Stable (1.0.0)
 
 - ✅ Menu-bar (tray) accessory app — no Dock icon; global hotkey
   (`Ctrl+Alt+D`) toggles microphone capture.
@@ -27,8 +27,9 @@ which cannot run inside Tauri's WebView — see the Status section below.
   as a non-activating, click-through pill; Accessibility and Microphone
   permission onboarding (System-Settings deep-links) with a fallback to the
   in-window transcript on ungranted permissions or a failed paste.
-- 📦 **Public Beta**: no `.dmg`/notarized distribution yet — run from source
-  via `just macos-dev` (or `npm run tauri dev` from `apps/macos`).
+- 📦 No `.dmg`/notarized distribution yet — install from source with
+  `just macos-build`; for development `just macos-dev` (or `npm run tauri dev`
+  from `apps/macos`).
 
 ## Layout
 

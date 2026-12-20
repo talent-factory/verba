@@ -26,8 +26,8 @@ use tauri::{AppHandle, Manager};
 pub const MENU_ID: &str = "about";
 /// Tray label (German, like the rest of the tray until VERBA-50).
 pub const MENU_LABEL: &str = "Über Verba…";
-/// Shown in the panel's credits.
-pub const BETA_NOTE: &str = "Public Beta – aus dem Quellcode gebaut, nicht von Apple notarisiert.";
+/// Shown in the panel's credits: how this build was made (no notarized DMG yet).
+pub const BUILD_NOTE: &str = "Aus dem Quellcode gebaut, nicht von Apple notarisiert.";
 pub const REPO_URL: &str = "https://github.com/talent-factory/verba";
 
 /// App version (`Cargo.toml`, kept equal to `tauri.conf.json` and `package.json`).
@@ -47,7 +47,7 @@ pub fn build_stamp(commit: &str, date: &str) -> String {
     format!("{}, {}", or_unknown(commit), or_unknown(date))
 }
 
-/// The full version line: `Verba 0.1.0-beta (b44819c, 2026-12-20)`.
+/// The full version line: `Verba 1.0.0 (b44819c, 2026-12-20)`.
 pub fn version_line(version: &str, commit: &str, date: &str) -> String {
     format!("Verba {version} ({})", build_stamp(commit, date))
 }
@@ -129,7 +129,7 @@ fn show_panel(app: &AppHandle, known: Option<usize>) -> Option<usize> {
         let ns_app = NSApplication::sharedApplication(mtm);
         let before = visible_windows(&ns_app);
 
-        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{BETA_NOTE}\n")));
+        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{BUILD_NOTE}\n")));
         let url_text = NSString::from_str(REPO_URL);
         let link = match NSURL::URLWithString(&url_text) {
             Some(url) => {
@@ -157,7 +157,7 @@ fn show_panel(app: &AppHandle, known: Option<usize>) -> Option<usize> {
         let version: objc2::rc::Retained<AnyObject> =
             objc2::rc::Retained::into_super(objc2::rc::Retained::into_super(NSString::from_str(VERSION)));
         // `Version` is shown in parentheses after `ApplicationVersion`:
-        // "Version 0.1.0-beta (b44819c, 2026-12-20)".
+        // "Version 1.0.0 (b44819c, 2026-12-20)".
         let stamp: objc2::rc::Retained<AnyObject> = objc2::rc::Retained::into_super(
             objc2::rc::Retained::into_super(NSString::from_str(&build_stamp(BUILD_COMMIT, BUILD_DATE))),
         );
@@ -301,16 +301,16 @@ mod tests {
 
     #[test]
     fn formats_the_version_line() {
-        assert_eq!(version_line("0.1.0-beta", "b44819c", "2026-12-20"), "Verba 0.1.0-beta (b44819c, 2026-12-20)");
+        assert_eq!(version_line("1.0.0", "b44819c", "2026-12-20"), "Verba 1.0.0 (b44819c, 2026-12-20)");
     }
 
     #[test]
     fn marks_a_dirty_tree_and_a_missing_git() {
         assert_eq!(
-            version_line("0.1.0-beta", "b44819c+dirty", "2026-12-20"),
-            "Verba 0.1.0-beta (b44819c+dirty, 2026-12-20)"
+            version_line("1.0.0", "b44819c+dirty", "2026-12-20"),
+            "Verba 1.0.0 (b44819c+dirty, 2026-12-20)"
         );
-        assert_eq!(version_line("0.1.0-beta", "unknown", "unknown"), "Verba 0.1.0-beta (unknown, unknown)");
+        assert_eq!(version_line("1.0.0", "unknown", "unknown"), "Verba 1.0.0 (unknown, unknown)");
         assert_eq!(build_stamp("", "  "), "unknown, unknown");
     }
 
@@ -337,7 +337,7 @@ mod tests {
         let pkg: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
         assert_eq!(conf["version"], VERSION, "tauri.conf.json");
         assert_eq!(pkg["version"], VERSION, "apps/macos/package.json");
-        assert_eq!(VERSION, "0.1.0-beta");
+        assert_eq!(VERSION, "1.0.0");
     }
 
     #[test]

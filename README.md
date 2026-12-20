@@ -9,11 +9,11 @@
   <a href="https://marketplace.visualstudio.com/items?itemName=talent-factory.verba"><img src="https://img.shields.io/visual-studio-marketplace/i/talent-factory.verba" alt="Installs"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://github.com/talent-factory/verba"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue" alt="Platform"></a>
-  <img src="https://img.shields.io/badge/macOS%20app-Beta-orange" alt="macOS app: Beta">
+  <img src="https://img.shields.io/badge/macOS%20app-1.0.0-blue" alt="macOS app: 1.0.0">
 </p>
 
 <p align="center">
-  Speak instead of type. Verba records your voice, transcribes it with <strong>Deepgram Nova-3</strong>, and refines it with <strong>Claude</strong> — <strong>system-wide across macOS (Beta)</strong> or <strong>deep inside VS Code</strong>. Bring your own keys, keep your data.
+  Speak instead of type. Verba records your voice, transcribes it with <strong>Deepgram Nova-3</strong>, and refines it with <strong>Claude</strong> — <strong>system-wide across macOS</strong> or <strong>deep inside VS Code</strong>. Bring your own keys, keep your data.
 </p>
 
 ---
@@ -41,11 +41,11 @@ Or search for "Verba" in the VS Code Extensions sidebar.
 
 Full guide: [VS Code Installation](docs/vscode/installation.md)
 
-### macOS App (Beta)
+### macOS App
 
 *System-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.*
 
-**Beta -- build from source.** There is no packaged download yet; run it via `just macos-dev` (or `npm run tauri dev` from `apps/macos`). To build an installable `Verba.app`, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)).
+**Stable (1.0.0) -- installed from source.** There is no notarized `.dmg` yet. To build an installable `Verba.app`, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)). For development, `just macos-dev` (or `npm run tauri dev` from `apps/macos`) runs it directly.
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->
 
@@ -88,7 +88,7 @@ Full guide: [MCP Server](docs/mcp-server.md)
 - **Offline Transcription** -- transcribe fully locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp): zero API cost, audio never leaves your machine.
 - **File-Type-Aware Templates** -- the right template (e.g. JavaDoc for Java/Kotlin) is selected automatically from the active editor's language.
 
-### macOS (Beta)
+### macOS
 
 - **System-wide Global Hotkey** -- `Ctrl+Alt+D` toggles microphone capture from any app.
 - **Push-to-Talk and Toggle** -- hold **right-Command** to insert, or **right-Option** to insert *and* submit; release to deliver. Switch the tray's **Aktivierung** menu to *Toggle* (tap to start, tap again to stop) or *Beide* (hold = push-to-talk, short tap = toggle); **Esc** discards a running recording.
@@ -149,11 +149,11 @@ On all platforms, you can select the microphone anytime with the command `Verba:
 ## Get started
 
 - **VS Code:** press `Cmd+Alt+V` / `Ctrl+Alt+V`, pick a template on first use, speak, then press the shortcut again -- the result appears at your cursor. Full walkthrough: [VS Code Quick Start](docs/vscode/quickstart.md).
-- **macOS (Beta):** build from source with `just macos-dev`, then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the frontmost app. Full walkthrough: [macOS Installation](docs/macos/installation.md).
+- **macOS:** build from source with `just macos-build` (or run `just macos-dev`), then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the frontmost app. Full walkthrough: [macOS Installation](docs/macos/installation.md).
 
 ## Configuration
 
-**VS Code** reads templates, glossary, and expansions from `settings.json`, with project-specific overrides in `.verba-glossary.json` and `.verba-expansions.json` -- see the [VS Code Configuration guide](docs/vscode/configuration.md). **macOS (Beta)** uses a single config file at `~/.config/verba/config.json` (XDG), editable via the tray menu or directly -- see the [macOS Configuration guide](docs/macos/configuration.md).
+**VS Code** reads templates, glossary, and expansions from `settings.json`, with project-specific overrides in `.verba-glossary.json` and `.verba-expansions.json` -- see the [VS Code Configuration guide](docs/vscode/configuration.md). **macOS** uses a single config file at `~/.config/verba/config.json` (XDG), editable via the tray menu or directly -- see the [macOS Configuration guide](docs/macos/configuration.md).
 
 ## Architecture
 
@@ -161,7 +161,7 @@ On all platforms, you can select the microphone anytime with the command `Verba:
                           @verba/core
         (pipeline · cleanup · Deepgram provider · config schema)
                        /                        \
-          VS Code Extension                macOS App (Beta)
+          VS Code Extension                macOS App
           (Electron / Node.js)               (Tauri / Rust)
 ```
 

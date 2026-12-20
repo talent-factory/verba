@@ -6,7 +6,7 @@ pipeline — recording orchestration contracts, Claude post-processing
 (`CleanupService`), the config schema, and the adapter interfaces that let the
 same logic run inside very different runtimes. The two hosts are the VS Code
 extension (repo root, the shipped flagship) and the macOS app (`apps/macos`, a
-Tauri menu-bar app, **Public Beta**, build-from-source only).
+Tauri menu-bar app, version 1.0.0, installed by building from source).
 
 ## Monorepo layout
 
@@ -17,7 +17,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root
 |------|---------|---------|
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider. Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
-| `apps/macos` | Tauri app (unpublished) | The macOS app — system-wide menu-bar dictation, **Public Beta**. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `apps/macos` | Tauri app (unpublished) | The macOS app — system-wide menu-bar dictation, version 1.0.0, built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
 
 ```
                     packages/core (@verba/core)
@@ -25,7 +25,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root
                               │  compiled to dist/
               ┌───────────────┴────────────────┐
               │                                 │
-   repo root — VS Code host           apps/macos — macOS host (Beta)
+   repo root — VS Code host           apps/macos — macOS host
 ```
 
 ### Hosts import `dist/`, not `src/`
@@ -132,13 +132,14 @@ The `recorder.ts` module handles platform differences:
 | Linux | PulseAudio | `pactl list sources` |
 | Windows | DirectShow | `ffmpeg -f dshow -list_devices` + PowerShell fallback |
 
-## macOS host (Beta)
+## macOS host
 
 The macOS app is a Tauri menu-bar app that reuses `@verba/core`'s pipeline and
 `CleanupService` for a system-wide dictation experience — a global hotkey
-dictates into whatever app currently has focus, not just VS Code. It is a
-**Public Beta**: no signed/notarized distributable yet, so it runs from
-source via `just macos-dev`.
+dictates into whatever app currently has focus, not just VS Code. It is
+stable (version 1.0.0); there is no notarized distributable yet, so it is
+installed by building it from source (`just macos-build`; `just macos-dev`
+for development).
 
 ```
 Microphone --> cpal (WAV) --> native Deepgram (Rust REST) --> Claude API (Template) --> Accessibility paste

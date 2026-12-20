@@ -4,7 +4,7 @@
 
 Verba is a voice-dictation product with **two surfaces on a shared `@verba/core`**:
 the VS Code extension (shipped flagship, Marketplace) and the native macOS app
-(`apps/macos`, Tauri, **Public Beta**, build-from-source only). Both surfaces
+(`apps/macos`, Tauri, version 1.0.0, installed by building from source). Both surfaces
 record audio, transcribe it with Deepgram Nova-3, and refine the transcript
 with the Claude API.
 
@@ -15,7 +15,7 @@ with the Claude API.
 ## Tech Stack
 
 - **Language:** TypeScript (both hosts) + Rust (macOS native backend)
-- **Monorepo:** npm workspaces (`packages/*`, `apps/*`) — `packages/core` (`@verba/core`, platform-agnostic dictation logic), repo root (VS Code extension), `apps/macos` (Tauri macOS app, Beta). See "Monorepo Layout" below.
+- **Monorepo:** npm workspaces (`packages/*`, `apps/*`) — `packages/core` (`@verba/core`, platform-agnostic dictation logic), repo root (VS Code extension), `apps/macos` (Tauri macOS app, 1.0.0). See "Monorepo Layout" below.
 - **VS Code host platform:** VS Code Extension API (Electron/Node.js)
 - **macOS host platform:** Tauri v2 (Rust backend + WebView frontend)
 - **Transcription:** Deepgram Nova-3 pre-recorded API — `@deepgram/sdk` npm package on VS Code; a native Rust REST call on macOS, because `@deepgram/sdk` cannot run inside Tauri's WebView (see Conventions/Architecture)
@@ -56,11 +56,15 @@ All phases are sub-issues of TF-243 (project overview). All core phases are comp
 - **TF-260: Continuous Dictation** - Done. Longer dictation sessions with Deepgram Nova-3 WebSocket streaming. ffmpeg captures microphone audio (raw PCM to stdout), piped directly to Deepgram's real-time transcription API. Deepgram's built-in VAD handles pause detection and utterance segmentation — no ffmpeg silencedetect, no segment extraction. Each completed utterance goes through Claude cleanup, then insertion. New command `dictation.startContinuous` (`Cmd+Shift+Alt+D`). Deepgram API key via SecretStorage (Bring-Your-Own-Key). Per-utterance undo and history records.
 - **TF-272: Deepgram Consolidation** - Done. Replaced OpenAI Whisper API with Deepgram Nova-3 pre-recorded API for single-shot dictation. Both single-shot and continuous now use Deepgram (shared API key). `openai` npm package retained for embeddings only. Cost reduced from $0.006/min (Whisper) to $0.0043/min (Deepgram).
 
-### macOS App (Tauri, Beta)
+### macOS App (Tauri, 1.0.0)
 
 Sub-issues of TF-518. A system-wide dictation menu-bar app for macOS, built on
-`@verba/core`. **Public Beta** — no signed/notarized distributable yet; runs
-from source via `just macos-dev` (or `npm run tauri dev` from `apps/macos`).
+`@verba/core`. **Stable, version 1.0.0** (VERBA-54), in daily use — no notarized
+distributable yet; installed by building from source (`just macos-build`), for
+development `just macos-dev` (or `npm run tauri dev` from `apps/macos`). The
+version lives in `apps/macos/package.json`, `src-tauri/Cargo.toml` and
+`src-tauri/tauri.conf.json` (plus both lockfiles); a test in `about.rs` keeps
+them equal.
 
 - **Tray accessory app** - No Dock icon; lives in the menu bar.
 - **Global hotkey** (`Control+Alt+D`) - Toggles microphone capture (`apps/macos/src/main.ts`).
@@ -74,7 +78,7 @@ from source via `just macos-dev` (or `npm run tauri dev` from `apps/macos`).
 - **Keychain-backed secrets** - Deepgram/Anthropic API keys stored via the `keyring` crate (`src-tauri/src/secret.rs`), with an env-var override for local development.
 - **Agent Prompt template + scope resolution** (TF-531) - The shared `Agent Instruction` template turns a spoken instruction into a structured agent prompt (`## Ziel / ## Scope / ## Constraints / ## Unklar`; `## Ziel` mandatory, empty sections omitted, headers follow the dictation language, no invented paths). On macOS, `## Scope` is resolved by mapping the focused herdr pane to its repo (`detect.rs` cwd) and running the native `grepai_search` command (`grepai.rs`, `--json`) against it; unresolvable references go under `## Unklar`. Two runtime invariants make it usable: multi-line prompts are delivered as **one** block (bracketed paste in `insertText.ts` / herdr `send-text`) instead of being submitted line-by-line, and the run-loop **heartbeat** (`heartbeat.rs`) keeps the flow from stalling at "Verarbeite mit Claude…".
 - **Menu shortcut** (VERBA-46) - A keyboard shortcut opens the tray menu like a click on the menu-bar icon: default `Ctrl+Alt+M` (classic shortcut via the global-shortcut plugin), or a modifier-only combination such as ⌃⌥⌘ (clean release, no other key/modifier/pointer, no Secure Input; detected by the activation event tap). Config `shortcuts.openMenu` (`null`/`""` = off, invalid = warning + default), applied live.
-- **About panel** (VERBA-49) - Tray "Über Verba…" shows the native About panel with version `0.1.0-beta` and the build stamp ("Version 0.1.0-beta (b44819c, 2026-12-20)", `+dirty`/`unknown`), embedded by `build.rs`; focus goes back to the previous app when it closes (`about.rs`).
+- **About panel** (VERBA-49) - Tray "Über Verba…" shows the native About panel with version `1.0.0`, the build stamp ("Version 1.0.0 (b44819c, 2026-12-20)", `+dirty`/`unknown`), embedded by `build.rs`, and the note "Aus dem Quellcode gebaut, nicht von Apple notarisiert." (`BUILD_NOTE`); focus goes back to the previous app when it closes (`about.rs`).
 - **Cost overview** (VERBA-51) - Each dictation's API cost (Deepgram by billed audio seconds, also for "no speech"; Claude by cleanup tokens; Esc-discarded recordings cost nothing) is recorded with core's shared `CostTracker` in `store.json` (atomic, corrupt file backed up — VERBA-48). Tray: disabled line "Kosten: Session $x · Monat $y" + "Kostenübersicht…" (`costs` window: cards per model, Session/Monat, estimate note with price date, "Zurücksetzen…" deletes everything after confirmation).
 - **Dictation history** (VERBA-13) - Local SQLite history (`history.rs`, FTS5 trigram search) of every finished dictation with text: raw + cleaned text, template, target app (read when recording stops), delivery outcome. Nothing is stored while Secure Event Input is on (checked at recording stop via `frontmost_app_info.secureInput` and again in `history_insert`). Tray "Historie öffnen…" opens the `history` window (search, Enter = copy, ⌘Enter = re-insert); re-insert is one native command that hands focus back to the app that was frontmost when the window opened *before* hiding and pasting, and pastes nothing if that fails. Policy keys `history.enabled/retentionDays/maxEntries/saveAudio` are macOS-only (`src/history/historyConfig.ts`, not core). External readers use the read-only view `history_v1` (`docs/macos/history-schema.md`, basis for VERBA-14).
 
@@ -127,7 +131,7 @@ release-please generates only a **one-line** `## [X.Y.Z]` entry from the squash-
 
 ### Release scope
 
-release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`) is Public Beta with no distributable build or CI packaging yet — it has no release path and is kept out of the release-please flow entirely.
+release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`, version 1.0.0, versioned by hand) has no notarized distributable or CI packaging yet — it has no release path and is kept out of the release-please flow entirely.
 
 ## Conventions
 
@@ -160,7 +164,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root `package.json
 |------|---------|---------|
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider, cost tracking (`costs.ts`: `CostTracker`, `COST_PRICES` with `asOf`, `aggregateRecords`, formatters; month = calendar month, local time). Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
-| `apps/macos` | (Tauri app, unpublished) | The macOS app — system-wide menu-bar dictation, **Public Beta**. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `apps/macos` | (Tauri app, unpublished) | The macOS app — system-wide menu-bar dictation, version 1.0.0, built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
 | `packages/mcp` | `@verba/mcp` (private) | MCP server `verba-mcp` (VERBA-14): `verba_transcribe`, `verba_list_templates`, `verba_get_glossary`, opt-in `verba_list_history`/`verba_search_history`. stdio or `--http` on 127.0.0.1 with bearer token; read-only `SecretStore` (never stores/deletes keys). Imports `@verba/core` from `dist/` (`npm run compile:mcp`). Docs: `docs/mcp-server.md`. |
 
 **Build rule:** "Hosts import `@verba/core` from `dist/` (package `main` → `dist/index.js`), not `src/`. After changing `packages/core/src/**`, run `npm run compile:core` — `just macos-*` does this automatically; a direct `npm run tauri dev` does not." A stale dist manifests as a dead macOS hotkey with no notification.
@@ -175,7 +179,7 @@ Monorepo: `packages/core` (`@verba/core`) holds the platform-agnostic dictation 
                               │  compiled to dist/
               ┌───────────────┴────────────────┐
               │                                 │
-   repo root — VS Code host           apps/macos — macOS host (Beta)
+   repo root — VS Code host           apps/macos — macOS host
 ```
 
 ### VS Code host

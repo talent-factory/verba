@@ -36,6 +36,7 @@ const invokeReadConfig: ReadConfig = () => invoke<string>('read_config');
 export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
+	previous?: Pick<MacConfig, 'provider' | 'localModel'>,
 ): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
 	let malformed = false;
@@ -60,8 +61,20 @@ export async function loadConfig(
 		history.pruneAllowed = false;
 		history.enabled = false;
 	}
-	return { ...resolveConfig(provider), history };
+	const resolved = resolveConfig(provider);
+	// VERBA-17: the default provider is the cloud. Standing in for a file we
+	// could not read, it would send the audio of a user who chose `local` to
+	// Deepgram. Keep the last good choice instead; without one, no provider
+	// (the dictation fails with a message).
+	if (malformed) {
+		resolved.provider = previous?.provider ?? PROVIDER_UNKNOWN;
+		resolved.localModel = previous?.localModel ?? resolved.localModel;
+	}
+	return { ...resolved, history };
 }
+
+/** `provider` while config.json is unreadable and no earlier choice is known (VERBA-17). */
+export const PROVIDER_UNKNOWN = '';
 
 /** The mutable sinks a resolved config is applied to at runtime. */
 export interface ApplyTargets {

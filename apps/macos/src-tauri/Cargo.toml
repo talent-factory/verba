@@ -61,6 +61,13 @@ objc2 = "0.6"
 # stack only (libsqlite3-sys is `links = "sqlite3"`): the MCP server (VERBA-14)
 # reuses this via `history::HistoryReader`. See history.rs.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Offline transcription (VERBA-17): whisper.cpp compiled into the app (static,
+# signed with it — no second binary, no extra entitlement). `metal` runs the
+# model on the GPU of Apple Silicon. Building needs cmake (and Xcode's clang).
+whisper-rs = { version = "0.16", features = ["metal"] }
+# SHA-256 check of downloaded whisper models against Hugging Face's LFS hash
+# (models.rs). Already in the tree via other crates.
+sha2 = "0.10"
 accessibility = "0.1"
 # core-foundation pinned to 0.9 to match the `accessibility` crate's CFType/CFString.
 core-foundation = "0.9"

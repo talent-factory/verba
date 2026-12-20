@@ -36,7 +36,19 @@ export interface ControllerDeps {
 		 * lingering into the next dictation. Optional for test fakes.
 		 */
 		prepareApiKey?(signal?: AbortSignal): Promise<void>;
-		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
+		/**
+		 * `offlineFallback`: Deepgram was unreachable and the recording was
+		 * transcribed locally instead (VERBA-17); the HUD says so.
+		 */
+		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string; offlineFallback?: boolean }>;
+		/**
+		 * The transcribe bound for the provider in use right now (VERBA-17: local
+		 * whisper on a large model needs longer than Deepgram). `undefined` keeps
+		 * {@link ControllerDeps.transcribeTimeoutMs}. Read per dictation.
+		 */
+		timeoutMs?(): number | undefined;
+		/** Which provider transcribes right now; picks the timeout message. */
+		kind?(): 'deepgram' | 'local';
 		/**
 		 * Audio seconds Deepgram billed for the last request, cleared on read
 		 * (VERBA-51). Read after every transcription attempt, also a failed one:
@@ -637,7 +649,7 @@ export class DictationController {
 					() => new KeyPrepTimeoutError(this.keyPrepTimeoutMs),
 				);
 			}
-			let transcription: { text: string; detectedLanguage?: string };
+			let transcription: { text: string; detectedLanguage?: string; offlineFallback?: boolean };
 			try {
 				transcription = await this.withTranscribeTimeout((signal) =>
 					this.deps.deepgram.transcribe(wavPath, signal)
@@ -647,6 +659,9 @@ export class DictationController {
 				this.trackDeepgramCost();
 			}
 			const { text: transcript, detectedLanguage } = transcription;
+			// Deepgram was offline, whisper stepped in (VERBA-17). Later outcomes
+			// (Secure Input, delivery failure) replace this hint.
+			if (transcription.offlineFallback) { this.pendingHudMessage = HUD_MESSAGES.offlineFallback; }
 
 			this.deps.ui.setPhase(t('phase.processing'));
 			this.setState('processing');
@@ -795,7 +810,7 @@ export class DictationController {
 				// fall back to, so this is a hard failure — the request was already
 				// aborted (via cancel_request) so no API cost is wasted; recover to idle.
 				this.deps.notifier.error(
-					t('notify.transcribeTimeout', { ms: this.transcribeTimeoutMs })
+					t(this.deps.deepgram.kind?.() === 'local' ? 'notify.transcribeTimeoutLocal' : 'notify.transcribeTimeout', { ms: err.timeoutMs })
 				);
 			} else {
 				if (err instanceof NoSpeechError) {
@@ -954,13 +969,14 @@ export class DictationController {
 	 */
 	private withTranscribeTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		const controller = new AbortController();
+		const timeoutMs = this.deps.deepgram.timeoutMs?.() ?? this.transcribeTimeoutMs;
 		return new Promise<T>((resolve, reject) => {
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
 				controller.abort();
-				reject(new TranscribeTimeoutError(this.transcribeTimeoutMs));
-			}, this.transcribeTimeoutMs);
+				reject(new TranscribeTimeoutError(timeoutMs));
+			}, timeoutMs);
 			run(controller.signal).then(
 				(value) => {
 					clearTimeout(timer);
@@ -1078,7 +1094,7 @@ class KeyPrepTimeoutError extends Error {
 }
 
 class TranscribeTimeoutError extends Error {
-	constructor(timeoutMs: number) {
+	constructor(readonly timeoutMs: number) {
 		super(`transcription timed out after ${timeoutMs}ms`);
 		this.name = 'TranscribeTimeoutError';
 	}

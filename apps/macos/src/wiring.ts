@@ -7,6 +7,8 @@ import { TauriKeyValueStore } from './adapters/keyValueStore';
 import { TauriNotifier } from './adapters/notifier';
 import { TauriHistoryStore } from './adapters/historyStore';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
+import { WhisperTauriProvider } from './whisperTauriProvider';
+import { TranscriptionSwitch } from './transcriptionSwitch';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
@@ -109,10 +111,25 @@ export async function createDictationController(): Promise<{
 	const deepgramPrompt = (signal?: AbortSignal) => keyPrompts.request(t('ui.keyDeepgram'), signal);
 	const cleanupKeyGate = new CleanupKeyGate(cleanupSecrets, (signal) => keyPrompts.request(t('ui.keyAnthropic'), signal));
 
-	// NOTE: `transcription.provider` from the config only drives the tray
-	// checkmark today — the provider is always Deepgram until local transcription
-	// is wired (the "Lokal" tray entry is disabled). See menu.rs PROVIDERS.
 	const provider = new DeepgramTauriProvider(secrets, deepgramPrompt, invoke, configState.current.transcriptionLanguage);
+	// Offline transcription (VERBA-17): whisper.cpp inside the app. The switch
+	// reads `transcription.provider` per dictation, so a tray change applies
+	// to the next one; Deepgram falls back to it only when offline.
+	const whisper = new WhisperTauriProvider(
+		configState.current.localModel,
+		configState.current.transcriptionLanguage,
+		invoke,
+	);
+	const transcription = new TranscriptionSwitch(() => configState.current.provider, provider, whisper);
+	// After startup, a config change or a finished download (which emits
+	// `config:changed`): load the local model ahead of the first dictation
+	// (no-op if missing) and refresh whether an offline fallback is possible.
+	const syncLocalModel = (): void => {
+		whisper.setModel(configState.current.localModel);
+		if (configState.current.provider === 'local') { whisper.preload(); }
+		void transcription.refreshLocalReady();
+	};
+	syncLocalModel();
 
 	// Route the Anthropic SDK's HTTP through the Rust `anthropic_fetch` command
 	// instead of the WebView's `fetch`: from the production build's `tauri://`
@@ -148,12 +165,13 @@ export async function createDictationController(): Promise<{
 		try {
 			// Reload is the most likely place to hit a malformed hand-edit, so
 			// notify here too (not just at the initial load).
-			configState.current = await loadConfig(undefined, notifyMalformedConfig);
+			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current);
 			applyConfig(configState.current, {
-				setLanguage: (l) => provider.setLanguage(l),
+				setLanguage: (l) => { provider.setLanguage(l); whisper.setLanguage(l); },
 				setGlossary: (g) => cleanup.setGlossary(g),
 				setExpansions: (e) => cleanup.setExpansions(e),
 			});
+			syncLocalModel();
 			pruneHistory();
 			// A tray change of `uiLanguage` (VERBA-50): re-send the tray text and
 			// republish the cost snapshot (tray line, month label) in it.
@@ -186,10 +204,13 @@ export async function createDictationController(): Promise<{
 	// Read once: the controller arms push-to-talk holds with this value for the app's lifetime.
 	const holdThresholdMs = configState.current.activation.holdThresholdMs;
 	const controller = new DictationController({
+		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
-			prepareApiKey: (signal) => provider.prepareApiKey(signal),
-			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
-			takeBilledAudioSec: () => provider.takeBilledAudioSec(),
+			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
+			transcribe: (audioPath, signal) => transcription.transcribe(audioPath, configState.current.glossary, signal),
+			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
+			timeoutMs: () => transcription.timeoutMs(),
+			kind: () => transcription.kind(),
 		},
 		cleanup: {
 			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt

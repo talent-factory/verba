@@ -47,7 +47,8 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 |------|---------|
 | **Transkriptionssprache** | Language passed to Deepgram for transcription |
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
-| **Provider** | Transcription provider (currently Deepgram; a local whisper.cpp option is listed but disabled — not yet wired on macOS) |
+| **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |
+| **Lokales Modell: …** | The whisper model for local transcription, each marked *geladen* / *nicht geladen*, plus **⬇ „…“ herunterladen** for the selected one; while it downloads the entry shows the progress (click to cancel) |
 | **Vorlage** | Template picker — choose the active post-processing template |
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
@@ -69,6 +70,35 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 Verba's own texts — tray menu and tooltip, HUD, notifications, the history and cost windows, the API key prompt and window titles — come in German or English. By default (`uiLanguage: "auto"`, tray: *Systemsprache* / *System Language*) Verba follows the macOS system language: German if the first language under System Settings → General → Language & Region is German, otherwise English. Pick *Deutsch* or *English* in **Sprache der Oberfläche** (**Interface Language**) to fix it; the menu, the tray tooltip and open windows switch at once, the HUD at the next dictation. The labels in the table above are the German ones (in English: *Transcription Language*, *Cleanup Language (Claude)*, *Template*, *Activation*, *Open History…*, *Cost Overview…*, *Open Configuration…*, *About Verba…*, *Quit Verba* — in German *Verba beenden* — and so on). The interface language does not change what you dictate: transcription and cleanup languages, templates and Claude's output are set separately. Log output (stderr) stays English.
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
+
+## Offline transcription (whisper.cpp)
+
+Verba can transcribe on your Mac instead of sending the recording to Deepgram. whisper.cpp is compiled into the app (no other app, no Homebrew), and the model runs on the GPU (Metal).
+
+1. **Pick a model** under **Lokales Modell** (default *base*, the same as in the VS Code extension). Larger models are more accurate and slower; see the table below.
+2. **Download it** with **⬇ „base“ herunterladen**. The entry shows the progress (click it to cancel); a notification says when it's done. The file goes to `~/Library/Application Support/ch.talent-factory.verba/models/` and is checked against the size and SHA-256 that Hugging Face announces before it is used; if no SHA-256 is announced, the model is not installed. Delete a model by removing its file there.
+3. **Switch** **Provider** to *Lokal – whisper.cpp*. The next dictation uses it; Verba loads the model in the background so the first one doesn't wait.
+
+**What stays on your Mac.** With *Lokal* the recording is read and transcribed on this machine and never sent anywhere — also not as a fallback when something fails. No Deepgram key is asked for and no Deepgram cost is recorded. **The cleanup is separate:** unless you skip it, the *text* of the transcript still goes to Claude for post-processing (local cleanup is planned, VERBA-15). If the selected model is not downloaded, the dictation fails with a message telling you to download it — Verba never switches to Deepgram on its own in this mode. That also holds when `config.json` becomes unreadable (a syntax error while you edit it): Verba keeps the provider you last chose, and if it never knew one (the file was already broken at startup) or `transcription.provider` holds an unknown value, the dictation fails with a message and nothing is sent.
+
+**Fallback when offline.** With *Deepgram* selected, if Deepgram cannot be reached at all (no network, DNS failure, connection refused, or no connection within 5 s — e.g. Wi-Fi without internet) and a local model is downloaded, the same recording is transcribed locally and the HUD shows "Offline – lokal transkribiert". This only goes from Deepgram to local, never the other way. Without a downloaded model you get a message instead. The fallback has its own time budget (up to 120 s), so a large model is not cut off by Deepgram's 30 s; if it fails too, the message names both causes. A model that cannot be loaded (corrupt file, too large for the memory) is reported by a notification as soon as Verba tries to preload it.
+
+**Glossary and language.** Your `glossary` is passed to whisper as its initial prompt (whisper's way to prefer those spellings); `transcription.language` `multi` means automatic language detection, a code like `de` fixes the language. Recordings that are practically silent are reported as "Keine Sprache erkannt" without running the model (whisper tends to invent text for silence).
+
+**Latency and quality compared to Deepgram.** Deepgram's time does not depend on your Mac but on the network and the service; Verba does not log it. In the acceptance test on the signed build (M4 Pro, real speech, `base`) the local runs took 0.1–0.6 s for 1.4–12 s of audio, the download of `small`, the switch between providers and the offline fallback worked, and the tester found both providers usable for everyday dictation. The very first load of a model after installing a new build took 6.4 s (macOS compiles the Metal shaders once); the next start loaded it in 73 ms. Locally the time depends on the model and the Mac; the first dictation after a start or a model switch also loads the model (Verba preloads it when *Lokal* is active, so usually this is already done). Measured on an Apple M4 Pro (48 GB, Metal, release build) with a 26 s German dictation full of developer terms (pull request, develop, commit, `resolveConfig`, `transcription.provider`, cargo test, Tauri, Deepgram, whisper.cpp, CHANGELOG):
+
+| Model | Size | Load | 26 s dictation | Quality on that dictation |
+|-------|------|------|----------------|---------------------------|
+| tiny | ~75 MB | 0.1 s | 0.2 s | Poor: most technical terms garbled ("pulri-quest", "Kangelug", "Dibgram") |
+| base (default) | ~148 MB | 0.1 s | 0.3 s | Weak: plain German fine, technical terms often wrong ("Polriquest", "Pekidiskory") |
+| small | ~488 MB | 0.2 s | 0.8 s | Good: sentence structure and most terms right; some phonetic misses ("Kangelog", "Visper.CPP") |
+| large-v3-turbo | ~1.6 GB | 0.9 s | 2.7 s | Best: "Pull-Request gegen develop", "Commit", "Ticket Verba 17" right; a few compound terms still off ("NPM-Rantest") |
+
+The very first local dictation after installing Verba can take a few seconds longer once (macOS compiles the Metal shaders; afterwards they are cached). For dictations with code and tool names, *small* or *large-v3-turbo* is the better choice; *base* stays the default to match the VS Code extension and keep the first download small. Your `glossary` helps whisper with recurring terms.
+
+Verba logs each local run to stderr (`[Verba] whisper: 9.8 s audio in 640 ms`, `[Verba] whisper model … loaded in … ms`), so you can measure on your own Mac. A local transcription may take up to 120 s before Verba gives up (Deepgram: 30 s); if that happens, choose a smaller model.
+
+**Licences.** whisper.cpp (MIT) is linked into the app through the `whisper-rs` crate (Unlicense); the models are OpenAI's Whisper weights (MIT) in ggml format from `huggingface.co/ggerganov/whisper.cpp`. They are downloaded at your request, not shipped with the app.
 
 ## Costs
 

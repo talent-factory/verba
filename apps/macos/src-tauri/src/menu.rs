@@ -77,6 +77,7 @@ fn setting_title(key: &str) -> String {
         "transcription.language" => tr("menu.transcriptionLanguage"),
         "language" => tr("menu.settingCleanupLanguage"),
         "transcription.provider" => tr("menu.provider"),
+        LOCAL_MODEL_KEY => tr("menu.settingLocalModel"),
         "activeTemplate" => tr("menu.template"),
         "activation.mode" => tr("menu.activation"),
         UI_LANGUAGE_KEY => tr("menu.uiLanguage"),
@@ -137,10 +138,6 @@ const UI_LANGUAGES: &[(Label, &str, bool)] = &[
     (Label::Fixed("Deutsch"), "de", true),
     (Label::Fixed("English"), "en", true),
 ];
-// The `local` entry is intentionally disabled (`false`): local whisper.cpp
-// transcription is not yet wired on macOS, so the option is shown for
-// discoverability but cannot be selected. `wiring.ts` always builds the
-// Deepgram provider regardless of this setting.
 /// Activation mode (VERBA-11): how right-⌘ / right-⌥ start a dictation. The
 /// values are `activation.mode` in `@verba/core`'s config schema.
 const ACTIVATION_MODES: &[(Label, &str, bool)] = &[
@@ -149,10 +146,85 @@ const ACTIVATION_MODES: &[(Label, &str, bool)] = &[
     (Label::Key("menu.modeBoth"), "both", true),
 ];
 
+/// Transcription provider; `local` = whisper.cpp in the app (VERBA-17).
 const PROVIDERS: &[(Label, &str, bool)] = &[
     (Label::Fixed("Deepgram"), "deepgram", true),
-    (Label::Key("menu.providerLocal"), "local", false),
+    (Label::Key("menu.providerLocal"), "local", true),
 ];
+
+/// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
+const LOCAL_MODEL_KEY: &str = "transcription.localModel";
+/// Downloads the selected local model.
+const MENU_ID_MODEL_DOWNLOAD: &str = "model:download";
+/// The progress line of a running download; a click cancels it.
+const MENU_ID_MODEL_CANCEL: &str = "model:cancel";
+
+/// The progress line of the installed menu while a download runs, so its
+/// text can change without rebuilding the menu (which would close it).
+static DOWNLOAD_ITEM: Mutex<Option<MenuItem<Wry>>> = Mutex::new(None);
+
+/// Updates the download progress line (VERBA-17), if the menu shows one.
+pub(crate) fn set_download_line(_app: &AppHandle, text: &str) {
+    let item = DOWNLOAD_ITEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(item) = item {
+        if let Err(e) = item.set_text(text) {
+            eprintln!("[Verba] could not update the download line: {e}");
+        }
+    }
+}
+
+/// The "Lokales Modell" submenu: one entry per model (checkmark = configured,
+/// label says whether it is downloaded), then download / progress.
+fn local_model_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
+    let current = read_config_value(LOCAL_MODEL_KEY, crate::models::DEFAULT_MODEL);
+    let models: Vec<CheckMenuItem<Wry>> = crate::models::MODELS
+        .iter()
+        .map(|spec| {
+            let installed = crate::models::installed_path(spec.name).is_some();
+            CheckMenuItem::with_id(
+                app,
+                format!("set:{LOCAL_MODEL_KEY}:{}", spec.name),
+                crate::models::model_label(spec, installed),
+                true,
+                spec.name == current,
+                None::<&str>,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let action = match crate::models::download_status() {
+        Some((model, pct)) => {
+            let item = MenuItem::with_id(
+                app,
+                MENU_ID_MODEL_CANCEL,
+                crate::models::download_line(model, pct),
+                true,
+                None::<&str>,
+            )?;
+            *DOWNLOAD_ITEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(item.clone());
+            Some(item)
+        }
+        None => {
+            *DOWNLOAD_ITEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match crate::models::spec(&current) {
+                Some(spec) if crate::models::installed_path(spec.name).is_none() => Some(MenuItem::with_id(
+                    app,
+                    MENU_ID_MODEL_DOWNLOAD,
+                    tr_with("menu.modelDownload", &[("model", spec.name), ("size", spec.size_label)]),
+                    true,
+                    None::<&str>,
+                )?),
+                _ => None,
+            }
+        }
+    };
+    let mut items: Vec<&dyn IsMenuItem<Wry>> = models.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    if let Some(item) = &action {
+        items.push(&sep);
+        items.push(item);
+    }
+    Submenu::with_items(app, tr_with("menu.localModel", &[("model", &current)]), true, &items)
+}
 
 fn check_items(
     app: &AppHandle,
@@ -197,6 +269,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let transcription = submenu(app, &tr("menu.transcriptionLanguage"), &t)?;
     let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
     let provider = submenu(app, &tr("menu.provider"), &p)?;
+    let local_model = local_model_submenu(app)?;
     let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
     let activation = submenu(app, &tr("menu.activation"), &a)?;
     let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
@@ -287,6 +360,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &transcription as &dyn IsMenuItem<Wry>,
         &cleanup,
         &provider,
+        &local_model,
         &template,
         &activation,
         &ui_language,
@@ -329,6 +403,10 @@ enum MenuAction {
     About,
     /// Show the cost overview window (VERBA-51).
     OpenCosts,
+    /// Download the selected local whisper model (VERBA-17).
+    DownloadModel,
+    /// Cancel the running model download.
+    CancelModelDownload,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -348,6 +426,8 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
         crate::costs::MENU_ID_OPEN => Some(MenuAction::OpenCosts),
+        MENU_ID_MODEL_DOWNLOAD => Some(MenuAction::DownloadModel),
+        MENU_ID_MODEL_CANCEL => Some(MenuAction::CancelModelDownload),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
@@ -382,6 +462,11 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
         Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
+        Some(MenuAction::DownloadModel) => {
+            let model = read_config_value(LOCAL_MODEL_KEY, crate::models::DEFAULT_MODEL);
+            crate::models::start_download(app, &model);
+        }
+        Some(MenuAction::CancelModelDownload) => crate::models::cancel_download(),
         Some(MenuAction::ToggleSaveAudio) => {
             let next = !read_config_bool(SAVE_AUDIO_KEY, false);
             write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));
@@ -556,6 +641,28 @@ mod tests {
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
         // The disabled info line never triggers an action.
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
+    }
+
+    #[test]
+    fn parses_the_local_model_ids() {
+        assert_eq!(parse_menu_id(MENU_ID_MODEL_DOWNLOAD), Some(MenuAction::DownloadModel));
+        assert_eq!(parse_menu_id(MENU_ID_MODEL_CANCEL), Some(MenuAction::CancelModelDownload));
+        assert_eq!(
+            parse_menu_id("set:transcription.localModel:large-v3-turbo"),
+            Some(MenuAction::SetConfigKey {
+                key: "transcription.localModel".to_string(),
+                value: "large-v3-turbo".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_menu_id("set:transcription.provider:local"),
+            Some(MenuAction::SetConfigKey { key: "transcription.provider".to_string(), value: "local".to_string() })
+        );
+    }
+
+    #[test]
+    fn the_local_provider_can_be_selected() {
+        assert!(PROVIDERS.iter().any(|(_, value, enabled)| *value == "local" && *enabled));
     }
 
     #[test]

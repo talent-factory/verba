@@ -9,6 +9,7 @@ import {
 	templateForSurface,
 	agentContextSnippets,
 	ObjectConfigProvider,
+	PROVIDER_UNKNOWN,
 } from '../../config/verbaConfig';
 import type { DetectedSurface, ResolvedConfig, Template } from '@verba/core';
 
@@ -221,6 +222,27 @@ suite('loadConfig onMalformed', () => {
 		await loadConfig(sinon.stub().resolves('{}'), onMalformed);
 		await loadConfig(sinon.stub().resolves(JSON.stringify({ language: 'de' })), onMalformed);
 		assert.strictEqual(onMalformed.called, false);
+	});
+
+	test('VERBA-17: a malformed file keeps the last good provider and model, never the cloud default', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'), undefined, { provider: 'local', localModel: 'small' });
+		assert.strictEqual(cfg.provider, 'local');
+		assert.strictEqual(cfg.localModel, 'small');
+	});
+
+	test('VERBA-17: a malformed file at startup leaves no provider', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('[1]'));
+		assert.strictEqual(cfg.provider, PROVIDER_UNKNOWN);
+	});
+
+	test('VERBA-17: a valid file wins over the previous choice', async () => {
+		const cfg = await loadConfig(
+			sinon.stub().resolves(JSON.stringify({ transcription: { provider: 'deepgram' } })),
+			undefined,
+			{ provider: 'local', localModel: 'small' },
+		);
+		assert.strictEqual(cfg.provider, 'deepgram');
+		assert.strictEqual(cfg.localModel, 'base');
 	});
 });
 

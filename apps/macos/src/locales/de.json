@@ -196,5 +196,22 @@
   "perm.openSettingsFailed": "Systemeinstellungen liessen sich nicht öffnen: {error}. Öffne «Datenschutz & Sicherheit» selbst.",
   "perm.pttActivationFailed": "Push-to-Talk konnte nicht aktiviert werden ({error}) — nutze Ctrl+Alt+D.",
 
-  "store.corrupt": "Gespeicherte Verba-Daten (store.json) waren beschädigt und wurden gesichert unter {path}. Die Kostenerfassung beginnt neu."
+  "store.corrupt": "Gespeicherte Verba-Daten (store.json) waren beschädigt und wurden gesichert unter {path}. Die Kostenerfassung beginnt neu.",
+
+  "menu.localModel": "Lokales Modell: {model}",
+  "menu.settingLocalModel": "Lokales Modell",
+  "menu.modelInstalled": "geladen",
+  "menu.modelMissing": "nicht geladen",
+  "menu.modelDownload": "⬇ „{model}“ herunterladen ({size})",
+  "menu.modelDownloading": "⬇ {model}: {progress} – klicken zum Abbrechen",
+  "notify.modelDownloaded": "Whisper-Modell „{model}“ ist geladen. Lokale Transkription ist bereit.",
+  "notify.modelDownloadFailed": "Whisper-Modell „{model}“ konnte nicht geladen werden: {error}",
+  "notify.transcribeTimeoutLocal": "Verba: Lokale Transkription nach {ms} ms abgebrochen — ein kleineres Modell wählen (Tray → „Lokales Modell“).",
+  "error.localModelMissing": "das lokale Whisper-Modell „{model}“ ist nicht geladen. Tray → „Lokales Modell“ → herunterladen, oder Provider auf Deepgram stellen",
+  "error.localModelUnknown": "unbekanntes lokales Modell „{model}“ (transcription.localModel); erlaubt: tiny, base, small, medium, large-v3-turbo",
+  "error.deepgramOffline": "Deepgram ist nicht erreichbar ({error}). Für Offline-Diktat ein lokales Modell laden (Tray → „Lokales Modell“)",
+  "hud.offlineFallback": "Offline – lokal transkribiert",
+  "notify.modelLoadFailed": "Whisper-Modell „{model}“ liess sich nicht laden. Ein kleineres Modell wählen oder die Datei löschen und neu herunterladen: {path}",
+  "error.deepgramOfflineLocalFailed": "Deepgram ist nicht erreichbar ({error}), und die lokale Transkription ist ebenfalls fehlgeschlagen: {local}",
+  "error.providerInvalid": "unbekannter Transkriptions-Provider „{value}“ (transcription.provider: „deepgram“ oder „local“; ist config.json lesbar?). Nichts wurde gesendet"
 }

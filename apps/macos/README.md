@@ -16,6 +16,9 @@ which cannot run inside Tauri's WebView — see the Status section below.
   transcription (`transcribe.rs`) — `@deepgram/sdk` refuses to run inside
   Tauri's WebView, so this replaces `@verba/core`'s SDK-based
   `DeepgramProvider` with a plain REST call.
+- ✅ Offline transcription with whisper.cpp compiled into the app (`whisper-rs`
+  + Metal, `whisper_local.rs`; models downloaded from the tray, `models.rs`) —
+  `transcription.provider: "local"`; Deepgram falls back to it when offline.
 - ✅ `CleanupService` post-processing (glossary, expansions, templates), then
   paste into the frontmost app (`paste_text`) via clipboard write + synthetic
   ⌘V, with the previous clipboard content restored afterwards.
@@ -74,8 +77,5 @@ Everything in the Status section above has shipped. Genuinely open work:
 
 - No packaged/signed `.dmg` distribution yet — build-from-source only
   (`just macos-dev`).
-- Local (whisper.cpp) transcription provider is not yet wired on macOS —
-  Deepgram-only for now; the "Lokal" tray entry is disabled (see
-  [`CLAUDE.md`](../../CLAUDE.md)).
 - Linux/Windows hosts are future work — see the [cross-platform
   strategy](../../docs/development/cross-platform-strategy.md).

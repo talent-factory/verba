@@ -70,12 +70,21 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
 
 - The server ships inside the app: `just macos-build` bundles `packages/mcp`
   into `Verba.app/Contents/Resources/verba-mcp/cli.cjs` and copies the build
-  machine's Node (≥ 20; `VERBA_MCP_NODE=/path/to/node` picks another one) to
-  `Contents/MacOS/verba-mcp-node`, signed with the app's identity under
+  machine's Node (`VERBA_MCP_NODE=/path/to/node` picks another one than `node`
+  on the `PATH`) to `Contents/MacOS/verba-mcp-node`. That Node must be
+  Node 24 or newer and not Node 25 (an odd release line that never becomes
+  LTS; from Node 27 on every major becomes LTS). Pre-releases (alpha, rc,
+  nightly) are refused too, and only the major version is checked, so keep that
+  Node on the latest release of its line. Any other Node stops the build with
+  a message, because this process receives the
+  API keys and Verba's privacy permissions. It is signed with the app's identity under
   Hardened Runtime with only the JIT entitlement. The app starts exactly these
   two files; the Node installation on the Mac and the checkout no longer
   matter after the build. The former `mcp.nodePath` / `mcp.serverPath` keys are
-  ignored (with `mcp.autoStart` on, `mcp.log` says so).
+  ignored (with `mcp.autoStart` on, `mcp.log` says so). At launch the app
+  checks the bundled Node again with the same rule, so an app built earlier
+  with an older Node does not start the server and says so in `mcp.log`;
+  rebuild it with a suitable Node.
 - `just macos-dev` runs the app without a bundle, so `mcp.autoStart` does
   nothing there; start the server with `just mcp-http` instead.
 - Keys changed in the app take effect for the server after an app restart.

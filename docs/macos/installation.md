@@ -6,7 +6,7 @@
 ## Prerequisites
 
 - **Rust toolchain** and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for macOS (Xcode Command Line Tools, etc.)
-- **Node.js** (for the npm workspace and the Vite frontend)
+- **Node.js** (for the npm workspace and the Vite frontend). `just macos-build` also copies this Node into the app as the runtime of the bundled MCP server, so it must be Node 24 or newer and not Node 25 (an odd release line that never becomes LTS); otherwise the build stops with a message. Set `VERBA_MCP_NODE=/path/to/node` if the `node` on your `PATH` is too old, Node 25 or a version-manager shim (the build needs the real binary) — see [MCP Server](../mcp-server.md).
 - **ffmpeg** is *not* required for the macOS app — it captures audio natively via `cpal`. It's only needed if you also plan to use the VS Code extension; see [Prerequisites](../getting-started/prerequisites.md).
 
 ## Build and Run

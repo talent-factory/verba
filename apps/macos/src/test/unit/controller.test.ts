@@ -48,6 +48,7 @@ export function createDeps() {
 			showAccessibilityOnboarding: sinon.stub().resolves(),
 			setState: sinon.stub(),
 			showMessage: sinon.stub(),
+			showCleanupProgress: sinon.stub(),
 		},
 	};
 }
@@ -661,6 +662,58 @@ suite('DictationController', () => {
 		// The flow must still settle back to idle, never leaving the state stuck.
 		const states = (deps.ui.setState as sinon.SinonStub).getCalls().map((c) => c.args[0]);
 		assert.strictEqual(states[states.length - 1], 'idle');
+	});
+
+	test('cleanup progress reaches the HUD while processing, throttled; a reset to 0 always passes (VERBA-66)', async () => {
+		deps.cleanup.process = sinon.stub().callsFake(
+			async (_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				assert.ok(onProgress, 'the single dictation passes a progress callback');
+				onProgress(12);
+				onProgress(40); // within the throttle interval → dropped
+				onProgress(0); // local model took over → plain label, never dropped
+				return 'cleaned text';
+			},
+		);
+
+		await dictate(controller);
+
+		const shown = deps.ui.showCleanupProgress.getCalls().map((c) => c.args[0]);
+		assert.deepStrictEqual(shown, [12, 0]);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
+	test('progress arriving after a cleanup timeout never brings the processing pill back (VERBA-66)', async () => {
+		let report: ((chars: number) => void) | undefined;
+		deps.cleanup.process = sinon.stub().callsFake(
+			(_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				report = onProgress;
+				return new Promise<string>(() => {});
+			},
+		);
+		const stalled = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanupTimeoutMs: 10,
+		});
+
+		await dictate(stalled);
+		report?.(99);
+
+		assert.strictEqual(deps.ui.showCleanupProgress.called, false);
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+	});
+
+	test('a throwing progress display never breaks the cleanup (VERBA-66)', async () => {
+		deps.ui.showCleanupProgress.throws(new Error('ipc gone'));
+		deps.cleanup.process = sinon.stub().callsFake(
+			async (_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				onProgress?.(5);
+				return 'cleaned text';
+			},
+		);
+
+		await dictate(controller);
+
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
 	});
 
 	test('cleanup that rejects AFTER the timeout does not leak an unhandledRejection', async () => {

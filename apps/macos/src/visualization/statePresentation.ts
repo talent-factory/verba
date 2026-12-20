@@ -69,6 +69,15 @@ export function presentationFor(state: DictationState, latched = false): Present
 	return state === 'recording' && latched ? latchedRecording() : table(state);
 }
 
+/**
+ * The HUD label while Claude's answer streams in (VERBA-66): the base
+ * "processing" label plus the characters received so far, so a long cleanup
+ * visibly moves instead of looking stuck. `0` = no count yet → base label.
+ */
+export function cleanupProgressLabel(chars: number): string {
+	return chars > 0 ? t('state.processing.hudProgress', { count: chars }) : table('processing').hudLabel;
+}
+
 /** A running continuous dictation (VERBA-65): recording colors, and how it ends. */
 export function continuousPresentation(): Presentation {
 	return {

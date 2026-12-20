@@ -17,6 +17,16 @@ suite('createVisualization', () => {
 		assert.deepStrictEqual(hud!.args[1], { state: 'recording', label: 'Aufnahme …', icon: '🎙', accent: '#e5484d' });
 	});
 
+	test('showCleanupProgress updates only the HUD label of the processing pill (VERBA-66)', () => {
+		const invoke = sinon.stub().resolves(undefined);
+		createVisualization(invoke).showCleanupProgress(7);
+
+		assert.strictEqual(invoke.getCalls().some((c) => c.args[0] === 'set_tray_state'), false, 'tray untouched');
+		const hud = invoke.getCalls().find((c) => c.args[0] === 'set_hud_state');
+		assert.strictEqual(hud?.args[1].state, 'processing');
+		assert.match(hud?.args[1].label, /7/);
+	});
+
 	test('setState for idle still calls set_hud_state (so the HUD hides)', () => {
 		const invoke = sinon.stub().resolves(undefined);
 		createVisualization(invoke).setState('idle');

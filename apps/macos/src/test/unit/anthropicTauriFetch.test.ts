@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 
-import { createAnthropicTauriFetch } from '../../adapters/anthropicTauriFetch';
+import { createAnthropicTauriFetch, type FetchStreamEvent, type StreamChannelFactory } from '../../adapters/anthropicTauriFetch';
 import type { InvokeFn } from '../../controller';
 
 suite('anthropicTauriFetch', () => {
@@ -136,5 +136,141 @@ suite('anthropicTauriFetch', () => {
 
 		assert.strictEqual(res.status, 204);
 		assert.strictEqual(await res.text(), '');
+	});
+
+	suite('streaming (anthropic_fetch_stream, VERBA-66)', () => {
+		const URL_ = 'https://api.anthropic.com/v1/messages';
+		const STREAM_BODY = '{"model":"claude","stream":true}';
+
+		/** A fake channel factory; `emit` plays the Rust side's messages. */
+		function fakeChannel(): { open: StreamChannelFactory; emit: (e: FetchStreamEvent) => void } {
+			let handler: ((e: FetchStreamEvent) => void) | undefined;
+			return {
+				open: (onMessage) => { handler = onMessage; return { fake: 'channel' }; },
+				emit: (e) => handler?.(e),
+			};
+		}
+
+		/** An `anthropic_fetch_stream` call that stays open until settled by the test. */
+		function pendingInvoke() {
+			let settle: { resolve: () => void; reject: (e: unknown) => void } | undefined;
+			const invoke = sinon.stub();
+			invoke.withArgs('anthropic_fetch_stream').callsFake(() => new Promise<void>((resolve, reject) => { settle = { resolve, reject }; }));
+			invoke.withArgs('cancel_request').resolves(undefined);
+			return { invoke, settle: () => settle! };
+		}
+
+		test('a streamed request resolves at the head and delivers the body chunk by chunk', async () => {
+			const ch = fakeChannel();
+			const { invoke, settle } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+			await Promise.resolve();
+			assert.strictEqual(invoke.firstCall.args[0], 'anthropic_fetch_stream');
+			const args = invoke.firstCall.args[1] as { request: { body: string; requestId: string }; onEvent: unknown };
+			assert.strictEqual(args.request.body, STREAM_BODY);
+			assert.deepStrictEqual(args.onEvent, { fake: 'channel' });
+
+			ch.emit({ event: 'head', data: { status: 200, headers: { 'content-type': 'text/event-stream' } } });
+			const res = await p;
+			assert.strictEqual(res.status, 200);
+			assert.strictEqual(res.headers.get('content-type'), 'text/event-stream');
+
+			const reader = res.body!.getReader();
+			const decoder = new TextDecoder();
+			ch.emit({ event: 'chunk', data: { text: 'data: a\n' } });
+			assert.strictEqual(decoder.decode((await reader.read()).value), 'data: a\n', 'first chunk readable before the end');
+			ch.emit({ event: 'chunk', data: { text: 'data: ü\n' } });
+			ch.emit({ event: 'end' });
+			settle().resolve();
+			assert.strictEqual(decoder.decode((await reader.read()).value), 'data: ü\n');
+			assert.strictEqual((await reader.read()).done, true);
+		});
+
+		test('a non-streamed request keeps the buffered anthropic_fetch path', async () => {
+			const ch = fakeChannel();
+			const invoke = sinon.stub().resolves({ status: 200, headers: {}, body: '{"id":"msg_1"}' });
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const res = await fetchFn(URL_, { method: 'POST', body: '{"model":"claude"}' });
+
+			assert.strictEqual(invoke.firstCall.args[0], 'anthropic_fetch');
+			assert.strictEqual(await res.text(), '{"id":"msg_1"}');
+		});
+
+		test('a failure before the head rejects the fetch (the SDK maps it to a connection error)', async () => {
+			const ch = fakeChannel();
+			const { invoke, settle } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+			await Promise.resolve();
+			settle().reject('Anthropic request failed: dns error');
+
+			await assert.rejects(p, /dns error/);
+		});
+
+		test('a failure after the head errors the body stream', async () => {
+			const ch = fakeChannel();
+			const { invoke, settle } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+			await Promise.resolve();
+			ch.emit({ event: 'head', data: { status: 200, headers: {} } });
+			const res = await p;
+			settle().reject('failed to read the Anthropic response body: reset');
+
+			await assert.rejects(res.text(), /reset/);
+		});
+
+		test('an error status passes its body through, so core still sees 401/429', async () => {
+			const ch = fakeChannel();
+			const { invoke, settle } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+			await Promise.resolve();
+			ch.emit({ event: 'head', data: { status: 401, headers: { 'content-type': 'application/json' } } });
+			ch.emit({ event: 'chunk', data: { text: '{"type":"error"}' } });
+			ch.emit({ event: 'end' });
+			settle().resolve();
+			const res = await p;
+
+			assert.strictEqual(res.status, 401);
+			assert.strictEqual(await res.text(), '{"type":"error"}');
+		});
+
+		test('an abort mid-stream cancels the native request and errors the body', async () => {
+			const ch = fakeChannel();
+			const { invoke } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+			const ac = new AbortController();
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY, signal: ac.signal });
+			await Promise.resolve();
+			const requestId = (invoke.firstCall.args[1] as { request: { requestId: string } }).request.requestId;
+			ch.emit({ event: 'head', data: { status: 200, headers: {} } });
+			const res = await p;
+			ac.abort();
+
+			const cancel = invoke.getCalls().find((c) => c.args[0] === 'cancel_request');
+			assert.strictEqual((cancel?.args[1] as { requestId: string }).requestId, requestId);
+			await assert.rejects(res.text(), (err: Error) => err.name === 'AbortError');
+		});
+
+		test('an abort before the head rejects the fetch with AbortError', async () => {
+			const ch = fakeChannel();
+			const { invoke } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+			const ac = new AbortController();
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY, signal: ac.signal });
+			await Promise.resolve();
+			ac.abort();
+
+			await assert.rejects(p, (err: Error) => err.name === 'AbortError');
+		});
 	});
 });

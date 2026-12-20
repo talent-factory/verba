@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { continuousPresentation, presentationFor, type DictationState } from './statePresentation';
+import { cleanupProgressLabel, continuousPresentation, presentationFor, type DictationState } from './statePresentation';
 import { t } from '../i18n';
 import { accentForSeverity, type HudMessage } from './messagePresentation';
 
@@ -18,6 +18,7 @@ export function createVisualization(
 	refreshTray(): void;
 	showContinuous(): void;
 	showHudMessage(message: HudMessage): void;
+	showCleanupProgress(chars: number): void;
 } {
 	// The tray's last state, so a language switch (VERBA-50) can re-send its text.
 	let trayState: DictationState = 'idle';
@@ -63,6 +64,15 @@ export function createVisualization(
 				icon: message.icon,
 				accent: accentForSeverity(message.severity),
 			}).catch((err) => console.warn('[Verba] set_hud_message failed:', err));
+		},
+		/**
+		 * Only the HUD label of the processing state (VERBA-66): the tray keeps
+		 * its state. Same non-activating `set_hud_state` path as `setState`.
+		 */
+		showCleanupProgress(chars: number): void {
+			const p = presentationFor('processing');
+			void invoke('set_hud_state', { state: 'processing', label: cleanupProgressLabel(chars), icon: p.hudIcon, accent: p.hudAccent })
+				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
 		},
 		/** HUD and tray for a running continuous dictation. */
 		showContinuous(): void {

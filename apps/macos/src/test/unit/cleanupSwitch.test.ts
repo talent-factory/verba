@@ -62,6 +62,31 @@ suite('CleanupSwitch (VERBA-15)', () => {
 		assert.ok(local.process.calledOnceWith('raw', undefined, signal));
 	});
 
+	test('progress reaches Claude only; the local model gets none (VERBA-66)', async () => {
+		const onProgress = sinon.stub();
+		await sw.process('raw', undefined, undefined, {}, onProgress);
+		assert.strictEqual(cloud.process.firstCall.args[3], onProgress);
+
+		provider = 'local';
+		await sw.process('raw', undefined, undefined, {}, onProgress);
+		assert.strictEqual(local.process.firstCall.args.length, 3);
+		assert.ok(onProgress.notCalled);
+	});
+
+	test('offline fallback resets the Claude count to 0 before the local model runs (VERBA-66)', async () => {
+		const onProgress = sinon.stub();
+		cloud.process.callsFake(async (_t: string, _c: unknown, _s: unknown, report: (n: number) => void) => {
+			report(17);
+			throw new CleanupConnectionError('Connection error.');
+		});
+		local.process.callsFake(async () => {
+			assert.deepStrictEqual(onProgress.args, [[17], [0]], 'reset happens before the local run');
+			return 'by local';
+		});
+
+		assert.strictEqual(await sw.process('raw', undefined, undefined, {}, onProgress), 'by local');
+	});
+
 	test('claude unreachable + local not ready: the Claude error stands', async () => {
 		const offline = new CleanupConnectionError('Connection error.');
 		cloud.process.rejects(offline);

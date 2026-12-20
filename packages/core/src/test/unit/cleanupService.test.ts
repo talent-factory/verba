@@ -1501,6 +1501,20 @@ suite('CleanupService', () => {
 			assert.ok(fakeStream.abort.calledOnce, 'stream.abort() should be called via event listener');
 		});
 
+		test('an already-aborted signal never starts the stream', async () => {
+			// The abort listener is attached per attempt; on a signal that is
+			// already aborted it would never fire, and the request would run.
+			secretStorage.get.resolves('sk-ant-test-key');
+			const abortController = new AbortController();
+			abortController.abort();
+
+			await assert.rejects(
+				() => service.processStreaming('test', undefined, sinon.stub(), abortController.signal),
+				(err: Error) => err.name === 'AbortError',
+			);
+			assert.strictEqual(fakeClient.messages.stream.called, false);
+		});
+
 		test('throws on 401 error during iteration and clears key', async () => {
 			secretStorage.get.resolves('sk-ant-bad-key');
 			const authError = new Error('Invalid API key');

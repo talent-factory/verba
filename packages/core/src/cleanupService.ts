@@ -286,6 +286,9 @@ export class CleanupService implements ProcessingStage {
 
 		for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 			accumulated = '';
+			// An already-aborted signal never fires the listener below, so the
+			// stream would start anyway (and bill) — stop here, like `process`.
+			throwIfAborted(signal);
 
 			const stream = client.messages.stream(requestParams);
 

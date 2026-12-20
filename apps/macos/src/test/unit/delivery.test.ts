@@ -176,6 +176,21 @@ suite('deliver', () => {
 		assert.strictEqual(outcome, 'secure-input');
 	});
 
+	test('submit on a non-agent surface whose paste reports focus-changed stays focus-changed', async () => {
+		const outcome = await deliver('note text', 'submit', {
+			detectSurface: async () => ({ class: 'generic' }),
+			herdrSend: async () => {
+				throw new Error('unused');
+			},
+			paste: async () => 'focus-changed',
+			pressEnter: async () => {
+				throw new Error('unused');
+			},
+			hasAccessibility: async () => true,
+		});
+		assert.strictEqual(outcome, 'focus-changed', 'not delivered → never "inserted, not sent"');
+	});
+
 	test('detectSurface throws → treated as generic → paste', async () => {
 		const calls: string[] = [];
 		const outcome = await deliver('x', 'insert', {

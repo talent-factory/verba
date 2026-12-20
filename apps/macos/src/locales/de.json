@@ -210,5 +210,8 @@
   "error.localModelMissing": "das lokale Whisper-Modell „{model}“ ist nicht geladen. Tray → „Lokales Modell“ → herunterladen, oder Provider auf Deepgram stellen",
   "error.localModelUnknown": "unbekanntes lokales Modell „{model}“ (transcription.localModel); erlaubt: tiny, base, small, medium, large-v3-turbo",
   "error.deepgramOffline": "Deepgram ist nicht erreichbar ({error}). Für Offline-Diktat ein lokales Modell laden (Tray → „Lokales Modell“)",
-  "hud.offlineFallback": "Offline – lokal transkribiert"
+  "hud.offlineFallback": "Offline – lokal transkribiert",
+  "notify.modelLoadFailed": "Whisper-Modell „{model}“ liess sich nicht laden. Ein kleineres Modell wählen oder die Datei löschen und neu herunterladen: {path}",
+  "error.deepgramOfflineLocalFailed": "Deepgram ist nicht erreichbar ({error}), und die lokale Transkription ist ebenfalls fehlgeschlagen: {local}",
+  "error.providerInvalid": "unbekannter Transkriptions-Provider „{value}“ (transcription.provider: „deepgram“ oder „local“; ist config.json lesbar?). Nichts wurde gesendet"
 }

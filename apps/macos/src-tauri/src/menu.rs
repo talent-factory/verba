@@ -270,7 +270,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
     let provider = submenu(app, &tr("menu.provider"), &p)?;
     let local_model = local_model_submenu(app)?;
-    let a =check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
+    let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
     let activation = submenu(app, &tr("menu.activation"), &a)?;
     let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
     let ui_language = submenu(app, &tr("menu.uiLanguage"), &u)?;

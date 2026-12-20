@@ -121,11 +121,15 @@ export async function createDictationController(): Promise<{
 		invoke,
 	);
 	const transcription = new TranscriptionSwitch(() => configState.current.provider, provider, whisper);
-	// Load the local model ahead of the first dictation (no-op if missing).
-	const preloadLocalModel = (): void => {
-		if (transcription.kind() === 'local') { whisper.preload(); }
+	// After startup, a config change or a finished download (which emits
+	// `config:changed`): load the local model ahead of the first dictation
+	// (no-op if missing) and refresh whether an offline fallback is possible.
+	const syncLocalModel = (): void => {
+		whisper.setModel(configState.current.localModel);
+		if (configState.current.provider === 'local') { whisper.preload(); }
+		void transcription.refreshLocalReady();
 	};
-	preloadLocalModel();
+	syncLocalModel();
 
 	// Route the Anthropic SDK's HTTP through the Rust `anthropic_fetch` command
 	// instead of the WebView's `fetch`: from the production build's `tauri://`
@@ -161,14 +165,13 @@ export async function createDictationController(): Promise<{
 		try {
 			// Reload is the most likely place to hit a malformed hand-edit, so
 			// notify here too (not just at the initial load).
-			configState.current = await loadConfig(undefined, notifyMalformedConfig);
+			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current);
 			applyConfig(configState.current, {
 				setLanguage: (l) => { provider.setLanguage(l); whisper.setLanguage(l); },
 				setGlossary: (g) => cleanup.setGlossary(g),
 				setExpansions: (e) => cleanup.setExpansions(e),
 			});
-			whisper.setModel(configState.current.localModel);
-			preloadLocalModel();
+			syncLocalModel();
 			pruneHistory();
 			// A tray change of `uiLanguage` (VERBA-50): re-send the tray text and
 			// republish the cost snapshot (tray line, month label) in it.

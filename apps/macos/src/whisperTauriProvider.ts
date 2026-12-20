@@ -52,14 +52,18 @@ export class WhisperTauriProvider {
 		try {
 			const status = await this.invoke<ModelStatus>('whisper_model_status', { model: this.model });
 			return status.installed;
-		} catch {
+		} catch (err) {
+			console.warn('[Verba] whisper_model_status failed:', err);
 			return false;
 		}
 	}
 
 	/** Loads the model in the background, so the next dictation does not wait for it. */
 	preload(): void {
-		void this.invoke('whisper_preload', { model: this.model }).catch(() => {});
+		// Rust reports a model that fails to load itself (notification).
+		void this.invoke('whisper_preload', { model: this.model }).catch((err: unknown) => {
+			console.warn('[Verba] whisper_preload failed:', err);
+		});
 	}
 
 	/**

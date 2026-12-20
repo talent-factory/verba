@@ -5,9 +5,12 @@ import {
 	TranscriptionSwitch,
 	OFFLINE_SENTINEL,
 	LOCAL_TRANSCRIBE_TIMEOUT_MS,
+	CLOUD_TRANSCRIBE_TIMEOUT_MS,
 	providerKind,
 } from '../../transcriptionSwitch';
 import { useUiLanguage } from './uiLanguageHook';
+import { NoSpeechError } from '@verba/core';
+import { DeepgramTauriProvider } from '../../deepgramTauriProvider';
 
 suite('TranscriptionSwitch (VERBA-17)', () => {
 	useUiLanguage('en');
@@ -27,11 +30,66 @@ suite('TranscriptionSwitch (VERBA-17)', () => {
 		sw = new TranscriptionSwitch(() => provider, cloud, local);
 	});
 
-	test('providerKind: only "local" is local', () => {
+	test('providerKind: only the two known values, never a cloud default', () => {
 		assert.strictEqual(providerKind('local'), 'local');
 		assert.strictEqual(providerKind('deepgram'), 'deepgram');
-		assert.strictEqual(providerKind('openai'), 'deepgram');
-		assert.strictEqual(providerKind(''), 'deepgram');
+		assert.strictEqual(providerKind('Local'), undefined);
+		assert.strictEqual(providerKind(''), undefined);
+	});
+
+	test('an unknown provider fails the dictation and sends nothing', async () => {
+		provider = 'whisper';
+		await sw.prepareApiKey();
+		await assert.rejects(sw.transcribe('/a.wav'), /unknown transcription provider “whisper”.*Nothing was sent/);
+		assert.ok(cloud.prepareApiKey.notCalled);
+		assert.ok(cloud.transcribe.notCalled);
+		assert.ok(local.transcribe.notCalled);
+	});
+
+	test('with a downloaded local model, Deepgram mode leaves room for a full fallback', async () => {
+		assert.strictEqual(sw.timeoutMs(), undefined, 'not known yet → controller default');
+		await sw.refreshLocalReady();
+		assert.strictEqual(sw.timeoutMs(), CLOUD_TRANSCRIBE_TIMEOUT_MS + LOCAL_TRANSCRIBE_TIMEOUT_MS);
+		local.isReady.resolves(false);
+		await sw.refreshLocalReady();
+		assert.strictEqual(sw.timeoutMs(), undefined);
+	});
+
+	test('kind() is local while the fallback runs (timeout message), deepgram afterwards', async () => {
+		let release: (v: { text: string }) => void = () => {};
+		cloud.transcribe.rejects(new Error(OFFLINE_SENTINEL));
+		local.transcribe.returns(new Promise((r) => { release = r; }));
+		const pending = sw.transcribe('/a.wav');
+		await new Promise((r) => setTimeout(r, 0));
+		assert.strictEqual(sw.kind(), 'local');
+		release({ text: 'x' });
+		await pending;
+		assert.strictEqual(sw.kind(), 'deepgram');
+	});
+
+	test('a failing fallback names both causes', async () => {
+		cloud.transcribe.rejects(new Error(`${OFFLINE_SENTINEL}: dns error`));
+		local.transcribe.rejects(new Error('Transcription failed: could not load the whisper model'));
+		await assert.rejects(sw.transcribe('/a.wav'), {
+			message: 'Transcription failed: Deepgram is unreachable (dns error), and the local transcription failed too: could not load the whisper model',
+		});
+	});
+
+	test('no speech in the fallback stays "no speech"', async () => {
+		cloud.transcribe.rejects(new Error(OFFLINE_SENTINEL));
+		local.transcribe.rejects(new NoSpeechError('/a.wav'));
+		await assert.rejects(sw.transcribe('/a.wav'), NoSpeechError);
+	});
+
+	test('the real Deepgram provider passes the offline sentinel through to the fallback', async () => {
+		const invoke = sinon.stub();
+		invoke.withArgs('deepgram_transcribe').callsFake(() => Promise.reject(`${OFFLINE_SENTINEL}: error sending request`));
+		const secrets = { get: sinon.stub().resolves('k'), store: sinon.stub().resolves(), delete: sinon.stub().resolves() };
+		const dg = new DeepgramTauriProvider(secrets, sinon.stub(), invoke);
+		const real = new TranscriptionSwitch(() => 'deepgram', dg, local);
+		const result = await real.transcribe('/a.wav');
+		assert.strictEqual(result.offlineFallback, true);
+		assert.ok(local.transcribe.calledOnce);
 	});
 
 	test('deepgram: uses the cloud, its key and its default timeout', async () => {

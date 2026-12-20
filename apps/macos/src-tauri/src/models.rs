@@ -138,7 +138,7 @@ pub fn start_download(app: &AppHandle, name: &str) -> bool {
     tauri::async_runtime::spawn(async move {
         let progress_app = app.clone();
         let mut last_pct: Option<u8> = None;
-        let result = download(spec, &dir, &token, |received, total| {
+        let result = download(BASE_URL, spec, &dir, &token, |received, total| {
             let pct = {
                 let mut guard = download_lock();
                 if let Some(d) = guard.as_mut() {
@@ -235,13 +235,14 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 async fn download(
+    base_url: &str,
     spec: &ModelSpec,
     dir: &Path,
     cancel: &CancellationToken,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(), DownloadError> {
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let url = format!("{BASE_URL}/{}", spec.file);
+    let url = format!("{base_url}/{}", spec.file);
 
     // First request without following the redirect: the LFS headers sit on
     // Hugging Face's 302, not on the CDN response behind it.
@@ -293,7 +294,7 @@ async fn download(
 /// The download without tray/progress, for the opt-in end-to-end test.
 #[cfg(test)]
 pub async fn download_for_test(spec: &ModelSpec, dir: &Path) -> Result<(), DownloadError> {
-    download(spec, dir, &CancellationToken::new(), |_, _| {}).await
+    download(BASE_URL, spec, dir, &CancellationToken::new(), |_, _| {}).await
 }
 
 /// Streams the body into `part` (fsynced), returning length and SHA-256.
@@ -323,7 +324,7 @@ async fn write_part(
     Ok((received, hex(&hasher.finalize())))
 }
 
-fn notify(app: &AppHandle, body: &str) {
+pub(crate) fn notify(app: &AppHandle, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     if let Err(e) = app.notification().builder().title("Verba").body(body).show() {
         eprintln!("[Verba] notification failed: {e}");
@@ -425,6 +426,78 @@ mod tests {
     fn verify_fails_closed_without_a_hash() {
         let err = verify(&Expected { sha256: None, size: Some(5) }, 5, "x").unwrap_err();
         assert!(err.contains("SHA-256"));
+    }
+
+    /// A one-shot HTTP stub: `/ggml-tiny.bin` → 302 with the LFS headers
+    /// (`etag`, `size`) to `/blob`, which serves `body`.
+    async fn stub_server(etag: String, size: usize, body: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let resp: Vec<u8> = if req.starts_with("GET /ggml-tiny.bin") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: /blob\r\nX-Linked-ETag: \"{etag}\"\r\nX-Linked-Size: {size}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+                } else {
+                    let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                    r.extend_from_slice(&body);
+                    r
+                };
+                sock.write_all(&resp).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("verba-dl-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_verified_download_is_installed_and_leaves_no_part_file() {
+        let body = b"ggml model bytes".to_vec();
+        let sha = hex(&Sha256::digest(&body));
+        let base = stub_server(sha, body.len(), body.clone()).await;
+        let dir = temp_dir("ok");
+        let spec = spec("tiny").unwrap();
+        download(&base, spec, &dir, &CancellationToken::new(), |_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(model_path_in(&dir, spec)).unwrap(), body);
+        assert!(!model_path_in(&dir, spec).with_extension("bin.part").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_with_the_wrong_hash_installs_nothing() {
+        let body = b"tampered".to_vec();
+        let base = stub_server("ab".repeat(32), body.len(), body).await;
+        let dir = temp_dir("bad");
+        let spec = spec("tiny").unwrap();
+        let err = download(&base, spec, &dir, &CancellationToken::new(), |_, _| {}).await.unwrap_err();
+        assert!(matches!(&err, DownloadError::Failed(e) if e.contains("SHA-256")), "{err:?}");
+        assert!(!model_path_in(&dir, spec).exists());
+        assert!(!model_path_in(&dir, spec).with_extension("bin.part").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_download_installs_nothing() {
+        let body = vec![0u8; 64];
+        let base = stub_server(hex(&Sha256::digest(&body)), body.len(), body).await;
+        let dir = temp_dir("cancel");
+        let spec = spec("tiny").unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        let err = download(&base, spec, &dir, &token, |_, _| {}).await.unwrap_err();
+        assert_eq!(err, DownloadError::Cancelled);
+        assert!(!model_path_in(&dir, spec).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -33,6 +33,12 @@ const DEEPGRAM_OFFLINE: &str = "deepgram_offline";
 /// the frontend's "Transcribing…" phase stuck forever with no error.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Bound for establishing the connection. A network that drops packets (Wi-Fi
+/// without internet, captive portal) would otherwise use up the whole 30 s
+/// before failing — and then as a timeout, not as "offline", so the local
+/// fallback (VERBA-17) could never step in.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Error bodies that aren't JSON (e.g. an HTML page from a proxy/WAF in
 /// front of Deepgram) are truncated to this many characters before being
 /// embedded in an error message, so a large error page doesn't end up
@@ -103,6 +109,7 @@ pub async fn deepgram_transcribe(
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .expect("failed to build the Deepgram HTTP client");
 
@@ -159,12 +166,13 @@ pub async fn deepgram_transcribe(
 
 /// The error for a request that got no HTTP response.
 fn send_error_message(e: &reqwest::Error) -> String {
-    if e.is_timeout() {
-        "Transcription failed: request timed out — check your network connection".to_string()
-    } else if e.is_connect() {
-        // No connection at all (offline, DNS, refused): the frontend may fall
-        // back to local whisper (VERBA-17). Nothing was sent.
+    // Connect first: a connect timeout is both, and it means "no connection",
+    // so nothing was sent and the frontend may fall back to local whisper
+    // (VERBA-17) — offline, DNS failure, refused, unreachable.
+    if e.is_connect() {
         format!("{DEEPGRAM_OFFLINE}: {e}")
+    } else if e.is_timeout() {
+        "Transcription failed: request timed out — check your network connection".to_string()
     } else {
         format!("Transcription failed: {e}")
     }
@@ -440,6 +448,7 @@ mod tests {
     async fn send_error_for(url: &str) -> String {
         let err = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_millis(300))
             .build()
             .unwrap()
             .post(url)
@@ -460,6 +469,15 @@ mod tests {
     async fn an_unresolvable_host_is_offline() {
         // `.invalid` never resolves (RFC 2606) — what DNS does with Wi-Fi off.
         let msg = send_error_for("https://api.deepgram.invalid/v1/listen").await;
+        assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_connect_timeout_is_offline_not_a_request_timeout() {
+        // TEST-NET-1 (RFC 5737) is never routed: the connect hangs until the
+        // connect timeout, like a network that drops packets. Must count as
+        // offline, not as "request timed out".
+        let msg = send_error_for("http://192.0.2.1/v1/listen").await;
         assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
     }
 

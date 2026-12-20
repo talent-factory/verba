@@ -143,25 +143,36 @@ pub fn join_segments<'a>(segments: impl IntoIterator<Item = (&'a str, f32)>) -> 
 /// The loaded model, cached per file.
 static CONTEXT: Mutex<Option<(PathBuf, Arc<WhisperContext>)>> = Mutex::new(None);
 
+/// Serializes model loads (a preload and a dictation must not load the same
+/// model twice). Separate from [`CONTEXT`], which is only held briefly, so a
+/// quit during a long load can still free the cache.
+static LOADING: Mutex<()> = Mutex::new(());
+
+fn cached(path: &Path) -> Option<Arc<WhisperContext>> {
+    let guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().filter(|(p, _)| p == path).map(|(_, ctx)| ctx.clone())
+}
+
 fn context_for(path: &Path) -> Result<Arc<WhisperContext>, String> {
     static LOGS: Once = Once::new();
     // Route whisper.cpp/ggml logging away from stderr (it prints per run).
     LOGS.call_once(whisper_rs::install_logging_hooks);
-    let mut guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((cached, ctx)) = guard.as_ref() {
-        if cached == path {
-            return Ok(ctx.clone());
-        }
+    if let Some(ctx) = cached(path) {
+        return Ok(ctx);
+    }
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ctx) = cached(path) {
+        return Ok(ctx);
     }
     // Drop the old model before loading the next: two large models at once
     // could need several GB.
-    *guard = None;
+    CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).take();
     let started = std::time::Instant::now();
     let ctx = WhisperContext::new_with_params(path, WhisperContextParameters::default())
         .map_err(|e| format!("could not load the whisper model {}: {e}", path.display()))?;
     eprintln!("[Verba] whisper model {} loaded in {} ms", path.display(), started.elapsed().as_millis());
     let ctx = Arc::new(ctx);
-    *guard = Some((path.to_path_buf(), ctx.clone()));
+    *CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), ctx.clone()));
     register_unload_at_exit();
     Ok(ctx)
 }
@@ -170,9 +181,15 @@ fn context_for(path: &Path) -> Result<Arc<WhisperContext>, String> {
 /// its static Metal device asserts that no buffers are left
 /// (`GGML_ASSERT([rsets->data count] == 0)` → SIGABRT on every quit).
 extern "C" fn unload_at_exit() {
-    // `try_lock`: never block process exit on a transcription in flight.
-    if let Ok(mut guard) = CONTEXT.try_lock() {
-        guard.take();
+    // `try_lock`: never block process exit. The lock is only held for a
+    // moment (loads and runs happen outside it); a run still in flight keeps
+    // its own reference, which this cannot free.
+    match CONTEXT.try_lock() {
+        Ok(mut guard) => drop(guard.take()),
+        Err(std::sync::TryLockError::Poisoned(p)) => drop(p.into_inner().take()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            eprintln!("[Verba] whisper model busy at exit; not unloaded");
+        }
     }
 }
 
@@ -277,7 +294,9 @@ pub async fn whisper_transcribe(
     let work = |token: CancellationToken| async move {
         tokio::task::spawn_blocking(move || {
             let audio = read_wav(Path::new(&audio_path))?;
-            if rms(&audio) < SILENCE_RMS {
+            let level = rms(&audio);
+            if level < SILENCE_RMS {
+                eprintln!("[Verba] whisper: recording below the silence gate (rms {level:.4} < {SILENCE_RMS}), not transcribed");
                 return Ok(LocalTranscription { text: String::new(), detected_language: None });
             }
             let lang = whisper_language(&language);
@@ -294,13 +313,19 @@ pub async fn whisper_transcribe(
 }
 
 /// Loads `model` in the background so the first dictation does not wait for
-/// it. Unknown or missing models are ignored (the dictation reports them).
+/// it. Unknown or missing models are ignored (the dictation reports them). A
+/// model that does not load (corrupt file, too large for the memory) is
+/// reported right away, not only after the next dictation.
 #[tauri::command]
-pub fn whisper_preload(model: String) {
+pub fn whisper_preload(app: tauri::AppHandle, model: String) {
     let Some(path) = models::installed_path(&model) else { return };
     std::thread::spawn(move || {
         if let Err(e) = context_for(&path) {
             eprintln!("[Verba] whisper preload: {e}");
+            models::notify(
+                &app,
+                &crate::i18n::tr_with("notify.modelLoadFailed", &[("model", &model), ("path", &path.display().to_string())]),
+            );
         }
     });
 }
@@ -429,6 +454,20 @@ mod tests {
         let aborted = run_whisper(&model, &audio, None, None, cancel);
         eprintln!("pre-cancelled run: {:?} in {} ms", aborted.as_ref().map(|r| &r.text), started.elapsed().as_millis());
         assert!(aborted.is_err(), "a cancelled run must not return a transcript");
+
+        // Cancelled mid-run: exercises the abort callback inside `state.full`.
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            trigger.cancel();
+        });
+        let long: Vec<f32> = audio.iter().cycle().take(audio.len() * 8).copied().collect();
+        let started = std::time::Instant::now();
+        let mid = run_whisper(&model, &long, None, None, cancel);
+        canceller.join().unwrap();
+        eprintln!("mid-run cancel: {:?} after {} ms", mid.as_ref().err(), started.elapsed().as_millis());
+        assert_eq!(mid, Err("cancelled".to_string()));
     }
 
     #[test]

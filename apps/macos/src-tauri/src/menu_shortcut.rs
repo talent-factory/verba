@@ -64,7 +64,8 @@ static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// Any top-level menu of this process is being tracked (VERBA-47): above all
 /// the tray menu opened by a *click* on the menu-bar icon, which [`MENU_OPEN`]
 /// does not see. Set by the `NSMenu` tracking notifications, see
-/// [`install_menu_tracking_observers`].
+/// [`install_menu_tracking_observers`]. Keeps Esc from discarding a recording
+/// and, since VERBA-59, holds back a paste like [`MENU_OPEN`].
 static MENU_TRACKING: AtomicBool = AtomicBool::new(false);
 /// [`clock_ms`] when a menu last closed (tracking ended or [`spawn_open`]
 /// returned); [`NO_PRESS`] if never.
@@ -265,7 +266,16 @@ pub(crate) fn install_menu_tracking_observers() {
     }
     let begin = RcBlock::new(|note: NonNull<NSNotification>| {
         if top_level(note) {
-            MENU_TRACKING.store(true, Ordering::Relaxed);
+            // VERBA-59: a menu opened by a click records the app a paste during
+            // it is meant for (status-bar menus do not activate Verba, so it is
+            // still frontmost). `spawn_open` already recorded it for a menu
+            // opened by the shortcut. NSWorkspace only, cheap on the main thread.
+            if !MENU_OPEN.load(Ordering::Acquire) {
+                let target = crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from);
+                MENU_TARGET_PID.store(target, Ordering::Relaxed);
+            }
+            // Release: a paste that sees the menu tracked also sees its target.
+            MENU_TRACKING.store(true, Ordering::Release);
             #[cfg(debug_assertions)]
             eprintln!("[Verba] Menü-Tracking: Beginn");
         }
@@ -418,7 +428,7 @@ pub fn open_tray_menu(app: AppHandle) {
 /// Result of [`wait_until_menu_closed`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MenuWait {
-    /// No menu opened by Verba was open: paste as usual.
+    /// No Verba menu was open: paste as usual.
     NotOpen,
     /// It was open and has closed; `focus_kept`: the app that was frontmost
     /// before it opened is frontmost again (not e.g. the history window or an
@@ -428,25 +438,92 @@ pub(crate) enum MenuWait {
     StillOpen,
 }
 
-/// Blocks until no menu opened by Verba is open, at most `max`. A synthetic ⌘V
-/// while it is open would go to the menu; after it closed, only into the app
-/// that was frontmost before (a menu entry may have opened another window).
+/// A Verba menu is open and would receive a synthetic ⌘V: one opened by the
+/// shortcut ([`MENU_OPEN`]) or any top-level menu being tracked, above all the
+/// tray menu opened by a click (VERBA-59, [`MENU_TRACKING`]).
+fn any_menu_open() -> bool {
+    // Acquire pairs with the Release stores that set the flags after the
+    // target pid, so a reader that sees a menu open also sees its target.
+    menu_holds_paste(menu_open(), MENU_TRACKING.load(Ordering::Acquire))
+}
+
+/// Pure: a paste must wait — a menu opened by the shortcut is open, or a
+/// top-level menu is being tracked (e.g. the tray menu opened by a click).
+fn menu_holds_paste(shortcut_open: bool, tracking: bool) -> bool {
+    shortcut_open || tracking
+}
+
+/// Blocks until no Verba menu is open (opened by the shortcut or by a click),
+/// at most `max`. A synthetic ⌘V while it is open would go to the menu; after
+/// it closed, only into the app that was frontmost before (a menu entry may
+/// have opened another window).
 pub(crate) fn wait_until_menu_closed(max: Duration) -> MenuWait {
-    if !menu_open() {
+    let outcome = wait_for_menus(
+        any_menu_open,
+        || MENU_TARGET_PID.load(Ordering::Relaxed),
+        || crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from),
+        max,
+        std::thread::sleep,
+    );
+    if outcome == MenuWait::StillOpen {
+        // Also the trace of a stuck flag (a missed end-tracking notification):
+        // then every paste would end here, so make it visible in the log.
+        eprintln!(
+            "[Verba] Paste: a menu is still open after {}s (shortcut menu: {}, menu tracking: {}); text left on the clipboard.",
+            max.as_secs(),
+            menu_open(),
+            MENU_TRACKING.load(Ordering::Acquire)
+        );
+    }
+    outcome
+}
+
+/// Last check right before the synthetic ⌘V (VERBA-59): a menu opened after
+/// [`wait_until_menu_closed`] returned (e.g. a click on the icon during the
+/// pasteboard delay) would receive it.
+pub(crate) fn menu_open_now() -> bool {
+    any_menu_open()
+}
+
+/// Poll interval of [`wait_for_menus`].
+const MENU_POLL: Duration = Duration::from_millis(50);
+/// After the menu closed: time for a window opened by the chosen entry to come
+/// to the front before the frontmost app is compared.
+const MENU_SETTLE: Duration = Duration::from_millis(150);
+
+/// [`wait_until_menu_closed`] with its probes injected (testable without AppKit):
+/// `is_open` = a menu is open, `target` = pid recorded when it opened,
+/// `frontmost` = pid frontmost now, `sleep` advances time (the wait is measured
+/// in slept time, not wall time, so a test needs no real clock).
+fn wait_for_menus(
+    is_open: impl Fn() -> bool,
+    target: impl Fn() -> i64,
+    frontmost: impl Fn() -> i64,
+    max: Duration,
+    sleep: impl Fn(Duration),
+) -> MenuWait {
+    if !is_open() {
         return MenuWait::NotOpen;
     }
-    let deadline = Instant::now() + max;
-    while menu_open() {
-        if Instant::now() >= deadline {
-            return MenuWait::StillOpen;
+    let mut waited = Duration::ZERO;
+    loop {
+        while is_open() {
+            if waited >= max {
+                return MenuWait::StillOpen;
+            }
+            sleep(MENU_POLL);
+            waited += MENU_POLL;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        sleep(MENU_SETTLE);
+        waited += MENU_SETTLE;
+        // A menu reopened during the settle (e.g. a second click on the icon
+        // right after Esc) would get the ⌘V: wait for it as well.
+        if !is_open() {
+            break;
+        }
     }
-    // Let a window opened by the chosen entry come to the front first.
-    std::thread::sleep(Duration::from_millis(150));
-    let target = MENU_TARGET_PID.load(Ordering::Relaxed);
-    let now = crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from);
-    MenuWait::Closed { focus_kept: target != NO_PID && now == target }
+    let target = target();
+    MenuWait::Closed { focus_kept: target != NO_PID && frontmost() == target }
 }
 
 #[cfg(test)]
@@ -595,6 +672,97 @@ mod tests {
         // After the grace: Esc cancels again.
         assert!(!esc_closes_menu(false, false, 10_000, 10_300, grace));
         assert!(!esc_closes_menu(false, false, 10_000, 60_000, grace));
+    }
+
+    /// Runs [`wait_for_menus`] with a menu that is open for the first `open_polls`
+    /// checks; returns the outcome and the total slept time.
+    fn wait(open_polls: usize, target: i64, front: i64, max: Duration) -> (MenuWait, Duration) {
+        use std::cell::Cell;
+        let checks = Cell::new(0usize);
+        let slept = Cell::new(Duration::ZERO);
+        let outcome = wait_for_menus(
+            || {
+                let n = checks.get();
+                checks.set(n + 1);
+                n < open_polls
+            },
+            || target,
+            || front,
+            max,
+            |d| slept.set(slept.get() + d),
+        );
+        (outcome, slept.get())
+    }
+
+    #[test]
+    fn paste_goes_ahead_at_once_when_no_menu_is_open() {
+        let (outcome, slept) = wait(0, 42, 42, Duration::from_secs(60));
+        assert_eq!(outcome, MenuWait::NotOpen);
+        assert_eq!(slept, Duration::ZERO);
+    }
+
+    #[test]
+    fn paste_waits_for_the_menu_and_pastes_when_the_target_is_frontmost_again() {
+        // Open for the first check and three polls, then closed.
+        let (outcome, slept) = wait(4, 42, 42, Duration::from_secs(60));
+        assert_eq!(outcome, MenuWait::Closed { focus_kept: true });
+        assert_eq!(slept, MENU_POLL * 3 + MENU_SETTLE);
+    }
+
+    #[test]
+    fn paste_is_held_back_when_another_app_or_window_is_frontmost_after_the_menu() {
+        // A menu entry opened e.g. the history window.
+        assert_eq!(wait(2, 42, 7, Duration::from_secs(60)).0, MenuWait::Closed { focus_kept: false });
+        // No target recorded (Verba itself was frontmost when the menu opened).
+        assert_eq!(wait(2, NO_PID, NO_PID, Duration::from_secs(60)).0, MenuWait::Closed { focus_kept: false });
+    }
+
+    #[test]
+    fn a_menu_opened_by_a_click_holds_back_the_paste_like_the_shortcut_menu() {
+        assert!(!menu_holds_paste(false, false));
+        assert!(menu_holds_paste(true, false));
+        // VERBA-59: only the tracking notification sees a click-opened menu.
+        assert!(menu_holds_paste(false, true));
+        assert!(menu_holds_paste(true, true));
+    }
+
+    #[test]
+    fn a_menu_reopened_during_the_settle_is_waited_for_too() {
+        use std::cell::Cell;
+        // Checks: initial (open), loop (open → poll), loop (closed), after the
+        // settle (reopened), loop (open → poll), loop (closed), after the settle (closed).
+        let script = [true, true, false, true, true, false, false];
+        let i = Cell::new(0usize);
+        let slept = Cell::new(Duration::ZERO);
+        let outcome = wait_for_menus(
+            || {
+                let n = i.get();
+                i.set(n + 1);
+                script.get(n).copied().unwrap_or(false)
+            },
+            || 42,
+            || 42,
+            Duration::from_secs(60),
+            |d| slept.set(slept.get() + d),
+        );
+        assert_eq!(outcome, MenuWait::Closed { focus_kept: true });
+        // poll, settle, poll, settle: the reopened menu was waited for.
+        assert_eq!(slept.get(), (MENU_POLL + MENU_SETTLE) * 2);
+    }
+
+    #[test]
+    fn a_menu_closing_at_the_deadline_still_counts_as_closed() {
+        // Open for the first check and three polls; the budget is exactly those polls.
+        let (outcome, _) = wait(4, 42, 42, MENU_POLL * 3);
+        assert_eq!(outcome, MenuWait::Closed { focus_kept: true });
+    }
+
+    #[test]
+    fn paste_gives_up_when_the_menu_stays_open() {
+        let max = Duration::from_millis(500);
+        let (outcome, slept) = wait(usize::MAX, 42, 42, max);
+        assert_eq!(outcome, MenuWait::StillOpen);
+        assert_eq!(slept, max);
     }
 
     #[test]

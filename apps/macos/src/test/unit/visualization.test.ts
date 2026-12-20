@@ -57,4 +57,23 @@ suite('createVisualization', () => {
 		const msg = invoke.getCalls().find((c) => c.args[0] === 'set_hud_message');
 		assert.deepStrictEqual(msg!.args[1], { label: 'Keine Sprache erkannt', icon: '🔇', accent: '#e5484d' });
 	});
+
+	test('continuous dictation (VERBA-65): tray and HUD say so; a HUD message keeps the tray', () => {
+		const invoke = sinon.stub().resolves(undefined);
+		const v = createVisualization(invoke);
+		v.showContinuous();
+		const tray = () => invoke.getCalls().filter((c) => c.args[0] === 'set_tray_state').pop()!.args[1];
+		assert.strictEqual(tray().state, 'recording');
+		assert.match(tray().tooltip, /Durchgehendes Diktat/);
+		const hud = invoke.getCalls().find((c) => c.args[0] === 'set_hud_state')!.args[1];
+		assert.strictEqual(hud.label, 'Durchgehend · ⌃⌥⇧D beendet');
+		const trayCalls = invoke.getCalls().filter((c) => c.args[0] === 'set_tray_state').length;
+		v.showHudMessage(HUD_MESSAGES.continuousHeld);
+		assert.ok(invoke.getCalls().some((c) => c.args[0] === 'set_hud_message'));
+		assert.strictEqual(invoke.getCalls().filter((c) => c.args[0] === 'set_tray_state').length, trayCalls, 'tray untouched');
+		v.refreshTray();
+		assert.match(tray().tooltip, /Durchgehendes Diktat/, 'a language refresh keeps the session text');
+		v.setState('idle');
+		assert.strictEqual(tray().state, 'idle');
+	});
 });

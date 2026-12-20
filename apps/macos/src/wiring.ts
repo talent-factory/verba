@@ -278,24 +278,43 @@ export async function createDictationController(): Promise<{
 		holdThresholdMs,
 		// Read per key event, so a tray mode change applies without a restart.
 		activationMode: () => configState.current.activation.mode,
-		ui: { setPhase, showTranscript, showAccessibilityOnboarding, setState: visualization.setState, showMessage: visualization.showMessage },
+		ui: {
+			setPhase,
+			showTranscript,
+			showAccessibilityOnboarding,
+			// A session may start while a dictation's HUD message is still up
+			// (the controller is idle by then): its delayed "idle" must not
+			// hide the running continuous dictation (VERBA-65).
+			setState: (state, latched) => {
+				if (state === 'idle' && session.isActive()) {
+					visualization.showContinuous();
+				} else {
+					visualization.setState(state, latched);
+				}
+			},
+			showMessage: visualization.showMessage,
+		},
 	});
 
 	// Continuous dictation (VERBA-65): streams via `streaming.rs`, the same
 	// cleanup, delivery, history and costs as above, one utterance at a time.
-	let continuous: ContinuousSession;
 	/** After a short HUD message: back to the running session, or hide (unless a dictation took the HUD). */
 	const flash = (message: HudMessage): void => {
-		visualization.showMessage(message);
+		// During a session the tray keeps saying so; only the HUD shows the message.
+		if (session.isActive()) {
+			visualization.showHudMessage(message);
+		} else {
+			visualization.showMessage(message);
+		}
 		setTimeout(() => {
-			if (continuous.isActive()) {
+			if (session.isActive()) {
 				visualization.showContinuous();
 			} else if (controller.isIdle()) {
 				visualization.setState('idle');
 			}
 		}, CONTINUOUS_MESSAGE_MS);
 	};
-	continuous = new ContinuousSession({
+	const session = new ContinuousSession({
 		invoke,
 		provider: () => configState.current.provider,
 		liveApiKey: (signal) => provider.liveApiKey(signal),
@@ -328,6 +347,6 @@ export async function createDictationController(): Promise<{
 		holdThresholdMs: Math.round(holdThresholdMs),
 		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
 		costs,
-		continuous,
+		continuous: session,
 	};
 }

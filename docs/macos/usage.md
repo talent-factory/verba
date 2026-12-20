@@ -45,6 +45,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 
 | Item | Purpose |
 |------|---------|
+| **Durchgehendes Diktat starten (⌃⌥⇧D)** | Starts a continuous dictation; while one runs, the entry reads **… beenden** and stops it (see [Continuous dictation](#continuous-dictation)) |
 | **Transkriptionssprache** | Language passed to Deepgram for transcription |
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |

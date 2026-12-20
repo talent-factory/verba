@@ -414,7 +414,12 @@ pub async fn continuous_start(
         *guard = Some(Control { id, cmd_tx });
     }
     reservation.0 = false; // the session task releases it when it ends
-    crate::menu::rebuild_menu(&app); // tray label: "end continuous dictation"
+    // Tray label "end continuous dictation". Off this reply: a menu the user
+    // holds open would otherwise delay it.
+    let menu_app = app.clone();
+    std::thread::spawn(move || {
+        crate::menu::rebuild_menu(&menu_app);
+    });
     let task_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let summary = run_session(&task_app, id, ws, audio_rx, capture, cmd_rx, sample_rate).await;
@@ -538,8 +543,8 @@ async fn run_session(
 
     let ending: Result<Command, String> = loop {
         tokio::select! {
-            chunk = audio_rx.recv() => {
-                let Some(first) = chunk else { continue };
+            // Disabled once the channel is closed (the capture is gone), never a busy loop.
+            Some(first) = audio_rx.recv() => {
                 let mut batch = vec![first];
                 while let Ok(more) = audio_rx.try_recv() { batch.push(more); }
                 let n: usize = batch.iter().map(Vec::len).sum();

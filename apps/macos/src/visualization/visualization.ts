@@ -17,6 +17,7 @@ export function createVisualization(
 	showMessage(message: HudMessage): void;
 	refreshTray(): void;
 	showContinuous(): void;
+	showHudMessage(message: HudMessage): void;
 } {
 	// The tray's last state, so a language switch (VERBA-50) can re-send its text.
 	let trayState: DictationState = 'idle';
@@ -54,6 +55,14 @@ export function createVisualization(
 		/** Re-sends the tray text in the current language; the HUD follows at its next state. */
 		refreshTray(): void {
 			sendTray();
+		},
+		/** Only the HUD message; the tray keeps showing the running continuous dictation. */
+		showHudMessage(message: HudMessage): void {
+			void invoke('set_hud_message', {
+				label: t(message.labelKey),
+				icon: message.icon,
+				accent: accentForSeverity(message.severity),
+			}).catch((err) => console.warn('[Verba] set_hud_message failed:', err));
 		},
 		/** HUD and tray for a running continuous dictation. */
 		showContinuous(): void {

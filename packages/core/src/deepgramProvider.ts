@@ -28,6 +28,35 @@ function getDeepgramSdk(): typeof import('@deepgram/sdk') {
 	return require('@deepgram/sdk');
 }
 
+/** The slice of Node's `Buffer` used by {@link toSdkAudioSource}. */
+interface NodeBufferStatics {
+	isBuffer(value: unknown): boolean;
+	from(arrayBuffer: ArrayBufferLike, byteOffset: number, length: number): Uint8Array;
+}
+
+/**
+ * Normalizes the bytes an {@link AudioBytesReader} returned into a source
+ * `@deepgram/sdk` accepts (VERBA-60).
+ *
+ * The SDK's `transcribeFile` takes a file source only if `Buffer.isBuffer()`
+ * holds (or it is a read stream); a plain `Uint8Array` — the type the reader
+ * contract allows — is rejected with "Unknown transcription source type"
+ * before any request is sent (the VERBA-55 bug in `verba_transcribe`). A
+ * plain `Uint8Array` is wrapped as a `Buffer` view over the same memory (no
+ * copy); a `Buffer` passes through unchanged.
+ *
+ * `Buffer` is looked up on `globalThis` so core keeps no hard Node dependency
+ * and stays importable in a WebView. Without `Buffer` the bytes pass through
+ * unchanged — there the SDK refuses to run anyway (see `deepgramTauriProvider.ts`).
+ */
+function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
+	const NodeBuffer = (globalThis as { Buffer?: NodeBufferStatics }).Buffer;
+	if (!NodeBuffer || NodeBuffer.isBuffer(bytes)) {
+		return bytes;
+	}
+	return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 /** Prompts the host user for a Deepgram API key. Returns undefined if cancelled. */
 export type ApiKeyPrompt = () => Promise<string | undefined>;
 
@@ -121,7 +150,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 		const apiKey = await this.getApiKey();
 		const client = this.getClient(apiKey);
 
-		const audioBuffer = await this.readAudioFile(source);
+		const audioBuffer = toSdkAudioSource(await this.readAudioFile(source));
 		const isAutoLanguage = this._language === 'auto';
 		const options: Record<string, unknown> = {
 			model: 'nova-3',

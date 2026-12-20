@@ -56,7 +56,9 @@ export interface KeyValueStore {
  * the default implementation is backed by `fs`. On hosts without a filesystem
  * (mobile, browser) the source may be an opaque handle resolved to bytes by the
  * host. The core only needs the resulting bytes to hand to the transcription
- * provider.
+ * provider. A plain `Uint8Array` is fine: the SDK-based `DeepgramProvider`
+ * wraps it as a Node `Buffer` itself, since `@deepgram/sdk` accepts no other
+ * byte type (VERBA-60).
  */
 export type AudioBytesReader = (source: string) => Uint8Array | Promise<Uint8Array>;
 

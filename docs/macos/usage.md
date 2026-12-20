@@ -52,7 +52,12 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
+| **Über Verba…** | Shows the macOS About panel: version and build stamp, e.g. "Version 0.1.0-beta (b44819c, 2026-12-20)", the Public Beta note and a link to the repository. Close it with the red button or ⌘W; focus then goes back to the app you were working in (see below) |
 | **Quit Verba** | Quits the app |
+
+**Version and build stamp.** The stamp is the short Git commit the app was built from and the build date (UTC). `+dirty` after the commit means the build contained uncommitted changes to tracked files; `unknown` means it was built without Git (e.g. from a source tarball). `just macos-build` recomputes the stamp on every build; a `just macos-dev` binary only updates it on a new commit or `git add`, so its date and `+dirty` can be stale. To set it explicitly, build with `VERBA_BUILD_COMMIT` / `VERBA_BUILD_DATE` in the environment. The same line is printed to stderr at startup (`[Verba] Verba 0.1.0-beta (…)`). Quote it when reporting a bug.
+
+**Focus.** "Über Verba…" brings Verba to the front so the panel is visible. When you close the panel while Verba is still in front and no other Verba window (such as the history) is open, the app you were working in gets focus back, so the next dictation is pasted there. Close the panel before you dictate: while it is in front, the paste goes to Verba, not to your app (the text is still in the [history](#the-tray-menu)).
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
 

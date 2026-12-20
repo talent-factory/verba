@@ -199,6 +199,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", "Konfiguration öffnen…", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", "Konfiguration neu laden", true, None::<&str>)?;
+    let about = MenuItem::with_id(app, crate::about::MENU_ID, crate::about::MENU_LABEL, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Verba", true, None::<&str>)?;
 
     // Permission notice (VERBA-36): missing Input Monitoring / Accessibility is
@@ -250,6 +251,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &history_sep,
         &open,
         &reload,
+        &about,
         &quit,
     ]);
     Menu::with_items(app, &items)
@@ -272,6 +274,8 @@ enum MenuAction {
     OpenHistory,
     /// Flip the `history.saveAudio` bool.
     ToggleSaveAudio,
+    /// Show the About panel (VERBA-49).
+    About,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -289,6 +293,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
         MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
+        crate::about::MENU_ID => Some(MenuAction::About),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
@@ -321,6 +326,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::OpenPrivacyPane(id)) => permissions::open_pane_for(app, &id),
         Some(MenuAction::Restart) => app.restart(),
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
+        Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::ToggleSaveAudio) => {
             let next = !read_config_bool(SAVE_AUDIO_KEY, false);
             write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));
@@ -495,6 +501,7 @@ mod tests {
         assert_eq!(parse_menu_id("quit"), Some(MenuAction::Quit));
         assert_eq!(parse_menu_id("open-config"), Some(MenuAction::OpenConfig));
         assert_eq!(parse_menu_id("reload-config"), Some(MenuAction::ReloadConfig));
+        assert_eq!(parse_menu_id("about"), Some(MenuAction::About));
     }
 
     #[test]

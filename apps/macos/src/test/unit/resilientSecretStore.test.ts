@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 
 import { ResilientSecretStore } from '../../adapters/resilientSecretStore';
+import { useUiLanguage } from './uiLanguageHook';
 
 function createFakeInner(): {
 	get: sinon.SinonStub;
@@ -16,6 +17,8 @@ function createFakeInner(): {
 }
 
 suite('ResilientSecretStore', () => {
+	useUiLanguage('en');
+
 	let inner: ReturnType<typeof createFakeInner>;
 	let onError: sinon.SinonStub;
 	let store: ResilientSecretStore;

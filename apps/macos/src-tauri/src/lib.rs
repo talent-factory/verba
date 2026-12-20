@@ -19,6 +19,7 @@ mod heartbeat;
 pub mod history;
 mod history_cmd;
 mod http;
+mod i18n;
 mod hud;
 mod mcp_host;
 mod menu;
@@ -115,6 +116,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            i18n::ui_language,
             audio::start_capture,
             audio::stop_capture,
             cancel::cancel_request,

@@ -24,8 +24,6 @@ use tauri::{AppHandle, Manager};
 
 /// Menu id of the tray entry.
 pub const MENU_ID: &str = "about";
-/// Tray label (German, like the rest of the tray until VERBA-50).
-pub const MENU_LABEL: &str = "Über Verba…";
 /// Shown in the panel's credits: how this build was made (no notarized DMG yet).
 pub const BUILD_NOTE: &str = "Aus dem Quellcode gebaut, nicht von Apple notarisiert.";
 pub const REPO_URL: &str = "https://github.com/talent-factory/verba";

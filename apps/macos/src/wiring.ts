@@ -16,6 +16,7 @@ import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
 import { MacCostTracking } from './costs/costTracking';
+import { syncUiLanguage, t } from './i18n';
 
 /** Max. Code-Snippets für die Agent-Scope-Auflösung (grepai --limit). */
 const SCOPE_SEARCH_LIMIT = 5;
@@ -60,12 +61,15 @@ export async function createDictationController(): Promise<{
 	/** API cost tracking (VERBA-51); `main.ts` routes the `costs` window's reset/refresh to it. */
 	costs: MacCostTracking;
 }> {
+	// Interface language first (VERBA-50): every text below, the first
+	// notification included, already uses it. Rust resolves `uiLanguage`.
+	await syncUiLanguage(invoke);
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
 	// to defaults; on a menu-bar (Accessory) app console warnings are invisible,
 	// so surface it as a notification the user can actually see and act on.
 	const notifyMalformedConfig = (): void =>
-		notifier.warn('Verba: config.json has a syntax error and was ignored — using defaults; tray changes are not saved until it is fixed (tray → Konfiguration öffnen…).');
+		notifier.warn(t('notify.malformedConfig'));
 
 	const configState = { current: await loadConfig(undefined, notifyMalformedConfig) };
 
@@ -76,7 +80,7 @@ export async function createDictationController(): Promise<{
 	// it's visible instead. Gated on non-default so the common case stays quiet.
 	const { insertKey, submitKey } = configState.current.activation;
 	if (insertKey !== DEFAULT_ACTIVATION.insertKey || submitKey !== DEFAULT_ACTIVATION.submitKey) {
-		notifier.warn('Verba: custom Push-to-Talk keys are not supported yet — using right-Command / right-Option.');
+		notifier.warn(t('notify.customPttKeys'));
 	}
 
 	// Keychain failures (denied access dialog, locked keychain) are surfaced
@@ -102,8 +106,8 @@ export async function createDictationController(): Promise<{
 	// Both prompts get the flow's key-prep signal: on timeout an open form is
 	// dismissed, and a form that would open only afterwards (e.g. once a slow
 	// Keychain dialog returns) is never shown.
-	const deepgramPrompt = (signal?: AbortSignal) => keyPrompts.request('Deepgram API key (dg-…)', signal);
-	const cleanupKeyGate = new CleanupKeyGate(cleanupSecrets, (signal) => keyPrompts.request('Anthropic API key (sk-ant-…)', signal));
+	const deepgramPrompt = (signal?: AbortSignal) => keyPrompts.request(t('ui.keyDeepgram'), signal);
+	const cleanupKeyGate = new CleanupKeyGate(cleanupSecrets, (signal) => keyPrompts.request(t('ui.keyAnthropic'), signal));
 
 	// NOTE: `transcription.provider` from the config only drives the tray
 	// checkmark today — the provider is always Deepgram until local transcription
@@ -151,6 +155,12 @@ export async function createDictationController(): Promise<{
 				setExpansions: (e) => cleanup.setExpansions(e),
 			});
 			pruneHistory();
+			// A tray change of `uiLanguage` (VERBA-50): re-send the tray text and
+			// republish the cost snapshot (tray line, month label) in it.
+			if (await syncUiLanguage(invoke)) {
+				visualization.refreshTray();
+				void costs.publish();
+			}
 		} catch (err) {
 			console.warn('[Verba] reloadConfig failed:', err);
 		}

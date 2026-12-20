@@ -30,8 +30,6 @@ pub const WINDOW: &str = "costs";
 pub const MENU_ID_OPEN: &str = "costs:open";
 /// The disabled tray info line (never an action).
 pub const MENU_ID_INFO: &str = "costs:info";
-/// Tray texts (German, like the rest of the tray; VERBA-50 translates them).
-pub const MENU_LABEL_OPEN: &str = "Kostenübersicht…";
 
 const EVENT_CHANGED: &str = "costs:changed";
 const EVENT_OPENED: &str = "costs:opened";
@@ -146,6 +144,8 @@ pub(crate) fn open_window(app: &AppHandle) {
     }
     match app.get_webview_window(WINDOW) {
         Some(w) => {
+            // Title in the interface language (VERBA-50; tauri.conf.json has the German default).
+            let _ = w.set_title(&crate::i18n::tr("window.costs"));
             let _ = w.show();
             let _ = w.set_focus();
             let _ = app.emit_to(WINDOW, EVENT_OPENED, ());

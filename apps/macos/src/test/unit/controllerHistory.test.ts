@@ -6,6 +6,7 @@ import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
 import { KeyPromptCoordinator } from '../../keyPrompt';
 import { createDeps } from './controller.test';
 import { createFakePromptPorts } from './fakeKeyPromptPorts';
+import { useUiLanguage } from './uiLanguageHook';
 
 const TEXTEDIT: TargetApp = { bundleId: 'com.apple.TextEdit', name: 'TextEdit', secureInput: false };
 
@@ -39,6 +40,8 @@ function recorded(history: ReturnType<typeof historyFake>): HistoryEntryInput {
 }
 
 suite('DictationController history (VERBA-13)', () => {
+	useUiLanguage('en');
+
 	test('a pasted dictation is recorded with transcript, cleaned text, template and target app', async () => {
 		const deps = depsWithHistory();
 		await dictate(new DictationController(deps as unknown as ControllerDeps));

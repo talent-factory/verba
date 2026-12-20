@@ -12,6 +12,7 @@ import {
 	PAGE_SIZE, SEARCH_DEBOUNCE_MS, LatestOnly, debounce, entryMeta, excerpt, formatTime, insertLabel,
 	moveSelection, reinsertMessage, whenSettled,
 } from './historyModel';
+import { syncUiLanguage, t, uiLanguage, uiLocale } from '../i18n';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -32,6 +33,22 @@ const confirmBox = $<HTMLElement>('confirm');
 const confirmText = $<HTMLParagraphElement>('confirm-text');
 const confirmYes = $<HTMLButtonElement>('confirm-yes');
 const confirmNo = $<HTMLButtonElement>('confirm-no');
+
+/** The fixed texts of `history.html`, in the active interface language (VERBA-50). */
+function applyStaticTexts(): void {
+	document.documentElement.lang = uiLanguage();
+	search.placeholder = t('history.search');
+	more.textContent = t('history.more');
+	copyBtn.textContent = t('history.copy');
+	deleteBtn.textContent = t('history.delete');
+	$('cleaned-title').textContent = t('history.cleaned');
+	$('raw-title').textContent = t('history.raw');
+	audioBtn.textContent = t('history.deleteAudio');
+	clearBtn.textContent = t('history.clear');
+	confirmYes.textContent = t('history.confirmYes');
+	confirmNo.textContent = t('history.confirmNo');
+	insertBtn.textContent = insertLabel(targetName);
+}
 
 const latest = new LatestOnly();
 let entries: HistoryEntry[] = [];
@@ -65,13 +82,13 @@ async function fetchPage(append: boolean): Promise<void> {
 		more.hidden = page.length < PAGE_SIZE;
 		if (!append) { selected = entries.length > 0 ? 0 : -1; }
 		render();
-		setStatus(entries.length === 0 ? (search.value.trim() ? 'Keine Treffer.' : 'Noch keine Diktate gespeichert.') : '');
+		setStatus(entries.length === 0 ? (search.value.trim() ? t('history.noMatches') : t('history.empty')) : '');
 	} catch (err) {
 		if (!latest.isLatest(ticket)) { return; }
 		entries = [];
 		selected = -1;
 		render();
-		setStatus(`Historie nicht verfügbar: ${errText(err)}`);
+		setStatus(t('history.unavailable', { error: errText(err) }));
 	}
 }
 
@@ -100,7 +117,7 @@ function renderDetail(): void {
 	if (!e) { return; }
 	cleaned.textContent = e.cleanedText;
 	raw.textContent = e.rawTranscript;
-	meta.textContent = `${new Date(e.timestamp).toLocaleString('de-CH')} · ${entryMeta(e)}${e.detectedLanguage ? ` · ${e.detectedLanguage}` : ''}`;
+	meta.textContent = `${new Date(e.timestamp).toLocaleString(uiLocale())} · ${entryMeta(e)}${e.detectedLanguage ? ` · ${e.detectedLanguage}` : ''}`;
 	insertBtn.textContent = insertLabel(targetName);
 }
 
@@ -109,9 +126,9 @@ async function copySelected(): Promise<void> {
 	if (!e) { return; }
 	try {
 		await invoke('history_copy', { id: e.id });
-		setStatus('In die Zwischenablage kopiert.');
+		setStatus(t('history.copied'));
 	} catch (err) {
-		setStatus(`Kopieren fehlgeschlagen: ${errText(err)}`);
+		setStatus(t('history.copyFailed', { error: errText(err) }));
 	}
 }
 
@@ -123,7 +140,7 @@ async function insertSelected(): Promise<void> {
 		const msg = reinsertMessage(outcome);
 		if (msg) { setStatus(msg); }
 	} catch (err) {
-		setStatus(`Einfügen fehlgeschlagen: ${errText(err)}`);
+		setStatus(t('history.insertFailed', { error: errText(err) }));
 	}
 }
 
@@ -150,27 +167,27 @@ confirmNo.addEventListener('click', closeConfirm);
 deleteBtn.addEventListener('click', () => {
 	const e = entries[selected];
 	if (!e) { return; }
-	void invoke('history_delete', { id: e.id }).catch((err) => setStatus(`Löschen fehlgeschlagen: ${errText(err)}`));
+	void invoke('history_delete', { id: e.id }).catch((err) => setStatus(t('history.deleteFailed', { error: errText(err) })));
 });
 clearBtn.addEventListener('click', () => askConfirm(
-	'Die ganze Historie löschen, inklusive gespeicherter Audios? Das lässt sich nicht rückgängig machen.',
+	t('history.clearConfirm'),
 	async () => {
 		try {
 			await invoke('history_clear');
-			setStatus('Historie gelöscht.');
+			setStatus(t('history.cleared'));
 		} catch (err) {
-			setStatus(`Löschen fehlgeschlagen: ${errText(err)}`);
+			setStatus(t('history.deleteFailed', { error: errText(err) }));
 		}
 	},
 ));
 audioBtn.addEventListener('click', () => askConfirm(
-	'Alle gespeicherten Audios löschen? Die Texte bleiben erhalten.',
+	t('history.deleteAudioConfirm'),
 	async () => {
 		try {
 			await invoke('history_delete_audio');
-			setStatus('Gespeicherte Audios gelöscht.');
+			setStatus(t('history.audioDeleted'));
 		} catch (err) {
-			setStatus(`Löschen fehlgeschlagen: ${errText(err)}`);
+			setStatus(t('history.deleteFailed', { error: errText(err) }));
 		}
 	},
 ));
@@ -216,10 +233,21 @@ void listen('history:opened', () => {
 	search.value = '';
 	closeConfirm();
 	setStatus('');
+	void syncUiLanguage(invoke).then((changed) => { if (changed) { applyStaticTexts(); } });
 	void loadTarget();
 	void load();
 	search.focus();
 });
+// A tray change of `uiLanguage` (VERBA-50) applies while the window is open.
+void listen('config:changed', () => {
+	void syncUiLanguage(invoke).then((changed) => {
+		if (changed) { applyStaticTexts(); render(); }
+	});
+});
 
+applyStaticTexts();
+void syncUiLanguage(invoke).then((changed) => {
+	if (changed) { applyStaticTexts(); render(); }
+});
 void loadTarget();
 void load();

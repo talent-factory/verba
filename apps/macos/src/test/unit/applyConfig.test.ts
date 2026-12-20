@@ -24,6 +24,7 @@ suite('applyConfig', () => {
 				terminalApps: [],
 				editorApps: [],
 				shortcuts: { openMenu: null },
+				uiLanguage: 'auto',
 			},
 			targets,
 		);

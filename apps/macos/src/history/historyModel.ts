@@ -1,4 +1,5 @@
 import type { HistoryEntry, ReinsertOutcome } from './historyEntry';
+import { t } from '../i18n';
 
 /** Entries per page in the history window. */
 export const PAGE_SIZE = 50;
@@ -8,13 +9,13 @@ export const SEARCH_DEBOUNCE_MS = 150;
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 /**
- * Short, German time label for the list: "gerade eben", "vor N Min.", "HH:MM"
- * (today), "gestern HH:MM", otherwise "TT.MM.JJJJ".
+ * Short time label for the list in the interface language (VERBA-50): "just
+ * now", "N min ago", "HH:MM" (today), "yesterday HH:MM", otherwise "DD.MM.YYYY".
  */
 export function formatTime(timestamp: number, now: number = Date.now()): string {
 	const diffSec = Math.floor((now - timestamp) / 1000);
-	if (diffSec < 60) { return 'gerade eben'; }
-	if (diffSec < 3600) { return `vor ${Math.floor(diffSec / 60)} Min.`; }
+	if (diffSec < 60) { return t('history.justNow'); }
+	if (diffSec < 3600) { return t('history.minutesAgo', { n: Math.floor(diffSec / 60) }); }
 	const d = new Date(timestamp);
 	const today = new Date(now);
 	const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -23,7 +24,7 @@ export function formatTime(timestamp: number, now: number = Date.now()): string 
 	if (sameDay(d, today)) { return hm; }
 	const yesterday = new Date(now);
 	yesterday.setDate(yesterday.getDate() - 1);
-	if (sameDay(d, yesterday)) { return `gestern ${hm}`; }
+	if (sameDay(d, yesterday)) { return t('history.yesterday', { time: hm }); }
 	return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
 }
 
@@ -35,11 +36,11 @@ export function excerpt(text: string, max = 90): string {
 
 /** Secondary list line: app · template · delivery note. */
 export function entryMeta(e: HistoryEntry): string {
-	const parts = [e.targetAppName ?? e.targetBundleId ?? 'unbekannte App'];
-	parts.push(e.templateName ?? (e.cleanupStatus === 'cleaned' ? 'Cleanup' : 'Rohtext'));
-	if (e.delivery === 'failed') { parts.push('nicht eingefügt'); }
-	if (e.delivery === 'shown') { parts.push('nur angezeigt'); }
-	if (e.delivery === 'not-submitted') { parts.push('nicht abgeschickt'); }
+	const parts = [e.targetAppName ?? e.targetBundleId ?? t('history.unknownApp')];
+	parts.push(e.templateName ?? (e.cleanupStatus === 'cleaned' ? t('history.cleanup') : t('history.rawText')));
+	if (e.delivery === 'failed') { parts.push(t('history.notInserted')); }
+	if (e.delivery === 'shown') { parts.push(t('history.onlyShown')); }
+	if (e.delivery === 'not-submitted') { parts.push(t('history.notSubmitted')); }
 	if (e.hasAudio) { parts.push('🎙'); }
 	return parts.join(' · ');
 }
@@ -59,9 +60,9 @@ export function reinsertMessage(outcome: ReinsertOutcome): string | null {
 		case 'pasted':
 		case 'secure-input':
 		case 'paste-failed': return null;
-		case 'copied': return 'Keine Ziel-App bekannt – Text in die Zwischenablage kopiert.';
-		case 'needs-accessibility': return 'Bedienungshilfen-Freigabe fehlt – Text in die Zwischenablage kopiert.';
-		case 'focus-lost': return 'Die Ziel-App liess sich nicht aktivieren – nichts eingefügt, Text in die Zwischenablage kopiert.';
+		case 'copied': return t('history.reinsertCopied');
+		case 'needs-accessibility': return t('history.reinsertNeedsAccessibility');
+		case 'focus-lost': return t('history.reinsertFocusLost');
 	}
 }
 
@@ -70,7 +71,7 @@ export function reinsertMessage(outcome: ReinsertOutcome): string | null {
  * one in front when the window was opened), not the entry's original app.
  */
 export function insertLabel(targetName: string | null): string {
-	return targetName ? `In ${targetName} einfügen (⌘↩)` : 'Einfügen (⌘↩)';
+	return targetName ? t('history.insertInto', { app: targetName }) : t('history.insert');
 }
 
 /**

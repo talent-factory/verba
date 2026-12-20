@@ -11,6 +11,7 @@
 //! Anything that goes wrong *after* the window is hidden is reported by a
 //! notification from here, never through the hidden WebView.
 
+use crate::i18n::{tr, tr_with};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -294,9 +295,6 @@ pub(crate) trait ReinsertPorts {
     fn notify(&mut self, body: &str);
 }
 
-const MSG_SECURE_INPUT: &str =
-    "Secure Input hat das Einfügen blockiert – Text liegt in der Zwischenablage, ⌘V drücken.";
-
 /// The re-insert sequence: never ⌘V unless the target app is really in front.
 pub(crate) fn reinsert(
     ports: &mut impl ReinsertPorts,
@@ -321,20 +319,20 @@ pub(crate) fn reinsert(
     match ports.paste(text) {
         Ok(PasteOutcome::Pasted) => Ok(ReinsertOutcome::Pasted),
         Ok(PasteOutcome::SecureInput) => {
-            ports.notify(MSG_SECURE_INPUT);
+            ports.notify(&tr("history.notifySecureInput"));
             Ok(ReinsertOutcome::SecureInput)
         }
         // A Verba tray menu was open at paste time and focus moved (VERBA-46):
         // the text is already on the clipboard.
         Ok(PasteOutcome::FocusChanged) => {
-            ports.notify("Fokus hat gewechselt – Text liegt in der Zwischenablage, ⌘V drücken.");
+            ports.notify(&tr("history.notifyFocusChanged"));
             Ok(ReinsertOutcome::FocusLost)
         }
         Err(e) => {
             eprintln!("[Verba] history: re-insert paste failed: {e}");
             let msg = match ports.copy(text) {
-                Ok(()) => "Einfügen fehlgeschlagen – Text liegt in der Zwischenablage, ⌘V drücken.".to_string(),
-                Err(copy_err) => format!("Einfügen fehlgeschlagen ({e}); auch Kopieren ging nicht: {copy_err}"),
+                Ok(()) => tr("history.notifyPasteFailed"),
+                Err(copy_err) => tr_with("history.notifyPasteAndCopyFailed", &[("error", &e), ("copyError", &copy_err)]),
             };
             ports.notify(&msg);
             Ok(ReinsertOutcome::PasteFailed)
@@ -438,6 +436,8 @@ pub(crate) fn open_window(app: &AppHandle) {
     }
     match window {
         Some(w) => {
+            // Title in the interface language (VERBA-50; tauri.conf.json has the German default).
+            let _ = w.set_title(&crate::i18n::tr("window.history"));
             let _ = w.show();
             let _ = w.set_focus();
             let _ = app.emit_to(WINDOW, EVENT_OPENED, ());
@@ -520,7 +520,7 @@ mod tests {
     fn secure_input_after_hiding_is_notified() {
         let mut f = Fake { paste_result: Some(PasteOutcome::SecureInput), ..ready() };
         assert_eq!(reinsert(&mut f, "hi", Some(1)).unwrap(), ReinsertOutcome::SecureInput);
-        assert_eq!(f.calls.last().unwrap(), &format!("notify:{MSG_SECURE_INPUT}"));
+        assert_eq!(f.calls.last().unwrap(), &format!("notify:{}", tr("history.notifySecureInput")));
     }
 
     #[test]

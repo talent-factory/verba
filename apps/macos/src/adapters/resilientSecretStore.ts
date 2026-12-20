@@ -1,4 +1,5 @@
 import type { SecretStore } from '@verba/core';
+import { t } from '../i18n';
 
 /**
  * What a failed Keychain *read* turns into:
@@ -47,7 +48,7 @@ export class ResilientSecretStore implements SecretStore {
 			if (this.readFailure === 'throw') {
 				throw new Error(reason);
 			}
-			this.onError(`Verba: ${reason}. You will be asked for the key instead.`);
+			this.onError(t('notify.keychainReadFailed', { error: detail(err) }));
 			return undefined;
 		}
 	}
@@ -57,7 +58,7 @@ export class ResilientSecretStore implements SecretStore {
 			await this.inner.store(key, value);
 		} catch (err) {
 			this.onError(
-				`Verba: could not save the API key to the Keychain (${detail(err)}). It is used for now, but you will be asked again after a restart.`
+				t('notify.keychainSaveFailed', { error: detail(err) }),
 			);
 		}
 	}

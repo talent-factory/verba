@@ -11,6 +11,7 @@ import {
 	toLanguageCode,
 	resolveTemplateOutputLanguage,
 	parseMenuShortcut,
+	resolveUiLanguage,
 	type ResolvedConfig,
 } from '../../config';
 import type { ConfigProvider } from '../../adapters';
@@ -343,6 +344,26 @@ suite('shortcuts.openMenu (VERBA-46)', () => {
 			'Ctrl+Alt', '⌃⌥',
 		]) {
 			assert.strictEqual(parseMenuShortcut(raw), undefined, raw);
+		}
+	});
+});
+
+suite('uiLanguage (VERBA-50)', () => {
+	test('defaults to auto', () => {
+		assert.strictEqual(resolve({}).uiLanguage, 'auto');
+	});
+
+	test('accepts auto, de and en (trimmed)', () => {
+		assert.strictEqual(resolve({ uiLanguage: 'de' }).uiLanguage, 'de');
+		assert.strictEqual(resolve({ uiLanguage: 'en' }).uiLanguage, 'en');
+		assert.strictEqual(resolve({ uiLanguage: ' en ' }).uiLanguage, 'en');
+		assert.strictEqual(resolve({ uiLanguage: 'auto' }).uiLanguage, 'auto');
+	});
+
+	test('anything else falls back to auto', () => {
+		for (const bad of ['fr', 'DE', '', 42, null, ['de'], { de: true }]) {
+			assert.strictEqual(resolveUiLanguage(bad), 'auto', JSON.stringify(bad));
+			assert.strictEqual(resolve({ uiLanguage: bad }).uiLanguage, 'auto', JSON.stringify(bad));
 		}
 	});
 });

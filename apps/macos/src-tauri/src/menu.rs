@@ -13,6 +13,7 @@ use crate::config::{
     config_path, config_write_blocked, ensure_config_exists_at, read_config_bool, read_config_value,
     read_template_choices, write_config_key, WriteRefusal,
 };
+use crate::i18n::{tr, tr_with};
 use crate::permissions::{self, NoticeItem, PermissionState};
 
 /// Warning entry while tray changes cannot be saved (VERBA-43); a click opens
@@ -52,7 +53,7 @@ fn config_blocked_label(path: &Path, home: Option<&Path>, reason: WriteRefusal) 
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     };
-    format!("⚠ {shown}: {} – Tray-Änderungen werden nicht gespeichert (öffnen…)", reason.label())
+    tr_with("menu.configBlocked", &[("path", &shown), ("reason", &reason.label())])
 }
 
 /// The warning label for the current state, or `None` if tray changes are saved.
@@ -71,15 +72,16 @@ pub(crate) fn config_warning_changed() -> bool {
 }
 
 /// The menu title of a config key, for the "not saved" notification.
-fn setting_title(key: &str) -> &str {
+fn setting_title(key: &str) -> String {
     match key {
-        "transcription.language" => "Transkriptionssprache",
-        "language" => "Cleanup-Sprache",
-        "transcription.provider" => "Provider",
-        "activeTemplate" => "Vorlage",
-        "activation.mode" => "Aktivierung",
-        SAVE_AUDIO_KEY => "Audio in Historie speichern",
-        other => other,
+        "transcription.language" => tr("menu.transcriptionLanguage"),
+        "language" => tr("menu.settingCleanupLanguage"),
+        "transcription.provider" => tr("menu.provider"),
+        "activeTemplate" => tr("menu.template"),
+        "activation.mode" => tr("menu.activation"),
+        UI_LANGUAGE_KEY => tr("menu.uiLanguage"),
+        SAVE_AUDIO_KEY => tr("menu.settingSaveAudio"),
+        other => other.to_string(),
     }
 }
 
@@ -88,27 +90,52 @@ const MENU_ID_OPEN_HISTORY: &str = "history:open";
 /// Toggles `history.saveAudio` (a JSON bool, unlike the string `set:` keys).
 const MENU_ID_TOGGLE_SAVE_AUDIO: &str = "history:toggle-save-audio";
 const SAVE_AUDIO_KEY: &str = "history.saveAudio";
+/// Interface language (VERBA-50); `@verba/core`'s `uiLanguage`.
+const UI_LANGUAGE_KEY: &str = "uiLanguage";
+
+/// A check item's label: a fixed text (language names are endonyms, the same
+/// in every interface language) or a text key resolved per menu build.
+#[derive(Clone, Copy)]
+enum Label {
+    Fixed(&'static str),
+    Key(&'static str),
+}
+
+impl Label {
+    fn text(self) -> String {
+        match self {
+            Label::Fixed(text) => text.to_string(),
+            Label::Key(key) => tr(key),
+        }
+    }
+}
 
 // (label, value, enabled)
-const TRANSCRIPTION_LANGS: &[(&str, &str, bool)] = &[
-    ("Auto / Mehrsprachig", "multi", true),
-    ("Deutsch", "de", true),
-    ("English", "en", true),
-    ("Français", "fr", true),
-    ("Español", "es", true),
-    ("Italiano", "it", true),
-    ("Nederlands", "nl", true),
-    ("Português", "pt", true),
+const TRANSCRIPTION_LANGS: &[(Label, &str, bool)] = &[
+    (Label::Key("menu.langAutoMulti"), "multi", true),
+    (Label::Fixed("Deutsch"), "de", true),
+    (Label::Fixed("English"), "en", true),
+    (Label::Fixed("Français"), "fr", true),
+    (Label::Fixed("Español"), "es", true),
+    (Label::Fixed("Italiano"), "it", true),
+    (Label::Fixed("Nederlands"), "nl", true),
+    (Label::Fixed("Português"), "pt", true),
 ];
-const CLEANUP_LANGS: &[(&str, &str, bool)] = &[
-    ("Automatisch", "auto", true),
-    ("Deutsch", "de", true),
-    ("English", "en", true),
-    ("Français", "fr", true),
-    ("Español", "es", true),
-    ("Italiano", "it", true),
-    ("Nederlands", "nl", true),
-    ("Português", "pt", true),
+const CLEANUP_LANGS: &[(Label, &str, bool)] = &[
+    (Label::Key("menu.langAuto"), "auto", true),
+    (Label::Fixed("Deutsch"), "de", true),
+    (Label::Fixed("English"), "en", true),
+    (Label::Fixed("Français"), "fr", true),
+    (Label::Fixed("Español"), "es", true),
+    (Label::Fixed("Italiano"), "it", true),
+    (Label::Fixed("Nederlands"), "nl", true),
+    (Label::Fixed("Português"), "pt", true),
+];
+/// Interface language (VERBA-50): `auto` follows the macOS system language.
+const UI_LANGUAGES: &[(Label, &str, bool)] = &[
+    (Label::Key("menu.uiLangSystem"), "auto", true),
+    (Label::Fixed("Deutsch"), "de", true),
+    (Label::Fixed("English"), "en", true),
 ];
 // The `local` entry is intentionally disabled (`false`): local whisper.cpp
 // transcription is not yet wired on macOS, so the option is shown for
@@ -116,22 +143,22 @@ const CLEANUP_LANGS: &[(&str, &str, bool)] = &[
 // Deepgram provider regardless of this setting.
 /// Activation mode (VERBA-11): how right-⌘ / right-⌥ start a dictation. The
 /// values are `activation.mode` in `@verba/core`'s config schema.
-const ACTIVATION_MODES: &[(&str, &str, bool)] = &[
-    ("Push-to-Talk (halten)", "push-to-talk", true),
-    ("Toggle (antippen)", "toggle", true),
-    ("Beide (halten oder antippen)", "both", true),
+const ACTIVATION_MODES: &[(Label, &str, bool)] = &[
+    (Label::Key("menu.modePtt"), "push-to-talk", true),
+    (Label::Key("menu.modeToggle"), "toggle", true),
+    (Label::Key("menu.modeBoth"), "both", true),
 ];
 
-const PROVIDERS: &[(&str, &str, bool)] = &[
-    ("Deepgram", "deepgram", true),
-    ("Lokal – whisper.cpp", "local", false),
+const PROVIDERS: &[(Label, &str, bool)] = &[
+    (Label::Fixed("Deepgram"), "deepgram", true),
+    (Label::Key("menu.providerLocal"), "local", false),
 ];
 
 fn check_items(
     app: &AppHandle,
     key: &str,
     default: &str,
-    opts: &[(&str, &str, bool)],
+    opts: &[(Label, &str, bool)],
 ) -> Result<Vec<CheckMenuItem<Wry>>, tauri::Error> {
     let current = read_config_value(key, default);
     opts.iter()
@@ -139,7 +166,7 @@ fn check_items(
             CheckMenuItem::with_id(
                 app,
                 format!("set:{key}:{value}"),
-                *label,
+                label.text(),
                 *enabled,
                 *value == current,
                 None::<&str>,
@@ -155,15 +182,20 @@ fn submenu(app: &AppHandle, title: &str, items: &[CheckMenuItem<Wry>]) -> Result
 
 /// Builds the full tray menu, with checkmarks reflecting the current config.
 pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
+    // Every rebuild (startup, tray write, reload, permission poll) re-reads
+    // `uiLanguage`, so a change applies to the menu at once (VERBA-50).
+    crate::i18n::refresh();
     let t = check_items(app, "transcription.language", "multi", TRANSCRIPTION_LANGS)?;
     let c = check_items(app, "language", "auto", CLEANUP_LANGS)?;
     let p = check_items(app, "transcription.provider", "deepgram", PROVIDERS)?;
 
-    let transcription = submenu(app, "Transkriptionssprache", &t)?;
-    let cleanup = submenu(app, "Cleanup-Sprache (Claude)", &c)?;
-    let provider = submenu(app, "Provider", &p)?;
+    let transcription = submenu(app, &tr("menu.transcriptionLanguage"), &t)?;
+    let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
+    let provider = submenu(app, &tr("menu.provider"), &p)?;
     let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
-    let activation = submenu(app, "Aktivierung", &a)?;
+    let activation = submenu(app, &tr("menu.activation"), &a)?;
+    let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
+    let ui_language = submenu(app, &tr("menu.uiLanguage"), &u)?;
 
     let template_choices = read_template_choices();
     let default_active = template_choices
@@ -184,14 +216,14 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
             )
         })
         .collect::<Result<_, _>>()?;
-    let template = submenu(app, "Vorlage", &template_items)?;
+    let template = submenu(app, &tr("menu.template"), &template_items)?;
 
     let sep = PredefinedMenuItem::separator(app)?;
-    let history_open = MenuItem::with_id(app, MENU_ID_OPEN_HISTORY, "Historie öffnen…", true, None::<&str>)?;
+    let history_open = MenuItem::with_id(app, MENU_ID_OPEN_HISTORY, tr("menu.openHistory"), true, None::<&str>)?;
     let save_audio = CheckMenuItem::with_id(
         app,
         MENU_ID_TOGGLE_SAVE_AUDIO,
-        "Audio in Historie speichern",
+        tr("menu.saveAudio"),
         true,
         read_config_bool(SAVE_AUDIO_KEY, false),
         None::<&str>,
@@ -202,12 +234,12 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         Some(line) => Some(MenuItem::with_id(app, crate::costs::MENU_ID_INFO, line, false, None::<&str>)?),
         None => None,
     };
-    let costs_open = MenuItem::with_id(app, crate::costs::MENU_ID_OPEN, crate::costs::MENU_LABEL_OPEN, true, None::<&str>)?;
+    let costs_open = MenuItem::with_id(app, crate::costs::MENU_ID_OPEN, tr("menu.openCosts"), true, None::<&str>)?;
     let history_sep = PredefinedMenuItem::separator(app)?;
-    let open = MenuItem::with_id(app, "open-config", "Konfiguration öffnen…", true, None::<&str>)?;
-    let reload = MenuItem::with_id(app, "reload-config", "Konfiguration neu laden", true, None::<&str>)?;
-    let about = MenuItem::with_id(app, crate::about::MENU_ID, crate::about::MENU_LABEL, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Verba", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open-config", tr("menu.openConfig"), true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload-config", tr("menu.reloadConfig"), true, None::<&str>)?;
+    let about = MenuItem::with_id(app, crate::about::MENU_ID, tr("menu.about"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", tr("menu.quit"), true, None::<&str>)?;
 
     // Permission notice (VERBA-36): missing Input Monitoring / Accessibility is
     // shown as the topmost entries, independent of notification banners.
@@ -219,9 +251,9 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         .iter()
         .enumerate()
         .map(|(i, item)| match item {
-            NoticeItem::Action { id, label } => MenuItem::with_id(app, *id, *label, true, None::<&str>),
+            NoticeItem::Action { id, label } => MenuItem::with_id(app, *id, label, true, None::<&str>),
             NoticeItem::Info(text) => {
-                MenuItem::with_id(app, format!("perm:info:{i}"), *text, false, None::<&str>)
+                MenuItem::with_id(app, format!("perm:info:{i}"), text, false, None::<&str>)
             }
         })
         .collect::<Result<_, _>>()?;
@@ -252,6 +284,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &provider,
         &template,
         &activation,
+        &ui_language,
         &sep,
         &history_open,
         &save_audio,
@@ -378,9 +411,9 @@ fn write_or_notify(app: &AppHandle, key: &str, value: serde_json::Value) {
             if e.reason == WriteRefusal::WriteFailed {
                 set_last_write_failure(Some(e.reason));
             }
-            let mut body = format!("„{}“ nicht gespeichert: {e}", setting_title(key));
+            let mut body = tr_with("menu.notSaved", &[("setting", &setting_title(key)), ("error", &e.to_string())]);
             if !rebuild_menu(app) {
-                body.push_str(" Das Menü zeigt eventuell noch den nicht gespeicherten Wert.");
+                body.push_str(&tr("menu.menuMayBeStale"));
             }
             notify(app, &body);
         }
@@ -429,7 +462,7 @@ fn open_config(app: &AppHandle) {
     let Some(path) = config_path() else { return };
     if let Err(e) = ensure_config_exists_at(&path) {
         eprintln!("[Verba] open-config: {e}");
-        notify(app, &format!("Konfiguration konnte nicht angelegt werden: {e}"));
+        notify(app, &tr_with("menu.configCreateFailed", &[("error", &e.to_string())]));
         let _ = std::process::Command::new("open").arg("-R").arg(&path).status();
         return;
     }
@@ -443,7 +476,7 @@ fn open_config(app: &AppHandle) {
         (None, Err(e)) => e.to_string(),
     };
     eprintln!("[Verba] open-config: {} could not be opened: {why}", path.display());
-    notify(app, &format!("{} konnte nicht geöffnet werden ({why}); im Finder angezeigt.", path.display()));
+    notify(app, &tr_with("menu.configOpenFailed", &[("path", &path.display().to_string()), ("error", &why)]));
     // Reveal the entry itself (also works for a dangling symlink), else its folder.
     let revealed = std::process::Command::new("open").arg("-R").arg(&path).status();
     if !matches!(revealed, Ok(status) if status.success()) {

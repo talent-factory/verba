@@ -7,6 +7,7 @@ import { DictationController, type ControllerDeps, type PttRelease } from '../..
 import type { Intent } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { createDeps } from './controller.test';
+import { useUiLanguage } from './uiLanguageHook';
 
 /** A macrotask flush, so queued async work settles. */
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -51,6 +52,8 @@ function setup(initialMode: ActivationMode, overrides: Partial<ControllerDeps> =
 }
 
 suite('DictationController activation modes (VERBA-11)', () => {
+	useUiLanguage('en');
+
 	suite('toggle', () => {
 		test('a clean press starts a latched recording, the next clean press stops it', async () => {
 			const t = setup('toggle');
@@ -372,6 +375,8 @@ suite('DictationController activation modes (VERBA-11)', () => {
 });
 
 suite('DictationController activation edge cases (VERBA-11 review)', () => {
+	useUiLanguage('en');
+
 	const timed = (heldMs: number, intent: Intent = 'insert'): PttRelease => ({ intent, chorded: false, secureInput: false, heldMs });
 
 	/** `start_capture` stays pending until `release()`. */
@@ -481,6 +486,8 @@ suite('DictationController activation edge cases (VERBA-11 review)', () => {
 });
 
 suite('DictationController activation edge cases (VERBA-11 review 2)', () => {
+	useUiLanguage('en');
+
 	test('Esc: a WAV that arrives after the stop timeout is still deleted', async () => {
 		let lateStop: (path: string) => void = () => {};
 		const deps = createDeps();

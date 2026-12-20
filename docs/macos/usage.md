@@ -50,6 +50,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Provider** | Transcription provider (currently Deepgram; a local whisper.cpp option is listed but disabled — not yet wired on macOS) |
 | **Vorlage** | Template picker — choose the active post-processing template |
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
+| **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Kosten: Session $x · Monat $y** | Info line (not clickable): estimated API costs since Verba started and in the current calendar month, updated after every dictation — see [Costs](#costs) |
@@ -62,6 +63,10 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 **Version and build stamp.** The stamp is the short Git commit the app was built from and the build date (UTC). `+dirty` after the commit means the build contained uncommitted changes to tracked files; `unknown` means it was built without Git (e.g. from a source tarball). `just macos-build` recomputes the stamp on every build; a `just macos-dev` binary only updates it on a new commit or `git add`, so its date and `+dirty` can be stale. To set it explicitly, build with `VERBA_BUILD_COMMIT` / `VERBA_BUILD_DATE` in the environment. The same line is printed to stderr at startup (`[Verba] Verba 1.0.0 (…)`). Quote it when reporting a bug.
 
 **Focus.** "Über Verba…" brings Verba to the front so the panel is visible. When you close the panel while Verba is still in front and no other Verba window (such as the history) is open, the app you were working in gets focus back, so the next dictation is pasted there. Close the panel before you dictate: while it is in front, the paste goes to Verba, not to your app (the text is still in the [history](#the-tray-menu)).
+
+### Interface language
+
+Verba's own texts — tray menu and tooltip, HUD, notifications, the history and cost windows, the API key prompt and window titles — come in German or English. By default (`uiLanguage: "auto"`, tray: *Systemsprache* / *System Language*) Verba follows the macOS system language: German if the first language under System Settings → General → Language & Region is German, otherwise English. Pick *Deutsch* or *English* in **Sprache der Oberfläche** (**Interface Language**) to fix it; the menu, the tray tooltip and open windows switch at once, the HUD at the next dictation. The labels in the table above are the German ones (in English: *Transcription Language*, *Cleanup Language (Claude)*, *Template*, *Activation*, *Open History…*, *Cost Overview…*, *Open Configuration…*, *About Verba…*, *Quit Verba* — in German *Verba beenden* — and so on). The interface language does not change what you dictate: transcription and cleanup languages, templates and Claude's output are set separately. Log output (stderr) stays English.
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
 

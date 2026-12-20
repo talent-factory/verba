@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { presentationFor, type DictationState } from './statePresentation';
+import { t } from '../i18n';
 import { accentForSeverity, type HudMessage } from './messagePresentation';
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -11,26 +12,43 @@ type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
  */
 export function createVisualization(
 	invoke: Invoke = tauriInvoke,
-): { setState(state: DictationState, latched?: boolean): void; showMessage(message: HudMessage): void } {
+): {
+	setState(state: DictationState, latched?: boolean): void;
+	showMessage(message: HudMessage): void;
+	refreshTray(): void;
+} {
+	// The tray's last state, so a language switch (VERBA-50) can re-send its text.
+	let trayState: DictationState = 'idle';
+	let trayLatched = false;
+	const sendTray = (): void => {
+		const p = presentationFor(trayState, trayLatched);
+		void invoke('set_tray_state', { state: trayState, tooltip: p.trayTooltip, title: p.trayTitle })
+			.catch((err) => console.warn('[Verba] set_tray_state failed:', err));
+	};
 	return {
 		setState(state: DictationState, latched = false): void {
 			const p = presentationFor(state, latched);
-			void invoke('set_tray_state', { state, tooltip: p.trayTooltip, title: p.trayTitle })
-				.catch((err) => console.warn('[Verba] set_tray_state failed:', err));
+			trayState = state;
+			trayLatched = latched;
+			sendTray();
 			void invoke('set_hud_state', { state, label: p.hudLabel, icon: p.hudIcon, accent: p.hudAccent })
 				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
 		},
 		showMessage(message: HudMessage): void {
 			// The flow is done → tray returns to idle, while the HUD shows the
 			// actionable message for its own lifetime (owned by the controller).
-			const idle = presentationFor('idle');
-			void invoke('set_tray_state', { state: 'idle', tooltip: idle.trayTooltip, title: idle.trayTitle })
-				.catch((err) => console.warn('[Verba] set_tray_state failed:', err));
+			trayState = 'idle';
+			trayLatched = false;
+			sendTray();
 			void invoke('set_hud_message', {
-				label: message.label,
+				label: t(message.labelKey),
 				icon: message.icon,
 				accent: accentForSeverity(message.severity),
 			}).catch((err) => console.warn('[Verba] set_hud_message failed:', err));
+		},
+		/** Re-sends the tray text in the current language; the HUD follows at its next state. */
+		refreshTray(): void {
+			sendTray();
 		},
 	};
 }

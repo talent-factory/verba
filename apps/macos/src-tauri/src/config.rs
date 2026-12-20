@@ -97,16 +97,16 @@ pub enum WriteRefusal {
 }
 
 impl WriteRefusal {
-    /// Short German reason for the tray entry (tray strings are German).
-    pub fn label(self) -> &'static str {
-        match self {
-            WriteRefusal::InvalidJson => "ungültiges JSON",
-            WriteRefusal::NotAnObject => "kein JSON-Objekt",
-            WriteRefusal::Unreadable => "nicht lesbar",
-            WriteRefusal::ReadOnly => "schreibgeschützt",
-            WriteRefusal::DanglingSymlink => "Symlink-Ziel fehlt",
-            WriteRefusal::WriteFailed => "Schreiben fehlgeschlagen",
-        }
+    /// Short reason for the tray entry, in the interface language (VERBA-50).
+    pub fn label(self) -> String {
+        crate::i18n::tr(match self {
+            WriteRefusal::InvalidJson => "refusal.invalidJson",
+            WriteRefusal::NotAnObject => "refusal.notAnObject",
+            WriteRefusal::Unreadable => "refusal.unreadable",
+            WriteRefusal::ReadOnly => "refusal.readOnly",
+            WriteRefusal::DanglingSymlink => "refusal.danglingSymlink",
+            WriteRefusal::WriteFailed => "refusal.writeFailed",
+        })
     }
 }
 

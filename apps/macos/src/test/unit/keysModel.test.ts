@@ -49,10 +49,10 @@ suite('keysModel (VERBA-64)', () => {
 		assert.strictEqual(envHint(base), undefined);
 	});
 
-	test('delete is offered only for a stored key', () => {
+	test('delete is offered for a stored or an unreadable entry, not for none', () => {
 		assert.ok(canDelete({ ...base, keychain: 'set' }));
 		assert.ok(!canDelete(base));
-		assert.ok(!canDelete({ ...base, keychain: 'error' }));
+		assert.ok(canDelete({ ...base, keychain: 'error' }));
 	});
 
 	test('Rust error codes become texts, other errors are passed through', () => {

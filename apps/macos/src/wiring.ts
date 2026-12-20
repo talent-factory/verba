@@ -62,8 +62,6 @@ export async function createDictationController(): Promise<{
 	holdCanRecord: () => boolean;
 	/** API cost tracking (VERBA-51); `main.ts` routes the `costs` window's reset/refresh to it. */
 	costs: MacCostTracking;
-	/** Drops the cached Anthropic client after a key change (VERBA-64). */
-	onApiKeysChanged: () => void;
 }> {
 	// Interface language first (VERBA-50): every text below, the first
 	// notification included, already uses it. Rust resolves `uiLanguage`.
@@ -281,8 +279,5 @@ export async function createDictationController(): Promise<{
 		holdThresholdMs: Math.round(holdThresholdMs),
 		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
 		costs,
-		// A key changed in the `keys` window (VERBA-64): the next cleanup must
-		// not reuse a client built with the old Anthropic key.
-		onApiKeysChanged: () => cleanup.resetClient(),
 	};
 }

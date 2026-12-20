@@ -9,9 +9,9 @@
 //! confirmation in the window). Only the two known keys are accepted; the
 //! window names them by id (`deepgram` / `anthropic`), never by storage key.
 //!
-//! After a change, `keys:changed` goes to the main WebView, which drops its
-//! cached Anthropic client so the next cleanup uses the new key (the Deepgram
-//! key is read per dictation anyway).
+//! The next dictation uses a changed key without a restart: the Deepgram key
+//! is read per dictation, and core's `CleanupService` builds a new Anthropic
+//! client when the stored key differs from its cached client's.
 //!
 //! Like the cost overview, the window is created once (`tauri.conf.json`) and
 //! only hidden. Opening it records the frontmost app; closing it (Esc, red
@@ -30,8 +30,6 @@ pub const WINDOW: &str = "keys";
 pub const MENU_ID_OPEN: &str = "keys:open";
 
 const EVENT_OPENED: &str = "keys:opened";
-/// To the main WebView after a key was stored or deleted.
-const EVENT_CHANGED: &str = "keys:changed";
 
 /// Upper bound for a key typed into the window (real keys are < 200 chars).
 const MAX_KEY_LEN: usize = 512;
@@ -150,35 +148,23 @@ pub async fn keys_status() -> Result<Vec<KeyStatus>, String> {
 
 /// Stores a new value for a key in the Keychain.
 #[tauri::command]
-pub async fn keys_set(app: AppHandle, id: String, value: String) -> Result<(), String> {
+pub async fn keys_set(id: String, value: String) -> Result<(), String> {
     let spec = spec(&id)?;
     let value = validate(&value)?.to_string();
-    crate::secret::off_main(move || crate::secret::set(spec.storage_key, &value)).await?;
-    notify_main(&app);
-    Ok(())
+    crate::secret::off_main(move || crate::secret::set(spec.storage_key, &value)).await
 }
 
 /// Deletes a key from the Keychain (the window asked for confirmation).
 #[tauri::command]
-pub async fn keys_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn keys_delete(id: String) -> Result<(), String> {
     let spec = spec(&id)?;
-    crate::secret::off_main(move || crate::secret::delete(spec.storage_key)).await?;
-    notify_main(&app);
-    Ok(())
+    crate::secret::off_main(move || crate::secret::delete(spec.storage_key)).await
 }
 
 /// Closes the window (Esc in the window).
 #[tauri::command]
 pub async fn keys_close(app: AppHandle) {
     close_window(app).await;
-}
-
-/// Tells the main WebView that a key changed and wakes it, so it drops its
-/// cached Anthropic client promptly.
-fn notify_main(app: &AppHandle) {
-    if app.emit_to("main", EVENT_CHANGED, ()).is_ok() {
-        crate::costs::wake_main(app);
-    }
 }
 
 #[derive(Default)]
@@ -219,9 +205,14 @@ pub(crate) fn open_window(app: &AppHandle) {
     match app.get_webview_window(WINDOW) {
         Some(w) => {
             let _ = w.set_title(&crate::i18n::tr("window.keys"));
-            let _ = w.show();
+            if let Err(e) = w.show() {
+                eprintln!("[Verba] keys: could not show the window: {e}");
+            }
             let _ = w.set_focus();
-            let _ = app.emit_to(WINDOW, EVENT_OPENED, ());
+            // The window reloads the key status on this event.
+            if let Err(e) = app.emit_to(WINDOW, EVENT_OPENED, ()) {
+                eprintln!("[Verba] keys: could not signal the window: {e}");
+            }
         }
         None => eprintln!("[Verba] keys: window `{WINDOW}` is not configured"),
     }
@@ -230,7 +221,7 @@ pub(crate) fn open_window(app: &AppHandle) {
 /// Hands focus back (see module docs), then hides the window.
 pub(crate) async fn close_window(app: AppHandle) {
     let target = state().target.take();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
+    let closed = tauri::async_runtime::spawn_blocking(move || {
         let other = crate::focus::other_verba_window_focused(&app, &[WINDOW]) || crate::about::panel_open();
         if let Some(pid) = should_hand_back(target, crate::focus::frontmost_app_pid(), other) {
             if !crate::focus::restore_focus_blocking(pid) {
@@ -244,6 +235,9 @@ pub(crate) async fn close_window(app: AppHandle) {
         }
     })
     .await;
+    if let Err(e) = closed {
+        eprintln!("[Verba] keys: closing the window failed: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -257,6 +251,21 @@ mod tests {
         let m = mask(LONG);
         assert_eq!(m, "sk-a…WXYZ");
         assert!(!m.contains("abcdefgh"));
+    }
+
+    #[test]
+    fn the_hint_starts_at_sixteen_characters() {
+        assert_eq!(mask(&"a".repeat(MIN_LEN_FOR_HINT - 1)), "••••");
+        assert_eq!(mask("0123456789abcdef"), "0123…cdef");
+    }
+
+    /// The window maps these codes to texts (`errorText` in keysModel.ts).
+    #[test]
+    fn the_validation_codes_are_the_ones_the_window_maps() {
+        let ts = include_str!("../../src/keys/keysModel.ts");
+        for code in ["empty", "invalid"] {
+            assert!(ts.contains(&format!("message === '{code}'")), "keysModel.ts does not map `{code}`");
+        }
     }
 
     #[test]

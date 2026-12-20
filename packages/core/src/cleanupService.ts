@@ -103,6 +103,8 @@ function throwIfAborted(signal?: AbortSignal): void {
 export class CleanupService implements ProcessingStage {
 	readonly name = 'Text Cleanup';
 	private _client: Anthropic | null = null;
+	/** The key `_client` was built with (a changed key builds a new client). */
+	private _clientKey: string | null = null;
 	private secretStorage: SecretStore;
 	private notifier?: Notifier;
 	private clientOptions?: ClientOptions;
@@ -394,18 +396,21 @@ export class CleanupService implements ProcessingStage {
 	}
 
 	/**
-	 * Drops the cached Anthropic client, so the next request builds one with
-	 * the then-stored key. Call after the key was replaced or deleted outside
-	 * the prompt path (macOS key window, VERBA-64).
+	 * The cached client, rebuilt when the key differs from the one it was built
+	 * with — e.g. replaced outside the prompt path (macOS key window, VERBA-64).
+	 * A stale client would send the old key, and its 401 would then delete the
+	 * new key from storage.
 	 */
-	resetClient(): void {
-		this._client = null;
-	}
-
 	private getClient(apiKey: string): Anthropic {
-		if (!this._client) {
-			this._client = new Anthropic({ ...this.clientOptions, apiKey });
+		if (!this._client || this._clientKey !== apiKey) {
+			this._client = this.createClient(apiKey);
+			this._clientKey = apiKey;
 		}
 		return this._client;
+	}
+
+	/** Builds an Anthropic client for `apiKey`. Extracted for test stubbing. */
+	protected createClient(apiKey: string): Anthropic {
+		return new Anthropic({ ...this.clientOptions, apiKey });
 	}
 }

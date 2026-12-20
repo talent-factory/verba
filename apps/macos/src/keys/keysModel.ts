@@ -66,9 +66,12 @@ export function envHint(s: KeyStatus): string | undefined {
 	return s.envName ? t('keys.envHint', { name: s.envName }) : undefined;
 }
 
-/** Whether "Löschen…" makes sense: there is a Keychain entry. */
+/**
+ * Whether "Löschen…" is offered: there is a Keychain entry, or one that cannot
+ * be read (deleting is then the only way to get rid of it).
+ */
 export function canDelete(s: KeyStatus): boolean {
-	return s.keychain === 'set';
+	return s.keychain !== 'unset';
 }
 
 /** Text for an error of `keys_set` / `keys_delete` (Rust codes `empty` / `invalid`). */

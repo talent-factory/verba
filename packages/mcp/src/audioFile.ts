@@ -76,7 +76,14 @@ export async function validateAudioFile(input: string): Promise<string> {
 	return real;
 }
 
-/** `AudioBytesReader` for core's DeepgramProvider (path already validated). */
-export async function readAudioBytes(file: string): Promise<Uint8Array> {
-	return new Uint8Array(await fs.readFile(file));
+/**
+ * `AudioBytesReader` for core's DeepgramProvider (path already validated).
+ *
+ * Returns the Node `Buffer` itself, not a copy as plain `Uint8Array`:
+ * `@deepgram/sdk` (4.x) accepts a file source only if `Buffer.isBuffer()` holds
+ * (or it is a read stream) and rejects anything else with "Unknown
+ * transcription source type" before sending a request (VERBA-55).
+ */
+export async function readAudioBytes(file: string): Promise<Buffer> {
+	return fs.readFile(file);
 }

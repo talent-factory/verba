@@ -2,7 +2,11 @@ import * as assert from 'assert';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
-import { MAX_AUDIO_BYTES, sniffAudio, validateAudioFile } from '../../audioFile';
+import { DeepgramProvider } from '@verba/core';
+
+import { MAX_AUDIO_BYTES, readAudioBytes, sniffAudio, validateAudioFile } from '../../audioFile';
+import { ReadOnlySecretStore, staticKeySource } from '../../secrets';
+import { installFakeDeepgramFetch } from '../fakeDeepgramFetch';
 import { tinyWav, tmpDir } from '../helpers';
 
 suite('validateAudioFile', () => {
@@ -76,5 +80,37 @@ suite('sniffAudio', () => {
 		assert.strictEqual(sniffAudio(b('fLaC')), 'flac');
 		assert.strictEqual(sniffAudio(Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3])), 'webm');
 		assert.strictEqual(sniffAudio(b('hello')), undefined);
+	});
+});
+
+// VERBA-55: @deepgram/sdk accepts a file source only if Buffer.isBuffer() holds;
+// a plain Uint8Array failed with "Unknown transcription source type".
+suite('readAudioBytes', () => {
+	let file: string;
+
+	suiteSetup(async () => {
+		file = path.join(await tmpDir(), 'speech.wav');
+		await fs.writeFile(file, tinyWav());
+	});
+
+	test('returns a Node Buffer with the file content', async () => {
+		const bytes = await readAudioBytes(file);
+		assert.ok(Buffer.isBuffer(bytes), 'the Deepgram SDK only accepts a Buffer');
+		assert.ok(bytes.equals(tinyWav()));
+	});
+
+	test('core DeepgramProvider sends the file through the real SDK', async () => {
+		const fake = installFakeDeepgramFetch();
+		try {
+			const secrets = new ReadOnlySecretStore(staticKeySource({ deepgram: 'test-key' }));
+			const provider = new DeepgramProvider(secrets, readAudioBytes, async () => undefined);
+			provider.setLanguage('de');
+			const result = await provider.transcribe(file);
+			assert.strictEqual(result.text, `fake transcript of ${tinyWav().length} bytes`);
+			assert.strictEqual(fake.calls.length, 1);
+			assert.match(fake.calls[0].url, /\/v1\/listen\?.*model=nova-3/);
+		} finally {
+			fake.restore();
+		}
 	});
 });

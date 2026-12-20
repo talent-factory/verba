@@ -7,7 +7,8 @@ Contributions to Verba are welcome. Here's how to get started.
 Verba is an npm-workspaces monorepo (`packages/core` + repo root + `apps/macos`)
 with a [`justfile`](https://github.com/casey/just) wrapping the common
 commands. Use Node.js 24 (see `.nvmrc`): `packages/mcp` requires Node 24 or
-newer, and the test tools mocha 12 and c8 12 need at least Node 20.19 or 22.12. See [Architecture](architecture.md) for how the packages relate.
+newer, and the test tools mocha 12 and c8 12 need at least Node 20.19 or 22.12, and `@vscode/test-electron` 4 for the
+integration tests needs Node 24.5 or newer. See [Architecture](architecture.md) for how the packages relate.
 
 ```bash
 # Clone the repository

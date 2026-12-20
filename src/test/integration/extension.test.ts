@@ -31,28 +31,27 @@ suite('Extension', () => {
 		);
 	});
 
-	test('command execution handles expected errors gracefully', async () => {
-		try {
-			// Race against a timeout: the command may block on a QuickPick
-			// waiting for user input that never comes in test environments.
-			await Promise.race([
-				vscode.commands.executeCommand('dictation.start'),
-				new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-			]);
-		} catch (err: unknown) {
-			// In test environments, ffmpeg may not be available or we may not be on macOS.
-			// Verify the error is one of the known, expected failures.
-			const message = err instanceof Error ? err.message : String(err);
-			const expectedPatterns = [
-				/ffmpeg not found/,
-				/only supported on macOS/,
-				/Microphone access denied/,
-			];
-			const isExpected = expectedPatterns.some(p => p.test(message));
-			assert.ok(
-				isExpected,
-				`Command threw an unexpected error: ${message}`
-			);
+	test('dictation.start returns when the template picker is dismissed', async () => {
+		// With no active editor (no file-type template) and no remembered
+		// template (fresh profile per run, see runIntegrationTests.ts),
+		// dictation.start opens the template QuickPick. Dismissing it ends the
+		// command before the recorder starts (extension.ts: no template → return).
+		// The command is not awaited directly: the picker would wait forever.
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		assert.strictEqual(vscode.window.activeTextEditor, undefined, 'an editor is still active');
+
+		let settled = false;
+		const run = Promise.resolve(vscode.commands.executeCommand('dictation.start'))
+			.finally(() => { settled = true; });
+
+		const deadline = Date.now() + 5000;
+		while (!settled && Date.now() < deadline) {
+			await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+			await new Promise((resolve) => setTimeout(resolve, 100));
 		}
+
+		assert.ok(settled, 'dictation.start did not return after the template picker was dismissed');
+		// Rejects (and fails the test) if the command threw.
+		await run;
 	});
 });

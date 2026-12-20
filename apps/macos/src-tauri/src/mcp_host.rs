@@ -3,24 +3,29 @@
 //! package `packages/mcp`) as a child process.
 //!
 //! - **Keys over stdin, never argv or env.** The app reads the keys like the
-//!   dictation flow does (env allowlist, then Keychain; the app owns the Keychain
-//!   ACL, so no access dialog) and writes them as one JSON line to the child's
+//!   dictation flow does (env allowlist, then Keychain; a signed build owns the
+//!   Keychain ACL, so no access dialog) and writes them as one JSON line to the child's
 //!   stdin. The child's environment is cleared down to `PATH`/`HOME`/
 //!   `XDG_CONFIG_HOME`, so `VERBA_*_API_KEY` from the app's env never leak into it.
 //! - **Lifecycle without a PID file.** stdin stays open after the key line; the
 //!   child exits on EOF. `App::run` ends the process with `std::process::exit`
 //!   (no drop handlers), but the OS closes the pipe on quit *and* on a crash.
-//! - **Node lookup.** A Finder-launched app has no shell `PATH`: `mcp.nodePath`,
-//!   then the path baked in at build time (`VERBA_MCP_NODE`, set by the
-//!   `just macos-*` recipes), then the Homebrew locations.
-//! - **Trusted files only.** `node` and `cli.js` receive the API keys and run
-//!   with Verba's TCC grants (a child counts as the app). Each must be owned by
-//!   root or the user, and neither it nor any parent directory may be writable
-//!   by other users ([`untrusted_reason`]); the resolved paths are spawned and
-//!   re-checked before every restart. This keeps out other accounts; it does
-//!   not stop a process of the same user, which can write the user's own files,
-//!   and it does not cover the modules `cli.js` loads (`packages/core/dist`,
-//!   `node_modules`). A bundled, signed server is the follow-up (VERBA-44).
+//! - **Bundled, signed server only (VERBA-44).** `just macos-build` puts a
+//!   Node runtime at `Contents/MacOS/verba-mcp-node` (signed with the app's
+//!   identity, ad-hoc without one; Hardened Runtime, only `com.apple.security.cs.allow-jit` from
+//!   `NodeEntitlements.plist`) and the esbuild bundle of `packages/mcp` at
+//!   `Contents/Resources/verba-mcp/cli.cjs` (covered by the app's seal). The
+//!   app derives both paths from its own executable ([`bundled_paths`]) and
+//!   never from `config.json`: the former `mcp.nodePath`/`mcp.serverPath` keys
+//!   are ignored (logged), so no config edit can make the app hand its keys and
+//!   TCC grants to another file. A binary outside an `.app` (`just macos-dev`)
+//!   has no bundled server and does not start one.
+//! - **Trusted files only.** Each bundled file must still be owned by root or
+//!   the user, and neither it nor any parent directory may be writable by other
+//!   users ([`untrusted_reason`]); the resolved paths are spawned and re-checked
+//!   before every restart. The app's code seal is not verified before the
+//!   spawn; a process of the same user that can write into the bundle is out
+//!   of reach of these checks.
 //! - **Restarts.** Exit code 3 (port in use) is retried [`PORT_RETRIES`] times
 //!   [`PORT_RETRY_DELAY`] apart, because after "Verba neu starten" the old
 //!   instance's child frees the port only when it sees EOF; then it gives up (a
@@ -47,20 +52,19 @@ pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
 /// Port-in-use retries before giving up (covers the restart overlap).
 pub const PORT_RETRIES: usize = 5;
 pub const PORT_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Group `admin`: may write e.g. `/opt/homebrew/bin` (mode 775) but can use sudo
-/// anyway, so its write access is no escalation.
+/// Group `admin`: may write e.g. `/Applications` (`root:admin`, mode 775), where
+/// the bundled server normally lives, but can use sudo anyway, so its write
+/// access is no escalation.
 const ADMIN_GID: u32 = 80;
 const MIN_NODE_MAJOR: u32 = 20;
-const FALLBACK_NODES: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
+/// Node runtime next to the app executable (`Contents/MacOS/`).
+pub const BUNDLED_NODE: &str = "verba-mcp-node";
+/// verba-mcp bundle below `Contents/Resources/`.
+pub const BUNDLED_SERVER: &str = "verba-mcp/cli.cjs";
+/// Former config keys that chose the files to run; ignored since VERBA-44.
+pub const IGNORED_PATH_KEYS: [&str; 2] = ["nodePath", "serverPath"];
 /// Minimal `PATH` for the child; verba-mcp calls its tools by absolute path.
 const CHILD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-/// `node` found by `just macos-*` at build time (empty or unset otherwise).
-const BAKED_NODE: Option<&str> = option_env!("VERBA_MCP_NODE");
-/// `packages/mcp/dist/cli.js` of the checkout this app was built from.
-const BAKED_SERVER: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../packages/mcp/dist/cli.js"
-);
 const LOG_FILE: &str = "mcp.log";
 /// mcp.log holds transcript excerpts: emptied at launch once it is larger.
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
@@ -70,8 +74,8 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub struct HostConfig {
     pub auto_start: bool,
     pub port: u16,
-    pub node_path: Option<PathBuf>,
-    pub server_path: Option<PathBuf>,
+    /// `mcp.nodePath`/`mcp.serverPath` present in the file: only reported.
+    pub ignored_keys: Vec<&'static str>,
 }
 
 impl HostConfig {
@@ -80,13 +84,6 @@ impl HostConfig {
     pub fn from_json(root: &serde_json::Value) -> Self {
         let mcp = root.get("mcp");
         let get = |k: &str| mcp.and_then(|m| m.get(k));
-        let path = |k: &str| {
-            get(k)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        };
         let port = get("port")
             .and_then(|v| v.as_u64())
             .filter(|p| (1024..=65535).contains(p))
@@ -95,8 +92,10 @@ impl HostConfig {
         Self {
             auto_start: get("autoStart").and_then(|v| v.as_bool()) == Some(true),
             port,
-            node_path: path("nodePath"),
-            server_path: path("serverPath"),
+            ignored_keys: IGNORED_PATH_KEYS
+                .into_iter()
+                .filter(|k| get(k).is_some())
+                .collect(),
         }
     }
 
@@ -110,32 +109,21 @@ impl HostConfig {
     }
 }
 
-/// All candidates in order: configured, then baked in at build time, then fallbacks.
-pub fn candidate_paths(
-    configured: Option<&Path>,
-    baked: Option<&str>,
-    fallbacks: &[&str],
-) -> Vec<PathBuf> {
-    configured
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(baked.filter(|b| !b.trim().is_empty()).map(PathBuf::from))
-        .chain(fallbacks.iter().map(PathBuf::from))
-        .collect()
-}
-
-/// First candidate that `accept` takes. `accept` is called in order and may
-/// reject an existing path (e.g. a version-manager shim that cannot run under
-/// the child's minimal PATH), so a later candidate still gets its turn.
-pub fn resolve_path(
-    configured: Option<&Path>,
-    baked: Option<&str>,
-    fallbacks: &[&str],
-    mut accept: impl FnMut(&Path) -> bool,
-) -> Option<PathBuf> {
-    candidate_paths(configured, baked, fallbacks)
-        .into_iter()
-        .find(|p| accept(p))
+/// The bundled node and cli.cjs for the app executable `exe`
+/// (`<App>.app/Contents/MacOS/<binary>`), or `None` if `exe` is not inside an
+/// app bundle. Only the location is derived here; existence and trust are
+/// checked by the caller.
+pub fn bundled_paths(exe: &Path) -> Option<(PathBuf, PathBuf)> {
+    let macos_dir = exe
+        .parent()
+        .filter(|d| d.file_name() == Some("MacOS".as_ref()))?;
+    let contents = macos_dir
+        .parent()
+        .filter(|d| d.file_name() == Some("Contents".as_ref()))?;
+    Some((
+        macos_dir.join(BUNDLED_NODE),
+        contents.join("Resources").join(BUNDLED_SERVER),
+    ))
 }
 
 /// Major version from `node --version` output (`v20.5.1` → 20).
@@ -303,14 +291,25 @@ fn read_key(env_names: [&str; 2], storage_key: &str) -> Option<String> {
         .or_else(|| crate::secret::get(storage_key).ok().flatten())
 }
 
-fn node_version_ok(node: &Path, env: &[(String, OsString)]) -> bool {
-    build_command(node, &["--version".into()], env)
+/// Runs `node --version`; `Err` says why the node is unusable (spawn error,
+/// crash or exit status with stderr — e.g. a signing or JIT problem — or a
+/// too old / unparsable version), so mcp.log can tell these apart.
+fn check_node(node: &Path, env: &[(String, OsString)]) -> Result<(), String> {
+    let out = build_command(node, &["--version".into()], env)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
-        .ok()
-        .and_then(|o| node_major(&String::from_utf8_lossy(&o.stdout)))
-        .is_some_and(|major| major >= MIN_NODE_MAJOR)
+        .map_err(|e| format!("cannot run it: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: String = stderr.trim().chars().take(300).collect();
+        return Err(format!("`--version` failed ({}): {tail}", out.status));
+    }
+    match node_major(&stdout) {
+        Some(major) if major >= MIN_NODE_MAJOR => Ok(()),
+        Some(major) => Err(format!("Node {major} is older than {MIN_NODE_MAJOR}")),
+        None => Err(format!("unexpected `--version` output {:?}", stdout.trim())),
+    }
 }
 
 /// Starts the supervisor thread if `mcp.autoStart` is on; returns at once.
@@ -336,75 +335,65 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         std::env::var_os("XDG_CONFIG_HOME"),
     );
 
-    // Every candidate gets a chance: a baked-in version-manager shim may exist
-    // but fail under the minimal PATH, while a Homebrew node works.
-    let mut rejected: Vec<String> = Vec::new();
-    let node = resolve_path(
-        config.node_path.as_deref(),
-        BAKED_NODE,
-        &FALLBACK_NODES,
-        |p| {
-            if !p.is_file() {
-                if config.node_path.as_deref() == Some(p) {
-                    rejected.push(format!("mcp.nodePath {} does not exist", p.display()));
-                }
-                return false;
-            }
-            // Checked before running it: even `--version` would run it with
-            // Verba's grants.
-            if let Some(reason) = untrusted_reason(p, uid) {
-                rejected.push(format!("{} not trusted: {reason}", p.display()));
-                return false;
-            }
-            let ok = node_version_ok(p, &env);
-            if !ok {
-                rejected.push(format!(
-                    "{} is not a usable Node >= {MIN_NODE_MAJOR}",
-                    p.display()
-                ));
-            }
-            ok
-        },
-    );
-    for reason in &rejected {
-        log(&mut log_file, &format!("{reason}; skipped"));
-    }
-    let Some(node) = node else {
+    for key in &config.ignored_keys {
         log(
             &mut log_file,
-            "no usable node found; set mcp.nodePath in config.json (verba-mcp not started)",
+            &format!(
+                "mcp.{key} in config.json is ignored: the app only starts its bundled verba-mcp"
+            ),
+        );
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            log(
+                &mut log_file,
+                &format!("cannot locate the app executable: {e} (verba-mcp not started)"),
+            );
+            return;
+        }
+    };
+    let Some((node, server)) = bundled_paths(&exe) else {
+        log(
+            &mut log_file,
+            &format!(
+                "{} is not inside an app bundle, so there is no bundled verba-mcp; build the app with `just macos-build` (verba-mcp not started)",
+                exe.display()
+            ),
         );
         return;
     };
-    if let Some(p) = config.server_path.as_deref().filter(|p| !p.is_file()) {
+    let missing: Vec<String> = [&node, &server]
+        .into_iter()
+        .filter(|p| !p.is_file())
+        .map(|p| p.display().to_string())
+        .collect();
+    if !missing.is_empty() {
         log(
             &mut log_file,
-            &format!("mcp.serverPath {} does not exist; skipped", p.display()),
+            &format!(
+                "bundled verba-mcp incomplete, missing {}; build the app with `just macos-build` (verba-mcp not started)",
+                missing.join(", ")
+            ),
         );
-    }
-    let Some(server) = resolve_path(
-        config.server_path.as_deref(),
-        Some(BAKED_SERVER),
-        &[],
-        |p| {
-            if !p.is_file() {
-                return false;
-            }
-            match untrusted_reason(p, uid) {
-                Some(reason) => {
-                    log(
-                        &mut log_file,
-                        &format!("{} not trusted: {reason}; skipped", p.display()),
-                    );
-                    false
-                }
-                None => true,
-            }
-        },
-    ) else {
-        log(&mut log_file, "packages/mcp/dist/cli.js not found; run `npm run compile:mcp` or set mcp.serverPath (verba-mcp not started)");
         return;
-    };
+    }
+    // Checked before running it: even `--version` would run it with Verba's
+    // grants.
+    if let Some(reason) = untrusted_reason(&node, uid).or_else(|| untrusted_reason(&server, uid)) {
+        log(&mut log_file, &format!("{reason}; verba-mcp not started"));
+        return;
+    }
+    if let Err(reason) = check_node(&node, &env) {
+        log(
+            &mut log_file,
+            &format!(
+                "{} is not a usable Node >= {MIN_NODE_MAJOR}: {reason} (verba-mcp not started)",
+                node.display()
+            ),
+        );
+        return;
+    }
 
     // Run exactly the files that were checked: a symlink on the way could be
     // re-pointed between the check and the spawn.
@@ -413,7 +402,7 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         (Err(e), _) | (_, Err(e)) => {
             log(
                 &mut log_file,
-                &format!("could not resolve node or cli.js: {e} (verba-mcp not started)"),
+                &format!("could not resolve node or cli.cjs: {e} (verba-mcp not started)"),
             );
             return;
         }
@@ -485,7 +474,13 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
                 );
             }
         }
-        let code = child.wait().ok().and_then(|s| s.code());
+        let code = match child.wait() {
+            Ok(status) => status.code(),
+            Err(e) => {
+                log(&mut log_file, &format!("waiting for verba-mcp failed: {e}"));
+                None
+            }
+        };
         drop(lifeline);
 
         let now = Instant::now();
@@ -548,13 +543,11 @@ mod tests {
     }
 
     #[test]
-    fn host_config_reads_port_and_paths_with_fallbacks() {
-        let c = HostConfig::from_json(
-            &json!({ "mcp": { "port": 7400, "nodePath": " /n/node ", "serverPath": "" } }),
+    fn host_config_reads_port_with_fallback() {
+        assert_eq!(
+            HostConfig::from_json(&json!({ "mcp": { "port": 7400 } })).port,
+            7400
         );
-        assert_eq!(c.port, 7400);
-        assert_eq!(c.node_path, Some(PathBuf::from("/n/node")));
-        assert_eq!(c.server_path, None);
         for bad in [json!(80), json!(70000), json!("7400"), json!(7400.5)] {
             assert_eq!(
                 HostConfig::from_json(&json!({ "mcp": { "port": bad } })).port,
@@ -563,66 +556,46 @@ mod tests {
         }
     }
 
+    /// The former path keys are only reported; nothing in the config can
+    /// choose which files receive the keys.
     #[test]
-    fn resolve_path_prefers_config_then_baked_then_fallbacks() {
-        let all = |_: &Path| true;
-        let cfg = PathBuf::from("/cfg/node");
-        assert_eq!(
-            resolve_path(Some(&cfg), Some("/baked/node"), &FALLBACK_NODES, all),
-            Some(cfg.clone())
+    fn host_config_only_reports_the_former_path_keys() {
+        let c = HostConfig::from_json(
+            &json!({ "mcp": { "autoStart": true, "nodePath": "/evil/node", "serverPath": "" } }),
         );
-        assert_eq!(
-            resolve_path(None, Some("/baked/node"), &FALLBACK_NODES, all),
-            Some(PathBuf::from("/baked/node"))
-        );
-        assert_eq!(
-            resolve_path(None, Some("  "), &FALLBACK_NODES, all),
-            Some(PathBuf::from(FALLBACK_NODES[0]))
-        );
-        let only_usr_local = |p: &Path| p == Path::new("/usr/local/bin/node");
-        assert_eq!(
-            resolve_path(
-                Some(&cfg),
-                Some("/baked/node"),
-                &FALLBACK_NODES,
-                only_usr_local
-            ),
-            Some(PathBuf::from("/usr/local/bin/node"))
-        );
-        assert_eq!(resolve_path(None, None, &FALLBACK_NODES, |_| false), None);
+        assert_eq!(c.ignored_keys, ["nodePath", "serverPath"]);
+        assert!(HostConfig::from_json(&json!({ "mcp": {} }))
+            .ignored_keys
+            .is_empty());
     }
 
     #[test]
-    fn resolve_path_tries_next_candidate_when_one_is_rejected() {
-        // Baked shim exists but fails the version check; Homebrew node works.
-        let mut tried = Vec::new();
-        let picked = resolve_path(None, Some("/shims/node"), &FALLBACK_NODES, |p| {
-            tried.push(p.to_path_buf());
-            p != Path::new("/shims/node")
-        });
-        assert_eq!(picked, Some(PathBuf::from(FALLBACK_NODES[0])));
+    fn bundled_paths_come_from_the_app_bundle() {
+        let (node, server) = bundled_paths(Path::new(
+            "/Applications/Verba.app/Contents/MacOS/verba-macos",
+        ))
+        .unwrap();
         assert_eq!(
-            tried,
-            vec![
-                PathBuf::from("/shims/node"),
-                PathBuf::from(FALLBACK_NODES[0])
-            ]
+            node,
+            Path::new("/Applications/Verba.app/Contents/MacOS/verba-mcp-node")
+        );
+        assert_eq!(
+            server,
+            Path::new("/Applications/Verba.app/Contents/Resources/verba-mcp/cli.cjs")
         );
     }
 
     #[test]
-    fn candidate_paths_keep_order_and_skip_blank_baked() {
-        let cfg = PathBuf::from("/cfg/node");
-        let mut expected = vec![cfg.clone(), PathBuf::from("/baked/node")];
-        expected.extend(FALLBACK_NODES.iter().map(PathBuf::from));
+    fn bundled_paths_are_none_outside_an_app_bundle() {
+        // `just macos-dev` runs the raw binary from target/debug.
         assert_eq!(
-            candidate_paths(Some(&cfg), Some("/baked/node"), &FALLBACK_NODES),
-            expected
+            bundled_paths(Path::new(
+                "/repo/apps/macos/src-tauri/target/debug/verba-macos"
+            )),
+            None
         );
-        assert_eq!(
-            candidate_paths(None, Some(" "), &FALLBACK_NODES).len(),
-            FALLBACK_NODES.len()
-        );
+        assert_eq!(bundled_paths(Path::new("/x/MacOS/verba-macos")), None);
+        assert_eq!(bundled_paths(Path::new("verba-macos")), None);
     }
 
     #[test]
@@ -635,7 +608,10 @@ mod tests {
 
     #[test]
     fn server_args_never_contain_a_key() {
-        let args = server_args(Path::new("/repo/packages/mcp/dist/cli.js"), 7311);
+        let args = server_args(
+            Path::new("/V.app/Contents/Resources/verba-mcp/cli.cjs"),
+            7311,
+        );
         let joined: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -643,7 +619,7 @@ mod tests {
         assert_eq!(
             joined,
             [
-                "/repo/packages/mcp/dist/cli.js",
+                "/V.app/Contents/Resources/verba-mcp/cli.cjs",
                 "--http",
                 "--port",
                 "7311",
@@ -830,10 +806,5 @@ mod tests {
             0o600
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn baked_server_path_points_at_the_mcp_package() {
-        assert!(BAKED_SERVER.ends_with("/packages/mcp/dist/cli.js"));
     }
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Entitlements of the Node runtime bundled for verba-mcp
+	     (Contents/MacOS/verba-mcp-node, VERBA-44). V8 needs JIT under Hardened
+	     Runtime; without this key node aborts at startup ("Failed to reserve
+	     virtual memory for CodeRange"). Nothing else: node receives the API
+	     keys and runs with Verba's TCC grants, so never add
+	     cs.allow-dyld-environment-variables, cs.disable-library-validation,
+	     cs.allow-unsigned-executable-memory,
+	     cs.disable-executable-page-protection or get-task-allow (the
+	     entitlements Node's own release binaries ship with; `just macos-build`
+	     refuses a bundled node that carries any of them). Keep allow-jit out of
+	     Entitlements.plist: the app itself does not need it. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+</dict>
+</plist>

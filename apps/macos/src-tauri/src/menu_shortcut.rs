@@ -61,6 +61,19 @@ const MAX_OPEN_DELAY: Duration = Duration::from_millis(500);
 /// and keeps Esc, which closes the menu, from discarding a recording.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// Any top-level menu of this process is being tracked (VERBA-47): above all
+/// the tray menu opened by a *click* on the menu-bar icon, which [`MENU_OPEN`]
+/// does not see. Set by the `NSMenu` tracking notifications, see
+/// [`install_menu_tracking_observers`].
+static MENU_TRACKING: AtomicBool = AtomicBool::new(false);
+/// [`clock_ms`] when a menu last closed (tracking ended or [`spawn_open`]
+/// returned); [`NO_PRESS`] if never.
+static MENU_CLOSED_AT: AtomicU64 = AtomicU64::new(NO_PRESS);
+/// After a menu closed, Esc still counts as a menu Esc for this long. The tap
+/// is passive (ListenOnly), so its callback may run only after the menu has
+/// already handled the very Esc that closed it.
+const ESC_GRACE_MS: u64 = 300;
+
 /// State of one press of the combination, from the first tracked modifier down
 /// to the last one up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,7 +205,102 @@ pub(crate) fn ptt_chorded() {
 /// A menu opened by Verba is open: Esc then closes the menu and must not
 /// discard a recording.
 pub(crate) fn menu_open() -> bool {
-    MENU_OPEN.load(Ordering::Relaxed)
+    // Acquire pairs with the Release store in `spawn_open`, so a reader that
+    // sees the menu closed also sees `MENU_CLOSED_AT` from that close.
+    MENU_OPEN.load(Ordering::Acquire)
+}
+
+/// Pure: Esc belongs to a menu (closes it) and must not discard a recording —
+/// a menu opened by the shortcut is open, a menu is being tracked (e.g. opened
+/// by a click), or one closed less than `grace_ms` ago.
+pub(crate) fn esc_closes_menu(
+    shortcut_open: bool,
+    tracking: bool,
+    closed_at: u64,
+    now: u64,
+    grace_ms: u64,
+) -> bool {
+    shortcut_open || tracking || (closed_at != NO_PRESS && now.saturating_sub(closed_at) < grace_ms)
+}
+
+/// [`esc_closes_menu`] for the live state; called by the event tap on Esc.
+pub(crate) fn esc_belongs_to_menu() -> bool {
+    // Order matters: the flags are loaded (Acquire) *before* `MENU_CLOSED_AT`.
+    // Each close stores `MENU_CLOSED_AT` first and clears its flag with Release,
+    // so seeing a flag cleared guarantees seeing that close's timestamp — the
+    // grace cannot be missed on a weakly ordered CPU (Apple Silicon).
+    let shortcut_open = menu_open();
+    let tracking = MENU_TRACKING.load(Ordering::Acquire);
+    let closed_at = MENU_CLOSED_AT.load(Ordering::Relaxed);
+    esc_closes_menu(shortcut_open, tracking, closed_at, clock_ms(), ESC_GRACE_MS)
+}
+
+/// Registers observers for `NSMenuDidBeginTrackingNotification` /
+/// `NSMenuDidEndTrackingNotification` (all menus of the process, filtered to
+/// top-level menus so a submenu closing does not end the tray menu). Not a
+/// menu delegate: the tray menu's delegate belongs to muda/tray-icon. Call once,
+/// on the main thread (Tauri `setup`).
+#[cfg(target_os = "macos")]
+pub(crate) fn install_menu_tracking_observers() {
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
+
+    if MainThreadMarker::new().is_none() {
+        eprintln!("[Verba] Menü-Tracking: nicht auf dem Main-Thread registriert, Esc im Tray-Menü nicht geschützt.");
+        return;
+    }
+    /// The notification is about a top-level menu (no supermenu), or its
+    /// object is not a menu at all (counted, to stay on the safe side).
+    fn top_level(note: NonNull<NSNotification>) -> bool {
+        // SAFETY: AppKit hands a valid notification to the block for its duration.
+        let note = unsafe { note.as_ref() };
+        match note.object().and_then(|o| o.downcast::<NSMenu>().ok()) {
+            // SAFETY: plain getter; called on the main thread (posting thread).
+            Some(menu) => unsafe { menu.supermenu() }.is_none(),
+            None => true,
+        }
+    }
+    let begin = RcBlock::new(|note: NonNull<NSNotification>| {
+        if top_level(note) {
+            MENU_TRACKING.store(true, Ordering::Relaxed);
+            #[cfg(debug_assertions)]
+            eprintln!("[Verba] Menü-Tracking: Beginn");
+        }
+    });
+    let end = RcBlock::new(|note: NonNull<NSNotification>| {
+        if top_level(note) {
+            // Timestamp first, then clear with Release (see `esc_belongs_to_menu`).
+            MENU_CLOSED_AT.store(clock_ms(), Ordering::Relaxed);
+            MENU_TRACKING.store(false, Ordering::Release);
+            #[cfg(debug_assertions)]
+            eprintln!("[Verba] Menü-Tracking: Ende");
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: names are AppKit's constants; `queue: None` runs the blocks
+    // synchronously on the posting (main) thread; they only touch atomics.
+    let tokens = unsafe {
+        (
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSMenuDidBeginTrackingNotification),
+                None,
+                None,
+                &begin,
+            ),
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSMenuDidEndTrackingNotification),
+                None,
+                None,
+                &end,
+            ),
+        )
+    };
+    // The observers live as long as the app; dropping the tokens would not
+    // unregister them, but keep them alive explicitly anyway.
+    std::mem::forget(tokens);
 }
 
 /// Opens the tray menu without blocking the caller. `show_menu` runs on the
@@ -232,6 +340,7 @@ fn spawn_open<R: Runtime>(app: AppHandle<R>) {
             Err(e) => eprintln!("[Verba] Tray-Menü konnte nicht geöffnet werden: {e}"),
         }
         // `show_menu` returns once the menu has closed.
+        MENU_CLOSED_AT.store(clock_ms(), Ordering::Relaxed);
         MENU_OPEN.store(false, Ordering::Release);
     });
 }
@@ -469,6 +578,23 @@ mod tests {
         assert!(ptt_spoils_combo(200, 200));
         assert!(ptt_spoils_combo(900, 200));
         assert!(!ptt_spoils_combo(120, 200));
+    }
+
+    #[test]
+    fn esc_discards_only_when_no_menu_is_or_was_just_open() {
+        let grace = 300;
+        // Nothing open, never closed: Esc cancels.
+        assert!(!esc_closes_menu(false, false, NO_PRESS, 10_000, grace));
+        // Menu opened by the shortcut.
+        assert!(esc_closes_menu(true, false, NO_PRESS, 10_000, grace));
+        // Menu opened by a click (only the tracking notification sees it).
+        assert!(esc_closes_menu(false, true, NO_PRESS, 10_000, grace));
+        // Closed just now (the tap saw the closing Esc late) and within the grace.
+        assert!(esc_closes_menu(false, false, 10_000, 10_000, grace));
+        assert!(esc_closes_menu(false, false, 10_000, 10_299, grace));
+        // After the grace: Esc cancels again.
+        assert!(!esc_closes_menu(false, false, 10_000, 10_300, grace));
+        assert!(!esc_closes_menu(false, false, 10_000, 60_000, grace));
     }
 
     #[test]

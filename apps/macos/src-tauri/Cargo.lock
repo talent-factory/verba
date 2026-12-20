@@ -1320,6 +1320,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -5043,6 +5044,7 @@ dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",
  "cpal",
+ "futures-channel",
  "futures-util",
  "hound",
  "keyring",

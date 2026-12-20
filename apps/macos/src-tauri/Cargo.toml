@@ -87,3 +87,6 @@ core-foundation-010 = { package = "core-foundation", version = "0.10" }
 # streaming.rs test: rustls resolves exactly one crypto provider (no features
 # added here, so the test sees the same provider set as the app).
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+# streaming.rs session-loop tests: a socket from channels, paused time.
+futures-channel = { version = "0.3", features = ["sink"] }
+tokio = { version = "1", features = ["test-util"] }

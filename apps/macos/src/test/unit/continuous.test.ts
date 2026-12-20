@@ -309,4 +309,87 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await stopping;
 		assert.strictEqual(invoke.withArgs('continuous_start').callCount, 1);
 	});
+
+	// -- review round: stalls, lost text, isolation ------------------------------
+
+	test('a stop reply that never comes is bounded; the native session is cancelled best effort', async () => {
+		const { deps, invoke, s } = await started();
+		invoke.withArgs('continuous_stop').returns(never());
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.calledWith(deps.setDictationActive, false);
+		sinon.assert.calledOnce(deps.notifier.error);
+		assert.match(String(deps.notifier.error.firstCall.args[0]), /no reply from the session/);
+		sinon.assert.calledWith(invoke, 'continuous_cancel');
+	});
+
+	test('an utterance queued while the session ends is still inserted before idle', async () => {
+		const { deps, invoke, s, pasted } = await started();
+		let release!: () => void;
+		deps.cleanup.process.onFirstCall().callsFake(() => new Promise<string>((r) => { release = () => r('clean(eins)'); }));
+		s.handleUtterance(utterance(0, 'eins'));
+		invoke.withArgs('continuous_stop').callsFake(async () => {
+			setTimeout(() => { s.handleUtterance(utterance(1, 'zwei')); release(); }, 5);
+			return summary({ utterances: 1 }); // the second arrives anyway
+		});
+		await s.toggle();
+		assert.deepStrictEqual(pasted, ['clean(eins)', ' clean(zwei)']);
+		assert.strictEqual(s.isActive(), false);
+	});
+
+	test('a failed clipboard write never claims the text is on the clipboard', async () => {
+		const { deps, invoke, s } = await started();
+		deps.frontmostPid.resolves(99);
+		invoke.withArgs('continuous_hold_text').rejects(new Error('arboard'));
+		s.handleUtterance(utterance(0, 'eins'));
+		await s.toggle();
+		sinon.assert.notCalled(deps.notifier.warn);
+		sinon.assert.calledOnce(deps.notifier.error);
+		assert.match(String(deps.notifier.error.firstCall.args[0]), /clean\(eins\)/);
+		sinon.assert.neverCalledWith(deps.ui.flash, HUD_MESSAGES.continuousHeld);
+	});
+
+	test('utterances the summary counts but that never arrive are reported', async () => {
+		const { deps, invoke, s } = await started();
+		invoke.withArgs('continuous_stop').callsFake(async () => summary({ utterances: 2 }));
+		s.handleUtterance(utterance(0, 'eins'));
+		await s.toggle();
+		sinon.assert.calledOnce(deps.notifier.warn);
+		assert.match(String(deps.notifier.warn.firstCall.args[0]), /1 utterance/);
+	});
+
+	test('the Accessibility onboarding never holds up the session end', async () => {
+		const { deps, s, invoke } = await started();
+		deps.delivery.hasAccessibility.resolves(false);
+		deps.ui.showAccessibilityOnboarding.returns(never());
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await s.toggle();
+		assert.strictEqual(s.isActive(), false);
+		sinon.assert.calledOnce(deps.ui.showAccessibilityOnboarding);
+		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
+		assert.deepStrictEqual(held, [{ text: 'clean(eins)' }, { text: 'clean(eins) clean(zwei)' }]);
+		assert.strictEqual((deps.history.record.firstCall.args[0] as HistoryEntryInput).delivery, 'shown');
+	});
+
+	test('a refused key that cannot be forgotten says so instead of the raw sentinel', async () => {
+		const made = createDeps();
+		made.invoke.withArgs('continuous_start').callsFake(() => Promise.reject('deepgram_unauthorized'));
+		made.deps.rejectApiKey.rejects(new Error('keychain locked'));
+		await session(made.deps).toggle();
+		const msg = String(made.deps.notifier.error.firstCall.args[0]);
+		assert.doesNotMatch(msg, /deepgram_unauthorized/);
+		assert.match(msg, /keychain locked/);
+	});
+
+	test('a failing frontmost-app read is reported as such and nothing starts', async () => {
+		const made = createDeps();
+		made.deps.frontmostPid.rejects(new Error('ipc down'));
+		const s = session(made.deps);
+		await s.toggle();
+		sinon.assert.notCalled(made.deps.notifier.warn);
+		assert.match(String(made.deps.notifier.error.firstCall.args[0]), /ipc down/);
+		sinon.assert.neverCalledWith(made.invoke, 'continuous_start');
+		assert.strictEqual(s.isActive(), false);
+	});
 });

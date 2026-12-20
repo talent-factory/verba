@@ -4,7 +4,7 @@ import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } fro
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import { t } from './i18n';
 
-/** Same value as `DEEPGRAM_UNAUTHORIZED` in `streaming.rs` / `transcribe.rs`. */
+/** Same value as `DEEPGRAM_UNAUTHORIZED` in `streaming.rs` / `transcribe.rs` (a Rust test checks it). */
 const UNAUTHORIZED_SENTINEL = 'deepgram_unauthorized';
 
 /** `continuous:utterance` from `streaming.rs`. */
@@ -82,8 +82,8 @@ type Phase = 'idle' | 'starting' | 'running' | 'ending';
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
 const DEFAULT_KEY_PREP_TIMEOUT_MS = 120_000;
 const DEFAULT_IO_TIMEOUT_MS = 2000;
-/** Rust bounds stop/cancel to 10 s; a little more here. */
-const DEFAULT_END_TIMEOUT_MS = 12_000;
+/** Rust answers stop/cancel within 12 s (`COMMAND_TIMEOUT`); a little more here. */
+const DEFAULT_END_TIMEOUT_MS = 15_000;
 const DEFAULT_UTTERANCE_WAIT_MS = 2000;
 
 /**
@@ -107,19 +107,10 @@ const DEFAULT_UTTERANCE_WAIT_MS = 2000;
  */
 export class ContinuousSession {
 	private phase: Phase = 'idle';
-	private sessionId: number | null = null;
-	private targetPid: number | null = null;
+	/** The current session's state; work of an earlier session keeps its own object. */
+	private run: Run = newRun();
 	/** Stop/Esc arrived while the session was still starting. */
 	private pendingEnd: 'stop' | 'cancel' | null = null;
-	private cleanupReady = true;
-	private cleanupWarned = false;
-	private accessibilityShown = false;
-	/** Processing chain: one utterance after another. */
-	private queue: Promise<void> = Promise.resolve();
-	private received = 0;
-	private inserted = 0;
-	/** Utterances on the clipboard instead of inserted, since the last insert. */
-	private held: string[] = [];
 	/** Events that arrived before `continuous_start` returned the session id. */
 	private early: { utterances: UtteranceEvent[]; ended: SessionSummary[] } = { utterances: [], ended: [] };
 	private endWaiter: ((s: SessionSummary) => void) | null = null;
@@ -161,12 +152,21 @@ export class ContinuousSession {
 
 	/** `continuous:utterance`. */
 	handleUtterance(e: UtteranceEvent): void {
-		if (this.phase === 'starting' && this.sessionId === null) { this.early.utterances.push(e); return; }
-		if (this.sessionId === null || e.sessionId !== this.sessionId) { return; }
-		this.received++;
-		this.queue = this.queue
-			.then(() => this.processUtterance(e))
-			.catch((err: unknown) => console.warn(`[Verba] continuous: utterance ${e.index} failed: ${errText(err)}`));
+		const run = this.run;
+		if (this.phase === 'starting' && run.id === null) { this.early.utterances.push(e); return; }
+		if (run.id === null || e.sessionId !== run.id) {
+			if (run.id === null && this.phase === 'idle') {
+				console.warn(`[Verba] continuous: utterance ${e.index} of session ${e.sessionId} arrived after its end`);
+			}
+			return;
+		}
+		run.received++;
+		run.queue = run.queue
+			.then(() => this.processUtterance(run, e))
+			.catch((err: unknown) => {
+				console.warn(`[Verba] continuous: utterance ${e.index} failed: ${errText(err)}`);
+				this.deps.notifier.error(t('notify.deliveryFailed', { error: errText(err) }));
+			});
 		const waiters = this.utteranceWaiters;
 		this.utteranceWaiters = [];
 		for (const w of waiters) { w(); }
@@ -174,8 +174,8 @@ export class ContinuousSession {
 
 	/** `continuous:ended`: the reply to stop/cancel, or Deepgram/the network ended it. */
 	handleEnded(s: SessionSummary): void {
-		if (this.phase === 'starting' && this.sessionId === null) { this.early.ended.push(s); return; }
-		if (this.sessionId === null || s.sessionId !== this.sessionId) { return; }
+		if (this.phase === 'starting' && this.run.id === null) { this.early.ended.push(s); return; }
+		if (this.run.id === null || s.sessionId !== this.run.id) { return; }
 		if (this.endWaiter) {
 			this.endWaiter(s);
 		} else if (this.phase === 'running') {
@@ -200,16 +200,18 @@ export class ContinuousSession {
 		}
 		this.phase = 'starting';
 		this.reset();
+		const run = this.run;
 		this.deps.setDictationActive?.(true);
 		try {
-			// Verba in front (`null`) has no app to insert into.
-			const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app').catch(() => null);
+			// Verba in front (`null`) has no app to insert into; a failed read is
+			// reported as such (catch below), not as "Verba in front".
+			const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app');
 			if (pid === null) {
 				this.deps.notifier.warn(t('notify.continuousNoTarget'));
 				this.abortStart();
 				return;
 			}
-			this.targetPid = pid;
+			run.targetPid = pid;
 			// A key prompt below hands focus back to this app (VERBA-40/41).
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] continuous: could not capture the key-prompt target app: ${errText(err)}`);
@@ -221,7 +223,7 @@ export class ContinuousSession {
 				try {
 					await this.withKeyPrep((signal) => prepareCleanup.call(this.deps.cleanup, signal));
 				} catch (err) {
-					this.cleanupReady = false;
+					run.cleanupReady = false;
 					this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
 				}
 			}
@@ -235,7 +237,7 @@ export class ContinuousSession {
 				keyterms: this.deps.keyterms(),
 				language: this.deps.language(),
 			});
-			this.sessionId = id;
+			run.id = id;
 			this.phase = 'running';
 			this.deps.ui.showContinuous();
 			this.deps.notifier.info(t('notify.continuousStarted'));
@@ -249,7 +251,10 @@ export class ContinuousSession {
 		} catch (err) {
 			let message = errText(err);
 			if (message === UNAUTHORIZED_SENTINEL) {
-				message = await this.deps.rejectApiKey().catch(() => message);
+				message = await this.deps.rejectApiKey().catch((e: unknown) => {
+					console.warn(`[Verba] continuous: could not forget the refused Deepgram key: ${errText(e)}`);
+					return t('error.keychainDelete', { error: errText(e) });
+				});
 			}
 			this.deps.notifier.error(t('notify.continuousFailed', { error: message }));
 			this.abortStart();
@@ -257,16 +262,9 @@ export class ContinuousSession {
 	}
 
 	private reset(): void {
-		this.sessionId = null;
-		this.targetPid = null;
+		this.run = newRun();
 		this.pendingEnd = null;
-		this.cleanupReady = true;
-		this.cleanupWarned = false;
-		this.received = 0;
-		this.inserted = 0;
-		this.held = [];
 		this.early = { utterances: [], ended: [] };
-		this.queue = Promise.resolve();
 	}
 
 	private abortStart(): void {
@@ -281,11 +279,23 @@ export class ContinuousSession {
 		const ended = new Promise<SessionSummary>((resolve) => { this.endWaiter = resolve; });
 		let summary: SessionSummary | null = null;
 		try {
-			summary = await this.deps.invoke<SessionSummary>(kind === 'stop' ? 'continuous_stop' : 'continuous_cancel');
+			// Bounded: a reply that never comes must not keep the session (and
+			// with it every dictation input) in `ending`.
+			summary = await withTimeout(
+				Promise.resolve(this.deps.invoke<SessionSummary>(kind === 'stop' ? 'continuous_stop' : 'continuous_cancel')),
+				this.endTimeoutMs,
+				`continuous ${kind}`,
+			);
 		} catch (err) {
 			// E.g. the session ended on its own just now: its `continuous:ended` tells.
 			console.warn(`[Verba] continuous: ${kind} failed: ${errText(err)}`);
 			summary = await withTimeout(ended, this.endTimeoutMs, 'waiting for the session end').catch(() => null);
+		}
+		if (!summary) {
+			// Best effort: an orphaned native session would hold the microphone.
+			Promise.resolve(this.deps.invoke('continuous_cancel')).catch((err: unknown) => {
+				console.warn(`[Verba] continuous: cancel after a missing reply failed: ${errText(err)}`);
+			});
 		}
 		await this.finish(summary, kind);
 	}
@@ -294,8 +304,14 @@ export class ContinuousSession {
 	private async finish(summary: SessionSummary | null, kind: 'stop' | 'cancel' | null): Promise<void> {
 		this.phase = 'ending';
 		this.endWaiter = null;
-		if (summary) { await this.waitForUtterances(summary.utterances); }
-		await this.queue;
+		const run = this.run;
+		if (summary) { await this.waitForUtterances(run, summary.utterances); }
+		// Also what was queued while waiting (a late event extends the chain).
+		let drained: Promise<void>;
+		do {
+			drained = run.queue;
+			await drained;
+		} while (drained !== run.queue);
 		if (summary && summary.audioSec > 0) {
 			try {
 				this.deps.costs?.trackDeepgram(summary.audioSec);
@@ -306,14 +322,17 @@ export class ContinuousSession {
 		if (summary?.reason === 'error') {
 			this.deps.notifier.error(t('notify.continuousError', { error: summary.error ?? '?' }));
 		} else if (!summary) {
-			this.deps.notifier.error(t('notify.continuousError', { error: 'no reply from the session' }));
+			this.deps.notifier.error(t('notify.continuousError', { error: t('error.continuousNoReply') }));
 		} else {
-			this.deps.notifier.info(t('notify.continuousEnded', { count: this.received }));
+			this.deps.notifier.info(t('notify.continuousEnded', { count: run.received }));
+		}
+		if (summary && run.received < summary.utterances) {
+			this.deps.notifier.warn(t('notify.continuousLost', { count: summary.utterances - run.received }));
 		}
 		this.phase = 'idle';
-		this.sessionId = null;
+		run.id = null;
 		this.deps.setDictationActive?.(false);
-		if (this.held.length > 0) {
+		if (run.heldOnClipboard) {
 			this.deps.ui.flash(HUD_MESSAGES.continuousHeld);
 		} else if (kind === 'cancel') {
 			this.deps.ui.flash(HUD_MESSAGES.cancelled);
@@ -325,12 +344,12 @@ export class ContinuousSession {
 	}
 
 	/** Bounded: until `n` utterances of this session have arrived. */
-	private async waitForUtterances(n: number): Promise<void> {
+	private async waitForUtterances(run: Run, n: number): Promise<void> {
 		const deadline = Date.now() + this.utteranceWaitMs;
-		while (this.received < n) {
+		while (run.received < n) {
 			const left = deadline - Date.now();
 			if (left <= 0) {
-				console.warn(`[Verba] continuous: ${n - this.received} utterance(s) never arrived`);
+				console.warn(`[Verba] continuous: ${n - run.received} utterance(s) never arrived`);
 				return;
 			}
 			await new Promise<void>((resolve) => {
@@ -340,12 +359,12 @@ export class ContinuousSession {
 		}
 	}
 
-	private async processUtterance(e: UtteranceEvent): Promise<void> {
+	private async processUtterance(run: Run, e: UtteranceEvent): Promise<void> {
 		const raw = e.text;
 		let text = raw;
-		let status: CleanupStatus = this.cleanupReady ? 'cleaned' : 'skipped';
+		let status: CleanupStatus = run.cleanupReady ? 'cleaned' : 'skipped';
 		const meta: CleanupMeta = {};
-		if (this.cleanupReady) {
+		if (run.cleanupReady) {
 			try {
 				text = await withAbortTimeout(
 					(signal) => this.deps.cleanup.process(raw, { detectedLanguage: e.detectedLanguage }, signal, meta),
@@ -354,8 +373,8 @@ export class ContinuousSession {
 			} catch (err) {
 				status = 'raw-fallback';
 				// Once per session: a stalled Claude would otherwise warn on every utterance.
-				if (!this.cleanupWarned) {
-					this.cleanupWarned = true;
+				if (!run.cleanupWarned) {
+					run.cleanupWarned = true;
 					this.deps.notifier.warn(err instanceof TimeoutError
 						? t('notify.cleanupTimeout', { ms: this.cleanupTimeoutMs })
 						: t('notify.cleanupSkipped', { error: errText(err) }));
@@ -364,7 +383,7 @@ export class ContinuousSession {
 		}
 		this.trackClaudeCost(meta);
 		const target = await this.readTarget();
-		const delivery = await this.place(text);
+		const delivery = await this.place(run, text);
 		// Secure Input (now or at the paste) often means a password field: no entry.
 		if (delivery !== null && target !== null && !target.secureInput) {
 			await this.record({
@@ -386,13 +405,16 @@ export class ContinuousSession {
 	 * Inserts into the target app, or holds the text on the clipboard. Returns
 	 * the history outcome, `null` when Secure Input blocked the paste.
 	 */
-	private async place(text: string): Promise<HistoryDelivery | null> {
-		const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app').catch(() => null);
-		if (pid === null || pid !== this.targetPid) {
-			await this.hold(text);
+	private async place(run: Run, text: string): Promise<HistoryDelivery | null> {
+		const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app').catch((err: unknown) => {
+			console.warn(`[Verba] continuous: ${errText(err)} — holding the text`);
+			return null;
+		});
+		if (pid === null || pid !== run.targetPid) {
+			await this.hold(run, text);
 			return 'failed';
 		}
-		const separated = this.inserted > 0 ? ` ${text}` : text;
+		const separated = run.inserted > 0 ? ` ${text}` : text;
 		try {
 			const outcome = await deliver(separated, 'insert', this.deps.delivery);
 			switch (outcome) {
@@ -400,45 +422,58 @@ export class ContinuousSession {
 				case 'pasted-no-submit':
 				case 'not-submitted':
 				case 'herdr':
-					this.inserted++;
-					this.held = [];
+					run.inserted++;
+					run.held = [];
+					run.heldOnClipboard = false;
 					return outcome === 'herdr' ? 'herdr' : outcome === 'not-submitted' ? 'not-submitted' : 'pasted';
 				case 'secure-input':
-					await this.hold(text);
+					await this.hold(run, text);
 					this.deps.notifier.warn(t('notify.secureInput'));
 					return null;
 				case 'needs-accessibility':
-					await this.hold(text);
-					if (!this.accessibilityShown) {
-						this.accessibilityShown = true;
-						await this.deps.ui.showAccessibilityOnboarding(() => this.deps.invoke('open_accessibility_settings'));
+					await this.hold(run, text);
+					if (!run.accessibilityShown) {
+						run.accessibilityShown = true;
+						// Not awaited: the window stays until dismissed, and the queue (and
+						// with it the end of the session) must not wait for that.
+						this.deps.ui.showAccessibilityOnboarding(() => this.deps.invoke('open_accessibility_settings'))
+							.catch((err: unknown) => console.warn(`[Verba] continuous: onboarding failed: ${errText(err)}`));
 					}
 					return 'shown';
 				case 'focus-changed':
-					await this.hold(text);
+					await this.hold(run, text);
 					return 'failed';
 			}
 		} catch (err) {
 			this.deps.notifier.error(t('notify.deliveryFailed', { error: errText(err) }));
-			await this.hold(text);
+			await this.hold(run, text);
 			return 'failed';
 		}
 	}
 
 	/** Puts every utterance not inserted since the last insert on the clipboard. */
-	private async hold(text: string): Promise<void> {
-		this.held.push(text);
+	private async hold(run: Run, text: string): Promise<void> {
+		run.held.push(text);
 		try {
 			await withTimeout(
-				Promise.resolve(this.deps.invoke('continuous_hold_text', { text: this.held.join(' ') })),
+				Promise.resolve(this.deps.invoke('continuous_hold_text', { text: run.held.join(' ') })),
 				this.ioTimeoutMs,
 				'writing the clipboard',
 			);
 		} catch (err) {
+			// Never claim "on the clipboard" when it is not: the text goes into the
+			// notification instead (and stays in the held list for the next write).
 			console.warn(`[Verba] continuous: ${errText(err)}`);
+			this.deps.notifier.error(t('notify.continuousHoldFailed', { text: run.held.join(' ') }));
+			run.heldOnClipboard = false;
+			return;
 		}
-		if (this.held.length === 1) { this.deps.notifier.warn(t('notify.continuousHeld')); }
-		if (this.phase === 'running') { this.deps.ui.flash(HUD_MESSAGES.continuousHeld); }
+		run.heldOnClipboard = true;
+		if (!run.heldWarned) {
+			run.heldWarned = true;
+			this.deps.notifier.warn(t('notify.continuousHeld'));
+		}
+		if (this.phase === 'running' && run === this.run) { this.deps.ui.flash(HUD_MESSAGES.continuousHeld); }
 	}
 
 	private async readTarget(): Promise<TargetApp | null> {
@@ -477,6 +512,31 @@ export class ContinuousSession {
 	private withKeyPrep<T>(prepare: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		return withAbortTimeout(prepare, this.keyPrepTimeoutMs);
 	}
+}
+
+/** State of one session. Queued work keeps a reference to its own run. */
+interface Run {
+	id: number | null;
+	targetPid: number | null;
+	cleanupReady: boolean;
+	cleanupWarned: boolean;
+	accessibilityShown: boolean;
+	heldWarned: boolean;
+	/** Processing chain: one utterance after another. */
+	queue: Promise<void>;
+	received: number;
+	inserted: number;
+	/** Utterances on the clipboard instead of inserted, since the last insert. */
+	held: string[];
+	/** The last write of `held` to the clipboard succeeded. */
+	heldOnClipboard: boolean;
+}
+
+function newRun(): Run {
+	return {
+		id: null, targetPid: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
+		heldWarned: false, queue: Promise.resolve(), received: 0, inserted: 0, held: [], heldOnClipboard: false,
+	};
 }
 
 class TimeoutError extends Error {

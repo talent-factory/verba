@@ -25,14 +25,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -46,16 +47,20 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound for the capture thread to open the microphone.
 const CAPTURE_READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound for one socket write: a stalled network must end the session, not hang it.
-const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// After `CloseStream`: how long Deepgram may take for its last results.
-const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+const SEND_TIMEOUT: Duration = Duration::from_secs(4);
+/// The whole Stop path (rest of the audio, `CloseStream`, Deepgram's last
+/// results). With an audio write in flight when Stop arrives (≤ SEND_TIMEOUT)
+/// and the bounded close it stays inside COMMAND_TIMEOUT, so the reply — after
+/// every utterance was emitted — reaches the frontend while it still waits.
+const STOP_BUDGET: Duration = Duration::from_secs(5);
 /// After a cancel: how long to wait for the socket to close (results are ignored).
 const CANCEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Bound for `continuous_stop`/`continuous_cancel` to get the session's summary.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-/// Deepgram closes a socket that gets no data for ~10 s; a KeepAlive covers a
-/// microphone that delivers nothing for a while.
-const KEEPALIVE_AFTER: Duration = Duration::from_secs(4);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
+/// cpal delivers buffers continuously, silence included. None for this long
+/// means the microphone is gone (unplugged, AirPods off): the session ends with
+/// a message instead of looking alive while nothing is transcribed.
+const MIC_SILENT_AFTER: Duration = Duration::from_secs(3);
 
 /// Same value as `DEEPGRAM_UNAUTHORIZED` in `transcribe.rs` and
 /// `UNAUTHORIZED_SENTINEL` in `deepgramTauriProvider.ts`: the frontend clears
@@ -130,7 +135,11 @@ struct UtterancePayload {
 /// Builds the live URL. Same model and formatting as the pre-recorded call and
 /// the VS Code stream: `utterance_end_ms` segments on a 1.5 s pause, the audio
 /// is 16-bit mono at the device rate (no resampling).
-pub(crate) fn build_url(language: &str, keyterms: &[String], sample_rate: u32) -> Result<String, String> {
+pub(crate) fn build_url(
+    language: &str,
+    keyterms: &[String],
+    sample_rate: u32,
+) -> Result<String, String> {
     let mut params: Vec<(&str, String)> = vec![
         ("model", "nova-3".into()),
         ("language", language.into()),
@@ -152,7 +161,11 @@ pub(crate) fn build_url(language: &str, keyterms: &[String], sample_rate: u32) -
 }
 
 /// Interleaved samples (any channel count) → 16-bit mono, by averaging each frame.
-pub(crate) fn to_mono_i16<T: Copy>(data: &[T], channels: usize, to_f32: impl Fn(T) -> f32) -> Vec<i16> {
+pub(crate) fn to_mono_i16<T: Copy>(
+    data: &[T],
+    channels: usize,
+    to_f32: impl Fn(T) -> f32,
+) -> Vec<i16> {
     data.chunks(channels.max(1))
         .map(|frame| {
             let sum: f32 = frame.iter().map(|&s| to_f32(s)).sum();
@@ -171,12 +184,12 @@ pub(crate) struct Utterance {
 }
 
 /// Collects `is_final` results into utterances, ended by `UtteranceEnd` (as
-/// the VS Code recorder does). Never emits the same text twice in a row.
+/// the VS Code recorder does). The pending text is cleared on every flush, so
+/// nothing is emitted twice; a sentence really said twice is kept.
 #[derive(Default)]
 pub(crate) struct Segmenter {
     pending: String,
     language: Option<String>,
-    last_emitted: String,
     next_index: u32,
 }
 
@@ -219,13 +232,16 @@ impl Segmenter {
     pub(crate) fn flush(&mut self) -> Option<Utterance> {
         let text = std::mem::take(&mut self.pending);
         let detected_language = self.language.take();
-        if text.is_empty() || text == self.last_emitted {
+        if text.is_empty() {
             return None;
         }
-        self.last_emitted = text.clone();
         let index = self.next_index;
         self.next_index += 1;
-        Some(Utterance { index, text, detected_language })
+        Some(Utterance {
+            index,
+            text,
+            detected_language,
+        })
     }
 
     /// Drops the utterance in progress (Esc).
@@ -238,14 +254,24 @@ impl Segmenter {
 /// User-facing text for a failed connect; 401/403 become the sentinel.
 fn connect_error_message(e: &WsError) -> String {
     match e {
-        WsError::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) => DEEPGRAM_UNAUTHORIZED.to_string(),
+        WsError::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) => {
+            DEEPGRAM_UNAUTHORIZED.to_string()
+        }
         WsError::Http(resp) => {
             let body = resp
                 .body()
                 .as_ref()
-                .map(|b| String::from_utf8_lossy(b).chars().take(300).collect::<String>())
+                .map(|b| {
+                    String::from_utf8_lossy(b)
+                        .chars()
+                        .take(300)
+                        .collect::<String>()
+                })
                 .unwrap_or_default();
-            format!("Deepgram refused the live connection ({}): {body}", resp.status().as_u16())
+            format!(
+                "Deepgram refused the live connection ({}): {body}",
+                resp.status().as_u16()
+            )
         }
         WsError::Io(io) => format!("Deepgram could not be reached: {io}"),
         other => format!("Deepgram live connection failed: {other}"),
@@ -280,6 +306,7 @@ fn build_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     tx: mpsc::UnboundedSender<Vec<i16>>,
+    err_tx: mpsc::UnboundedSender<String>,
     muted: Arc<AtomicBool>,
     to_f32: fn(T) -> f32,
 ) -> Result<cpal::Stream, String>
@@ -296,7 +323,11 @@ where
                 }
                 let _ = tx.send(to_mono_i16(data, channels, to_f32));
             },
-            |err| eprintln!("[Verba] continuous audio stream error: {err}"),
+            // Ends the session with a message (a lost device must not look alive).
+            move |err| {
+                eprintln!("[Verba] continuous audio stream error: {err}");
+                let _ = err_tx.send(err.to_string());
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -304,7 +335,10 @@ where
 
 /// Opens the default microphone on its own thread. Returns once it records
 /// (with the device's sample rate) or failed. Blocking: call off the async runtime.
-fn spawn_capture(tx: mpsc::UnboundedSender<Vec<i16>>) -> Result<(Capture, u32), String> {
+fn spawn_capture(
+    tx: mpsc::UnboundedSender<Vec<i16>>,
+    err_tx: mpsc::UnboundedSender<String>,
+) -> Result<(Capture, u32), String> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
     let muted = Arc::new(AtomicBool::new(false));
@@ -319,11 +353,19 @@ fn spawn_capture(tx: mpsc::UnboundedSender<Vec<i16>>) -> Result<(Capture, u32), 
             let format = supported.sample_format();
             let config: cpal::StreamConfig = supported.into();
             let stream = match format {
-                SampleFormat::I16 => build_stream::<i16>(&device, &config, tx, thread_muted, |s| s as f32 / 32768.0),
-                SampleFormat::U16 => {
-                    build_stream::<u16>(&device, &config, tx, thread_muted, |s| (s as f32 - 32768.0) / 32768.0)
+                SampleFormat::I16 => {
+                    build_stream::<i16>(&device, &config, tx, err_tx, thread_muted, |s| {
+                        s as f32 / 32768.0
+                    })
                 }
-                SampleFormat::F32 => build_stream::<f32>(&device, &config, tx, thread_muted, |s| s),
+                SampleFormat::U16 => {
+                    build_stream::<u16>(&device, &config, tx, err_tx, thread_muted, |s| {
+                        (s as f32 - 32768.0) / 32768.0
+                    })
+                }
+                SampleFormat::F32 => {
+                    build_stream::<f32>(&device, &config, tx, err_tx, thread_muted, |s| s)
+                }
                 other => Err(format!("Unsupported sample format: {other:?}")),
             }?;
             stream.play().map_err(|e| e.to_string())?;
@@ -358,6 +400,18 @@ fn spawn_capture(tx: mpsc::UnboundedSender<Vec<i16>>) -> Result<(Capture, u32), 
 /// Releases the microphone reservation unless the session took it over.
 struct Reservation(bool);
 
+/// Takes the microphone for a session: refused while a single-shot recording
+/// runs (`capture_busy`, read under the `CaptureState` lock) or a session does.
+fn reserve(capture_busy: bool) -> Result<Reservation, String> {
+    if capture_busy {
+        return Err("A recording is already in progress.".into());
+    }
+    if SESSION_ACTIVE.swap(true, Ordering::SeqCst) {
+        return Err("Continuous dictation is already running.".into());
+    }
+    Ok(Reservation(true))
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.0 {
@@ -379,30 +433,34 @@ pub async fn continuous_start(
     // Reserve the microphone under the single-shot capture lock (see `session_running`).
     let mut reservation = {
         let capture = app.state::<CaptureState>();
-        let guard = capture.0.lock().map_err(|_| "capture state poisoned".to_string())?;
-        if guard.is_some() {
-            return Err("A recording is already in progress.".into());
-        }
-        if SESSION_ACTIVE.swap(true, Ordering::SeqCst) {
-            return Err("Continuous dictation is already running.".into());
-        }
-        Reservation(true)
+        let guard = capture
+            .0
+            .lock()
+            .map_err(|_| "capture state poisoned".to_string())?;
+        reserve(guard.is_some())?
     };
 
     let (audio_tx, audio_rx) = mpsc::unbounded_channel::<Vec<i16>>();
-    let (capture, sample_rate) = tauri::async_runtime::spawn_blocking(move || spawn_capture(audio_tx))
-        .await
-        .map_err(|e| format!("capture thread failed: {e}"))??;
+    let (mic_err_tx, mic_err_rx) = mpsc::unbounded_channel::<String>();
+    let (capture, sample_rate) =
+        tauri::async_runtime::spawn_blocking(move || spawn_capture(audio_tx, mic_err_tx))
+            .await
+            .map_err(|e| format!("capture thread failed: {e}"))??;
 
     let url = build_url(&language, &keyterms, sample_rate)?;
     let mut request = url.into_client_request().map_err(|e| e.to_string())?;
-    let auth = HeaderValue::from_str(&format!("Token {api_key}")).map_err(|_| "invalid Deepgram API key".to_string())?;
+    let auth = HeaderValue::from_str(&format!("Token {api_key}"))
+        .map_err(|_| "invalid Deepgram API key".to_string())?;
     request.headers_mut().insert("Authorization", auth);
 
-    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request)).await {
+    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
+        .await
+    {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(e)) => return Err(connect_error_message(&e)),
-        Err(_) => return Err("Deepgram live connection timed out — check your network connection".into()),
+        Err(_) => {
+            return Err("Deepgram live connection timed out — check your network connection".into())
+        }
     };
     // (`capture` is dropped on the error returns above, which stops it.)
 
@@ -410,19 +468,39 @@ pub async fn continuous_start(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
     {
         let state = app.state::<ContinuousState>();
-        let mut guard = state.0.lock().map_err(|_| "continuous state poisoned".to_string())?;
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "continuous state poisoned".to_string())?;
         *guard = Some(Control { id, cmd_tx });
     }
     reservation.0 = false; // the session task releases it when it ends
-    // Tray label "end continuous dictation". Off this reply: a menu the user
-    // holds open would otherwise delay it.
+                           // Tray label "end continuous dictation". Off this reply: a menu the user
+                           // holds open would otherwise delay it.
     let menu_app = app.clone();
     std::thread::spawn(move || {
         crate::menu::rebuild_menu(&menu_app);
     });
     let task_app = app.clone();
+    let emit_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let summary = run_session(&task_app, id, ws, audio_rx, capture, cmd_rx, sample_rate).await;
+        let (sink, stream) = ws.split();
+        let channels = Channels {
+            audio_rx,
+            mic_err_rx,
+            cmd_rx,
+        };
+        let emit = move |u: Utterance| emit_utterance(&emit_app, id, u);
+        let summary = run_session(
+            id,
+            sink,
+            stream,
+            channels,
+            move || capture.stop(),
+            sample_rate,
+            emit,
+        )
+        .await;
         end_session(&task_app, id, summary);
     });
     Ok(id)
@@ -440,12 +518,20 @@ pub async fn continuous_cancel(app: AppHandle) -> Result<Summary, String> {
     send_command(&app, Command::Cancel).await
 }
 
-async fn send_command(app: &AppHandle, make: fn(oneshot::Sender<Summary>) -> Command) -> Result<Summary, String> {
+async fn send_command(
+    app: &AppHandle,
+    make: fn(oneshot::Sender<Summary>) -> Command,
+) -> Result<Summary, String> {
     let (reply_tx, reply_rx) = oneshot::channel();
     {
         let state = app.state::<ContinuousState>();
-        let guard = state.0.lock().map_err(|_| "continuous state poisoned".to_string())?;
-        let control = guard.as_ref().ok_or_else(|| "No continuous dictation is running.".to_string())?;
+        let guard = state
+            .0
+            .lock()
+            .map_err(|_| "continuous state poisoned".to_string())?;
+        let control = guard
+            .as_ref()
+            .ok_or_else(|| "No continuous dictation is running.".to_string())?;
         control
             .cmd_tx
             .send(make(reply_tx))
@@ -458,15 +544,42 @@ async fn send_command(app: &AppHandle, make: fn(oneshot::Sender<Summary>) -> Com
     }
 }
 
+/// Removes the session's control, unless a newer session holds the slot.
+fn clear_if_current(slot: &mut Option<Control>, id: u64) {
+    if slot.as_ref().is_some_and(|c| c.id == id) {
+        *slot = None;
+    }
+}
+
 fn end_session(app: &AppHandle, id: u64, summary: Summary) {
     if let Ok(mut guard) = app.state::<ContinuousState>().0.lock() {
-        if guard.as_ref().is_some_and(|c| c.id == id) {
-            *guard = None;
-        }
+        clear_if_current(&mut guard, id);
     }
     SESSION_ACTIVE.store(false, Ordering::SeqCst);
-    let _ = app.emit("continuous:ended", summary);
-    crate::menu::rebuild_menu(app);
+    if let Err(e) = app.emit("continuous:ended", summary) {
+        eprintln!("[Verba] continuous: could not emit the session end: {e}");
+    }
+    let menu_app = app.clone();
+    std::thread::spawn(move || {
+        crate::menu::rebuild_menu(&menu_app);
+    });
+}
+
+fn emit_utterance(app: &AppHandle, session_id: u64, u: Utterance) {
+    let Utterance {
+        index,
+        text,
+        detected_language,
+    } = u;
+    let payload = UtterancePayload {
+        session_id,
+        index,
+        text,
+        detected_language,
+    };
+    if let Err(e) = app.emit("continuous:utterance", payload) {
+        eprintln!("[Verba] continuous: could not emit utterance {index}: {e}");
+    }
 }
 
 /// Puts text on the clipboard without pasting it (and without restoring the
@@ -483,79 +596,83 @@ pub fn continuous_hold_text(text: String) -> Result<(), String> {
 // Session loop
 // ---------------------------------------------------------------------------
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-struct Session<'a> {
-    app: &'a AppHandle,
-    id: u64,
-    seg: Segmenter,
-    samples_sent: u64,
-    sample_rate: u32,
-}
-
-impl Session<'_> {
-    fn emit(&self, utterance: Option<Utterance>) {
-        if let Some(Utterance { index, text, detected_language }) = utterance {
-            let _ = self.app.emit(
-                "continuous:utterance",
-                UtterancePayload { session_id: self.id, index, text, detected_language },
-            );
-        }
-    }
-
-    fn summary(&self, reason: EndReason, error: Option<String>) -> Summary {
-        Summary {
-            session_id: self.id,
-            reason,
-            error,
-            audio_sec: self.samples_sent as f64 / self.sample_rate.max(1) as f64,
-            utterances: self.seg.emitted(),
-        }
-    }
+/// The receiving ends a session listens on.
+struct Channels {
+    audio_rx: mpsc::UnboundedReceiver<Vec<i16>>,
+    mic_err_rx: mpsc::UnboundedReceiver<String>,
+    cmd_rx: mpsc::UnboundedReceiver<Command>,
 }
 
 fn pcm_bytes(chunks: &[Vec<i16>]) -> Vec<u8> {
-    chunks.iter().flatten().flat_map(|s| s.to_le_bytes()).collect()
+    chunks
+        .iter()
+        .flatten()
+        .flat_map(|s| s.to_le_bytes())
+        .collect()
 }
 
 /// Text of a close frame, for the error message.
 fn close_reason(frame: Option<&tokio_tungstenite::tungstenite::protocol::CloseFrame>) -> String {
     match frame {
-        Some(f) if !f.reason.is_empty() => format!("Deepgram closed the connection: {} ({})", f.reason, u16::from(f.code)),
+        Some(f) if !f.reason.is_empty() => format!(
+            "Deepgram closed the connection: {} ({})",
+            f.reason,
+            u16::from(f.code)
+        ),
         Some(f) => format!("Deepgram closed the connection ({})", u16::from(f.code)),
         None => "Deepgram closed the connection".to_string(),
     }
 }
 
-async fn run_session(
-    app: &AppHandle,
+const STALLED: &str = "Deepgram connection stalled — check your network connection";
+
+/// Runs one session on the two halves of a socket. `emit` gets every finished
+/// utterance, `stop_capture` mutes the microphone (called once, when the loop
+/// ends). Generic over the socket so the tests drive it without a network.
+async fn run_session<S, R>(
     id: u64,
-    ws: Ws,
-    mut audio_rx: mpsc::UnboundedReceiver<Vec<i16>>,
-    capture: Capture,
-    mut cmd_rx: mpsc::UnboundedReceiver<Command>,
+    mut sink: S,
+    mut stream: R,
+    channels: Channels,
+    stop_capture: impl FnOnce(),
     sample_rate: u32,
-) -> Summary {
-    let (mut sink, mut stream) = ws.split();
-    let mut s = Session { app, id, seg: Segmenter::default(), samples_sent: 0, sample_rate };
+    emit: impl Fn(Utterance),
+) -> Summary
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+    R: Stream<Item = Result<Message, WsError>> + Unpin,
+{
+    let Channels {
+        mut audio_rx,
+        mut mic_err_rx,
+        mut cmd_rx,
+    } = channels;
+    let mut seg = Segmenter::default();
+    let mut samples_sent: u64 = 0;
     let mut last_audio = Instant::now();
-    let mut keepalive = tokio::time::interval(Duration::from_secs(1));
+    let mut watchdog = tokio::time::interval(Duration::from_millis(500));
+    let emit_opt = |u: Option<Utterance>| {
+        if let Some(u) = u {
+            emit(u);
+        }
+    };
 
     let ending: Result<Command, String> = loop {
         tokio::select! {
             // Disabled once the channel is closed (the capture is gone), never a busy loop.
             Some(first) = audio_rx.recv() => {
+                last_audio = Instant::now();
                 let mut batch = vec![first];
                 while let Ok(more) = audio_rx.try_recv() { batch.push(more); }
                 let n: usize = batch.iter().map(Vec::len).sum();
                 match tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::binary(pcm_bytes(&batch)))).await {
-                    Ok(Ok(())) => { s.samples_sent += n as u64; last_audio = Instant::now(); }
+                    Ok(Ok(())) => samples_sent += n as u64,
                     Ok(Err(e)) => break Err(format!("Deepgram connection lost: {e}")),
-                    Err(_) => break Err("Deepgram connection stalled — check your network connection".into()),
+                    Err(_) => break Err(STALLED.into()),
                 }
             }
             msg = stream.next() => match msg {
-                Some(Ok(Message::Text(t))) => { let u = s.seg.feed(t.as_str()); s.emit(u); }
+                Some(Ok(Message::Text(t))) => emit_opt(seg.feed(t.as_str())),
                 Some(Ok(Message::Close(frame))) => break Err(close_reason(frame.as_ref())),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => break Err(format!("Deepgram connection lost: {e}")),
@@ -566,63 +683,87 @@ async fn run_session(
                 // Every sender is gone (state cleared): end like a cancel.
                 None => break Err("continuous dictation abandoned".into()),
             },
-            _ = keepalive.tick() => {
-                if last_audio.elapsed() >= KEEPALIVE_AFTER {
-                    let _ = sink.send(Message::text(r#"{"type":"KeepAlive"}"#)).await;
-                    last_audio = Instant::now();
+            Some(err) = mic_err_rx.recv() => break Err(format!("the microphone failed: {err}")),
+            _ = watchdog.tick() => {
+                // Queued audio counts (a slow send must not look like a dead microphone).
+                if last_audio.elapsed() >= MIC_SILENT_AFTER && audio_rx.is_empty() {
+                    break Err("the microphone stopped delivering audio".into());
                 }
             }
         }
     };
 
-    capture.stop();
+    stop_capture();
+    let summary =
+        |seg: &Segmenter, samples: u64, reason: EndReason, error: Option<String>| Summary {
+            session_id: id,
+            reason,
+            error,
+            audio_sec: samples as f64 / sample_rate.max(1) as f64,
+            utterances: seg.emitted(),
+        };
     match ending {
         Ok(Command::Stop(reply)) => {
-            // The rest of the audio already captured, then end of stream.
+            let deadline = Instant::now() + STOP_BUDGET;
+            // The rest of the audio already captured, then end of stream; a
+            // stalled socket skips the steps that depend on it.
             let mut rest = Vec::new();
             while let Ok(more) = audio_rx.try_recv() {
                 rest.push(more);
             }
             let n: usize = rest.iter().map(Vec::len).sum();
-            if n > 0 && tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::binary(pcm_bytes(&rest)))).await.is_ok() {
-                s.samples_sent += n as u64;
-            }
-            let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::text(r#"{"type":"CloseStream"}"#))).await;
-            let deadline = tokio::time::Instant::now() + FINISH_TIMEOUT;
-            while let Ok(Some(msg)) = tokio::time::timeout_at(deadline, stream.next()).await {
-                match msg {
-                    Ok(Message::Text(t)) => {
-                        let u = s.seg.feed(t.as_str());
-                        s.emit(u);
-                    }
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    Ok(_) => {}
+            let mut alive = true;
+            if n > 0 {
+                alive = matches!(
+                    tokio::time::timeout_at(deadline, sink.send(Message::binary(pcm_bytes(&rest))))
+                        .await,
+                    Ok(Ok(()))
+                );
+                if alive {
+                    samples_sent += n as u64;
                 }
             }
-            let last = s.seg.flush();
-            s.emit(last);
-            let _ = sink.close().await;
-            let summary = s.summary(EndReason::Stopped, None);
+            if alive {
+                alive = matches!(
+                    tokio::time::timeout_at(
+                        deadline,
+                        sink.send(Message::text(r#"{"type":"CloseStream"}"#))
+                    )
+                    .await,
+                    Ok(Ok(()))
+                );
+            }
+            if alive {
+                while let Ok(Some(msg)) = tokio::time::timeout_at(deadline, stream.next()).await {
+                    match msg {
+                        Ok(Message::Text(t)) => emit_opt(seg.feed(t.as_str())),
+                        Ok(Message::Close(_)) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+            emit_opt(seg.flush());
+            let _ = tokio::time::timeout(CANCEL_CLOSE_TIMEOUT, sink.close()).await;
+            let summary = summary(&seg, samples_sent, EndReason::Stopped, None);
             let _ = reply.send(summary.clone());
             summary
         }
         Ok(Command::Cancel(reply)) => {
-            s.seg.discard();
+            seg.discard();
             let _ = tokio::time::timeout(CANCEL_CLOSE_TIMEOUT, async {
                 let _ = sink.send(Message::text(r#"{"type":"CloseStream"}"#)).await;
                 let _ = sink.close().await;
             })
             .await;
-            let summary = s.summary(EndReason::Cancelled, None);
+            let summary = summary(&seg, samples_sent, EndReason::Cancelled, None);
             let _ = reply.send(summary.clone());
             summary
         }
         Err(error) => {
             // What Deepgram already finalized was said: keep it.
-            let last = s.seg.flush();
-            s.emit(last);
+            emit_opt(seg.flush());
             let _ = tokio::time::timeout(CANCEL_CLOSE_TIMEOUT, sink.close()).await;
-            s.summary(EndReason::Error, Some(error))
+            summary(&seg, samples_sent, EndReason::Error, Some(error))
         }
     }
 }
@@ -649,11 +790,19 @@ mod tests {
         let mut seg = Segmenter::default();
         assert_eq!(seg.feed(&results("Hallo", false)), None);
         assert_eq!(seg.feed(&results("Hallo Welt.", true)), None);
-        assert_eq!(seg.feed(&results("Wie", false)), None, "interim results are not collected");
+        assert_eq!(
+            seg.feed(&results("Wie", false)),
+            None,
+            "interim results are not collected"
+        );
         seg.feed(&results("Wie geht's?", true));
         assert_eq!(
             seg.feed(UTTERANCE_END),
-            Some(Utterance { index: 0, text: "Hallo Welt. Wie geht's?".into(), detected_language: Some("de".into()) })
+            Some(Utterance {
+                index: 0,
+                text: "Hallo Welt. Wie geht's?".into(),
+                detected_language: Some("de".into())
+            })
         );
         assert_eq!(seg.emitted(), 1);
     }
@@ -668,17 +817,26 @@ mod tests {
     }
 
     #[test]
-    fn indexes_count_up_and_repeats_are_dropped() {
+    fn indexes_count_up_and_a_repeated_sentence_is_kept() {
         let mut seg = Segmenter::default();
-        seg.feed(&results("eins", true));
+        seg.feed(&results("Ja.", true));
         seg.feed(UTTERANCE_END);
-        seg.feed(&results("eins", true));
-        assert_eq!(seg.feed(UTTERANCE_END), None, "same text twice in a row is one utterance");
-        seg.feed(&results("zwei", true));
+        seg.feed(&results("Ja.", true));
         assert_eq!(
-            seg.flush(),
-            Some(Utterance { index: 1, text: "zwei".into(), detected_language: Some("de".into()) })
+            seg.feed(UTTERANCE_END),
+            Some(Utterance {
+                index: 1,
+                text: "Ja.".into(),
+                detected_language: Some("de".into())
+            }),
+            "said twice on purpose"
         );
+        assert_eq!(
+            seg.feed(UTTERANCE_END),
+            None,
+            "nothing pending, nothing emitted twice"
+        );
+        assert_eq!(seg.emitted(), 2);
     }
 
     #[test]
@@ -699,7 +857,11 @@ mod tests {
         seg.feed(&msg.to_string());
         assert_eq!(
             seg.flush(),
-            Some(Utterance { index: 0, text: "hello".into(), detected_language: Some("en".into()) })
+            Some(Utterance {
+                index: 0,
+                text: "hello".into(),
+                detected_language: Some("en".into())
+            })
         );
     }
 
@@ -713,12 +875,24 @@ mod tests {
 
     #[test]
     fn url_carries_the_live_parameters_and_encodes_keyterms() {
-        let url = build_url("multi", &["Grüezi Welt:2".to_string(), "a&b".to_string()], 48000).unwrap();
+        let url = build_url(
+            "multi",
+            &["Grüezi Welt:2".to_string(), "a&b".to_string()],
+            48000,
+        )
+        .unwrap();
         assert!(url.starts_with("wss://api.deepgram.com/v1/listen?"));
         for p in [
-            "model=nova-3", "language=multi", "smart_format=true", "interim_results=true",
-            "utterance_end_ms=1500", "vad_events=true", "endpointing=300", "encoding=linear16",
-            "sample_rate=48000", "channels=1",
+            "model=nova-3",
+            "language=multi",
+            "smart_format=true",
+            "interim_results=true",
+            "utterance_end_ms=1500",
+            "vad_events=true",
+            "endpointing=300",
+            "encoding=linear16",
+            "sample_rate=48000",
+            "channels=1",
         ] {
             assert!(url.contains(p), "{p} missing in {url}");
         }
@@ -731,14 +905,28 @@ mod tests {
     fn stereo_is_averaged_to_mono() {
         let mono = to_mono_i16(&[1.0f32, 0.0, -1.0, -1.0, 0.5, 0.5], 2, |s| s);
         assert_eq!(mono, vec![i16::MAX / 2, -i16::MAX, i16::MAX / 2]);
-        assert_eq!(to_mono_i16(&[16384i16], 1, |s| s as f32 / 32768.0), vec![i16::MAX / 2]);
+        assert_eq!(
+            to_mono_i16(&[16384i16], 1, |s| s as f32 / 32768.0),
+            vec![i16::MAX / 2]
+        );
     }
 
     #[test]
     fn unauthorized_handshake_becomes_the_sentinel() {
-        let resp = tokio_tungstenite::tungstenite::http::Response::builder().status(401).body(None).unwrap();
-        assert_eq!(connect_error_message(&WsError::Http(Box::new(resp))), "deepgram_unauthorized");
+        let resp = tokio_tungstenite::tungstenite::http::Response::builder()
+            .status(401)
+            .body(None)
+            .unwrap();
+        assert_eq!(
+            connect_error_message(&WsError::Http(Box::new(resp))),
+            "deepgram_unauthorized"
+        );
         assert_eq!(DEEPGRAM_UNAUTHORIZED, "deepgram_unauthorized");
+        // The frontend compares against its own copy (no shared type across IPC).
+        let frontend = include_str!("../../src/continuous.ts");
+        assert!(frontend.contains(&format!(
+            "const UNAUTHORIZED_SENTINEL = '{DEEPGRAM_UNAUTHORIZED}';"
+        )));
     }
 
     /// The socket's TLS config is built with rustls' process default provider.
@@ -751,6 +939,296 @@ mod tests {
 
     #[test]
     fn end_reasons_serialize_lowercase() {
-        assert_eq!(serde_json::to_string(&EndReason::Cancelled).unwrap(), "\"cancelled\"");
+        assert_eq!(
+            serde_json::to_string(&EndReason::Cancelled).unwrap(),
+            "\"cancelled\""
+        );
+    }
+
+    #[test]
+    fn event_payloads_use_the_frontend_field_names() {
+        let s = Summary {
+            session_id: 3,
+            reason: EndReason::Stopped,
+            error: None,
+            audio_sec: 1.5,
+            utterances: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            json!({ "sessionId": 3, "reason": "stopped", "audioSec": 1.5, "utterances": 2 })
+        );
+        let u = UtterancePayload {
+            session_id: 3,
+            index: 0,
+            text: "hi".into(),
+            detected_language: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&u).unwrap(),
+            json!({ "sessionId": 3, "index": 0, "text": "hi" })
+        );
+        let u = UtterancePayload {
+            session_id: 3,
+            index: 1,
+            text: "x".into(),
+            detected_language: Some("de".into()),
+        };
+        assert_eq!(serde_json::to_value(&u).unwrap()["detectedLanguage"], "de");
+    }
+
+    #[test]
+    fn the_microphone_reservation_is_exclusive_and_released_on_drop() {
+        assert!(
+            reserve(true).is_err(),
+            "refused while a single-shot recording runs"
+        );
+        assert!(!session_running(), "a refused reservation takes nothing");
+        let r = reserve(false).unwrap();
+        assert!(session_running());
+        assert!(reserve(false).is_err(), "only one session");
+        drop(r);
+        assert!(!session_running(), "an early error return releases it");
+        let mut kept = reserve(false).unwrap();
+        kept.0 = false; // the session took it over
+        drop(kept);
+        assert!(session_running());
+        SESSION_ACTIVE.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn ending_an_old_session_keeps_a_newer_ones_control() {
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        let mut slot = Some(Control { id: 2, cmd_tx });
+        clear_if_current(&mut slot, 1);
+        assert!(slot.is_some());
+        clear_if_current(&mut slot, 2);
+        assert!(slot.is_none());
+    }
+
+    // -- session loop, driven without a network --------------------------------
+
+    use futures_channel::mpsc as fmpsc;
+    use std::cell::RefCell;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Harness {
+        audio_tx: mpsc::UnboundedSender<Vec<i16>>,
+        mic_err_tx: mpsc::UnboundedSender<String>,
+        cmd_tx: mpsc::UnboundedSender<Command>,
+        server_tx: fmpsc::UnboundedSender<Result<Message, WsError>>,
+    }
+
+    fn harness() -> (
+        Harness,
+        Channels,
+        fmpsc::UnboundedReceiver<Result<Message, WsError>>,
+    ) {
+        let (audio_tx, audio_rx) = mpsc::unbounded_channel();
+        let (mic_err_tx, mic_err_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (server_tx, server_rx) = fmpsc::unbounded();
+        (
+            Harness {
+                audio_tx,
+                mic_err_tx,
+                cmd_tx,
+                server_tx,
+            },
+            Channels {
+                audio_rx,
+                mic_err_rx,
+                cmd_rx,
+            },
+            server_rx,
+        )
+    }
+
+    fn text(m: &Message) -> Option<&str> {
+        match m {
+            Message::Text(t) => Some(t.as_str()),
+            _ => None,
+        }
+    }
+
+    /// A socket whose writes never complete (stalled network).
+    struct StuckSink;
+    impl Sink<Message> for StuckSink {
+        type Error = WsError;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Pending
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), WsError> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Pending
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_sends_the_rest_and_close_stream_and_emits_the_last_results() {
+        let (h, ch, server_rx) = harness();
+        let (sink_tx, mut sink_rx) = fmpsc::unbounded::<Message>();
+        h.audio_tx.send(vec![0; 1600]).unwrap();
+        h.server_tx
+            .unbounded_send(Ok(Message::text(results("Hallo Welt.", true))))
+            .unwrap();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.cmd_tx.send(Command::Stop(reply_tx)).unwrap();
+        let emitted = RefCell::new(Vec::new());
+        let stopped = std::cell::Cell::new(false);
+        let summary = run_session(
+            1,
+            sink_tx.sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || stopped.set(true),
+            16000,
+            |u| emitted.borrow_mut().push(u.text),
+        )
+        .await;
+        assert!(stopped.get(), "the microphone is muted");
+        assert_eq!(summary.reason, EndReason::Stopped);
+        assert_eq!(*emitted.borrow(), vec!["Hallo Welt.".to_string()]);
+        assert_eq!(summary.utterances, 1);
+        assert!(
+            (summary.audio_sec - 0.1).abs() < 1e-9,
+            "the 1600 samples count"
+        );
+        assert_eq!(reply_rx.await.unwrap().utterances, 1);
+        let mut sent = Vec::new();
+        while let Ok(m) = sink_rx.try_recv() {
+            sent.push(m);
+        }
+        assert!(sent
+            .iter()
+            .any(|m| text(m) == Some(r#"{"type":"CloseStream"}"#)));
+        drop(h.audio_tx);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_drops_the_utterance_in_progress() {
+        let (h, ch, server_rx) = harness();
+        h.server_tx
+            .unbounded_send(Ok(Message::text(results("geheim", true))))
+            .unwrap();
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        h.cmd_tx.send(Command::Cancel(reply_tx)).unwrap();
+        let emitted = RefCell::new(Vec::<String>::new());
+        let summary = run_session(
+            1,
+            fmpsc::unbounded::<Message>()
+                .0
+                .sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |u| emitted.borrow_mut().push(u.text),
+        )
+        .await;
+        assert_eq!(summary.reason, EndReason::Cancelled);
+        assert!(emitted.borrow().is_empty());
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_connection_keeps_what_was_recognized() {
+        let (h, ch, server_rx) = harness();
+        h.server_tx
+            .unbounded_send(Ok(Message::text(results("noch da", true))))
+            .unwrap();
+        h.server_tx
+            .unbounded_send(Ok(Message::Close(None)))
+            .unwrap();
+        let emitted = RefCell::new(Vec::<String>::new());
+        let summary = run_session(
+            1,
+            fmpsc::unbounded::<Message>()
+                .0
+                .sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |u| emitted.borrow_mut().push(u.text),
+        )
+        .await;
+        assert_eq!(summary.reason, EndReason::Error);
+        assert!(summary.error.unwrap().contains("closed the connection"));
+        assert_eq!(*emitted.borrow(), vec!["noch da".to_string()]);
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_microphone_ends_the_session() {
+        let (h, ch, server_rx) = harness();
+        let summary = run_session(
+            1,
+            fmpsc::unbounded::<Message>()
+                .0
+                .sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |_| {},
+        )
+        .await;
+        assert_eq!(summary.reason, EndReason::Error);
+        assert!(summary.error.unwrap().contains("stopped delivering audio"));
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_microphone_error_ends_the_session() {
+        let (h, ch, server_rx) = harness();
+        h.mic_err_tx.send("device lost".into()).unwrap();
+        let summary = run_session(
+            1,
+            fmpsc::unbounded::<Message>()
+                .0
+                .sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |_| {},
+        )
+        .await;
+        assert!(summary.error.unwrap().contains("device lost"));
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_send_ends_the_session_instead_of_hanging() {
+        let (h, ch, server_rx) = harness();
+        h.audio_tx.send(vec![0; 160]).unwrap();
+        let summary = run_session(1, StuckSink, server_rx, ch, || {}, 16000, |_| {}).await;
+        assert_eq!(summary.error.as_deref(), Some(STALLED));
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_on_a_stalled_socket_replies_within_the_command_bound() {
+        let (h, ch, server_rx) = harness();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        h.cmd_tx.send(Command::Stop(reply_tx)).unwrap();
+        let started = Instant::now();
+        let summary = run_session(1, StuckSink, server_rx, ch, || {}, 16000, |_| {}).await;
+        assert_eq!(summary.reason, EndReason::Stopped);
+        assert!(
+            started.elapsed() <= STOP_BUDGET + CANCEL_CLOSE_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(STOP_BUDGET + CANCEL_CLOSE_TIMEOUT + SEND_TIMEOUT <= COMMAND_TIMEOUT);
+        assert!(reply_rx.await.is_ok());
+        drop(h);
     }
 }

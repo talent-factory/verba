@@ -444,7 +444,13 @@ pub(crate) enum MenuWait {
 fn any_menu_open() -> bool {
     // Acquire pairs with the Release stores that set the flags after the
     // target pid, so a reader that sees a menu open also sees its target.
-    menu_open() || MENU_TRACKING.load(Ordering::Acquire)
+    menu_holds_paste(menu_open(), MENU_TRACKING.load(Ordering::Acquire))
+}
+
+/// Pure: a paste must wait — a menu opened by the shortcut is open, or a
+/// top-level menu is being tracked (e.g. the tray menu opened by a click).
+fn menu_holds_paste(shortcut_open: bool, tracking: bool) -> bool {
+    shortcut_open || tracking
 }
 
 /// Blocks until no Verba menu is open (opened by the shortcut or by a click),
@@ -683,6 +689,22 @@ mod tests {
         assert_eq!(wait(2, 42, 7, Duration::from_secs(60)).0, MenuWait::Closed { focus_kept: false });
         // No target recorded (Verba itself was frontmost when the menu opened).
         assert_eq!(wait(2, NO_PID, NO_PID, Duration::from_secs(60)).0, MenuWait::Closed { focus_kept: false });
+    }
+
+    #[test]
+    fn a_menu_opened_by_a_click_holds_back_the_paste_like_the_shortcut_menu() {
+        assert!(!menu_holds_paste(false, false));
+        assert!(menu_holds_paste(true, false));
+        // VERBA-59: only the tracking notification sees a click-opened menu.
+        assert!(menu_holds_paste(false, true));
+        assert!(menu_holds_paste(true, true));
+    }
+
+    #[test]
+    fn a_menu_closing_at_the_deadline_still_counts_as_closed() {
+        // Open for the first check and three polls; the budget is exactly those polls.
+        let (outcome, _) = wait(4, 42, 42, MENU_POLL * 3);
+        assert_eq!(outcome, MenuWait::Closed { focus_kept: true });
     }
 
     #[test]

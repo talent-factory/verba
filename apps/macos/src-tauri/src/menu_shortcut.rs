@@ -458,13 +458,31 @@ fn menu_holds_paste(shortcut_open: bool, tracking: bool) -> bool {
 /// it closed, only into the app that was frontmost before (a menu entry may
 /// have opened another window).
 pub(crate) fn wait_until_menu_closed(max: Duration) -> MenuWait {
-    wait_for_menus(
+    let outcome = wait_for_menus(
         any_menu_open,
         || MENU_TARGET_PID.load(Ordering::Relaxed),
         || crate::focus::frontmost_app_pid().map_or(NO_PID, i64::from),
         max,
         std::thread::sleep,
-    )
+    );
+    if outcome == MenuWait::StillOpen {
+        // Also the trace of a stuck flag (a missed end-tracking notification):
+        // then every paste would end here, so make it visible in the log.
+        eprintln!(
+            "[Verba] Paste: a menu is still open after {}s (shortcut menu: {}, menu tracking: {}); text left on the clipboard.",
+            max.as_secs(),
+            menu_open(),
+            MENU_TRACKING.load(Ordering::Acquire)
+        );
+    }
+    outcome
+}
+
+/// Last check right before the synthetic ⌘V (VERBA-59): a menu opened after
+/// [`wait_until_menu_closed`] returned (e.g. a click on the icon during the
+/// pasteboard delay) would receive it.
+pub(crate) fn menu_open_now() -> bool {
+    any_menu_open()
 }
 
 /// Poll interval of [`wait_for_menus`].
@@ -488,14 +506,22 @@ fn wait_for_menus(
         return MenuWait::NotOpen;
     }
     let mut waited = Duration::ZERO;
-    while is_open() {
-        if waited >= max {
-            return MenuWait::StillOpen;
+    loop {
+        while is_open() {
+            if waited >= max {
+                return MenuWait::StillOpen;
+            }
+            sleep(MENU_POLL);
+            waited += MENU_POLL;
         }
-        sleep(MENU_POLL);
-        waited += MENU_POLL;
+        sleep(MENU_SETTLE);
+        waited += MENU_SETTLE;
+        // A menu reopened during the settle (e.g. a second click on the icon
+        // right after Esc) would get the ⌘V: wait for it as well.
+        if !is_open() {
+            break;
+        }
     }
-    sleep(MENU_SETTLE);
     let target = target();
     MenuWait::Closed { focus_kept: target != NO_PID && frontmost() == target }
 }
@@ -698,6 +724,30 @@ mod tests {
         // VERBA-59: only the tracking notification sees a click-opened menu.
         assert!(menu_holds_paste(false, true));
         assert!(menu_holds_paste(true, true));
+    }
+
+    #[test]
+    fn a_menu_reopened_during_the_settle_is_waited_for_too() {
+        use std::cell::Cell;
+        // Checks: initial (open), loop (open → poll), loop (closed), after the
+        // settle (reopened), loop (open → poll), loop (closed), after the settle (closed).
+        let script = [true, true, false, true, true, false, false];
+        let i = Cell::new(0usize);
+        let slept = Cell::new(Duration::ZERO);
+        let outcome = wait_for_menus(
+            || {
+                let n = i.get();
+                i.set(n + 1);
+                script.get(n).copied().unwrap_or(false)
+            },
+            || 42,
+            || 42,
+            Duration::from_secs(60),
+            |d| slept.set(slept.get() + d),
+        );
+        assert_eq!(outcome, MenuWait::Closed { focus_kept: true });
+        // poll, settle, poll, settle: the reopened menu was waited for.
+        assert_eq!(slept.get(), (MENU_POLL + MENU_SETTLE) * 2);
     }
 
     #[test]

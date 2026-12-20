@@ -433,8 +433,9 @@ pub(crate) fn start(app: AppHandle) {
                             PttUpPayload { intent: intent.as_str(), chorded, secure_input, held_ms },
                         );
                     }
-                    // Esc that closes a menu Verba opened is not a cancel.
-                    Some(PttEvent::Escape) if crate::menu_shortcut::menu_open() => {}
+                    // Esc that closes an open Verba menu (shortcut or click,
+                    // VERBA-47) is not a cancel.
+                    Some(PttEvent::Escape) if crate::menu_shortcut::esc_belongs_to_menu() => {}
                     Some(PttEvent::Escape) => {
                         let _ = handler_app.emit("verba:escape", ());
                     }

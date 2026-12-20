@@ -4878,6 +4878,7 @@ version = "0.1.0-beta"
 dependencies = [
  "accessibility",
  "arboard",
+ "block2",
  "core-foundation 0.10.1",
  "core-foundation 0.9.4",
  "core-graphics",

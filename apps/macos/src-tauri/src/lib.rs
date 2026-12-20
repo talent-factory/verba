@@ -170,6 +170,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             disable_app_nap();
 
+            // Esc that closes an open tray menu (also one opened by a click) must
+            // not discard a running recording (VERBA-47).
+            #[cfg(target_os = "macos")]
+            menu_shortcut::install_menu_tracking_observers();
+
             // Push-to-Talk-Event-Tap (rechts-Cmd → insert, rechts-Option → submit)
             // auf eigenem CFRunLoop-Thread; UAT-verifiziert (Task 8).
             #[cfg(target_os = "macos")]

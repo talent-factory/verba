@@ -46,8 +46,12 @@ core-graphics = "0.25"
 
 # Surface detection (frontmost app + AX window title) for agent-aware templates.
 # NSApplication/NSWindow/NSAttributedString: the "Über Verba" panel (about.rs, VERBA-49).
-objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow", "NSAttributedString"] }
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSAttributedString", "NSDictionary", "NSURL", "NSArray"] }
+# NSMenu + NSNotification/NSOperation/block2: menu-tracking observers, so Esc that
+# closes an open tray menu does not discard a recording (menu_shortcut.rs, VERBA-47).
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow", "NSAttributedString", "NSMenu"] }
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSAttributedString", "NSDictionary", "NSURL", "NSArray", "NSNotification", "NSOperation", "block2"] }
+# Block for the NSNotificationCenter observers (VERBA-47). Already in the tree via objc2.
+block2 = "0.6"
 # `rc::autoreleasepool` for the focus-restore polling thread (focus.rs, VERBA-41).
 # Already in the tree via objc2-app-kit; listed so it can be named directly.
 objc2 = "0.6"

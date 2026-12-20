@@ -59,6 +59,23 @@ suite('StatusBarManager', () => {
 		assert.strictEqual(item.tooltip, 'Provider: Deepgram Nova-3 — Click to start dictation');
 	});
 
+	test('shows the template name in idle state', () => {
+		manager.setIdle('Markdown');
+		const item = spy.firstCall.returnValue;
+		assert.strictEqual(item.text, '$(mic) Verba: Markdown');
+		assert.strictEqual(item.tooltip, 'Provider: Deepgram Nova-3 · Template: Markdown — Click to start dictation');
+	});
+
+	test('names the local whisper.cpp provider in idle and transcribing state', () => {
+		manager.setProvider('local');
+		const item = spy.firstCall.returnValue;
+		manager.setIdle();
+		assert.strictEqual(item.tooltip, 'Provider: Local (whisper.cpp) — Click to start dictation');
+		manager.setTranscribing();
+		assert.strictEqual(item.text, '$(loading~spin) Transcribing (local)...');
+		assert.strictEqual(item.tooltip, 'Transcribing audio via whisper.cpp...');
+	});
+
 	test('switches to processing state without char count', () => {
 		manager.setProcessing();
 		const item = spy.firstCall.returnValue;

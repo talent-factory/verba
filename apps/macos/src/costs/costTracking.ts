@@ -14,14 +14,13 @@
 import { CostTracker, type KeyValueStore, type Notifier } from '@verba/core';
 import type { CostPort } from '../controller';
 import { buildCostSnapshot } from './costModel';
+import { t } from '../i18n';
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** The store, plus whether its load failed (`TauriKeyValueStore.loadFailed`). */
 export type CostStore = KeyValueStore & { readonly loadFailed?: boolean };
 
-export const COST_STORE_UNAVAILABLE_WARNING =
-	'Verba: saved costs could not be loaded — cost tracking is off until Verba is restarted (nothing stored was changed).';
 
 export class MacCostTracking implements CostPort {
 	private tracker: CostTracker | null = null;
@@ -44,7 +43,7 @@ export class MacCostTracking implements CostPort {
 	 */
 	async init(): Promise<void> {
 		if (this.store.loadFailed) {
-			this.notifier?.warn(COST_STORE_UNAVAILABLE_WARNING);
+			this.notifier?.warn(t('notify.costStoreUnavailable'));
 			return;
 		}
 		this.tracker = new CostTracker(this.store, this.notifier, { now: this.now });

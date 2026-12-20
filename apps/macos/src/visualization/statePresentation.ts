@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 /** The discrete dictation-flow state that drives both visualization surfaces. */
 export type DictationState = 'idle' | 'recording' | 'transcribing' | 'processing';
 
@@ -11,40 +13,45 @@ export interface Presentation {
 	trayTitle: string;
 }
 
-const TABLE: Record<DictationState, Presentation> = {
-	idle: {
-		hudVisible: false, hudIcon: '', hudLabel: '', hudAccent: '',
-		trayTooltip: 'Verba — bereit', trayTitle: '',
-	},
-	recording: {
-		hudVisible: true, hudIcon: '🎙', hudLabel: 'Aufnahme …', hudAccent: '#e5484d',
-		trayTooltip: 'Verba — Aufnahme', trayTitle: '●',
-	},
-	transcribing: {
-		hudVisible: true, hudIcon: '⏺', hudLabel: 'Transkribiere …', hudAccent: '#f5a623',
-		trayTooltip: 'Verba — Transkribiere', trayTitle: '…',
-	},
-	processing: {
-		hudVisible: true, hudIcon: '⚙', hudLabel: 'Verarbeite mit Claude …', hudAccent: '#3b82f6',
-		trayTooltip: 'Verba — Verarbeite', trayTitle: '…',
-	},
-};
+/** Colors, icons and the text keys per state; texts are resolved per call (VERBA-50). */
+function table(state: DictationState): Presentation {
+	switch (state) {
+		case 'idle': return {
+			hudVisible: false, hudIcon: '', hudLabel: '', hudAccent: '',
+			trayTooltip: t('state.idle.tooltip'), trayTitle: '',
+		};
+		case 'recording': return {
+			hudVisible: true, hudIcon: '🎙', hudLabel: t('state.recording.hud'), hudAccent: '#e5484d',
+			trayTooltip: t('state.recording.tooltip'), trayTitle: '●',
+		};
+		case 'transcribing': return {
+			hudVisible: true, hudIcon: '⏺', hudLabel: t('state.transcribing.hud'), hudAccent: '#f5a623',
+			trayTooltip: t('state.transcribing.tooltip'), trayTitle: '…',
+		};
+		case 'processing': return {
+			hudVisible: true, hudIcon: '⚙', hudLabel: t('state.processing.hud'), hudAccent: '#3b82f6',
+			trayTooltip: t('state.processing.tooltip'), trayTitle: '…',
+		};
+	}
+}
 
 /**
  * A latched recording (toggle tap or hotkey, VERBA-11) runs without a held key,
  * so the HUD and tray must say how it ends — unlike a held push-to-talk
  * recording, which ends on release.
  */
-const LATCHED_RECORDING: Presentation = {
-	...TABLE.recording,
-	hudLabel: 'Aufnahme · Tippen stoppt',
-	trayTooltip: 'Verba — Aufnahme (rechte ⌘/⌥ antippen stoppt, Esc verwirft)',
-};
+function latchedRecording(): Presentation {
+	return {
+		...table('recording'),
+		hudLabel: t('state.recordingLatched.hud'),
+		trayTooltip: t('state.recordingLatched.tooltip'),
+	};
+}
 
 /**
- * Pure state → presentation mapping. The single source of the German copy.
- * `latched` only changes `'recording'`.
+ * Pure state → presentation mapping in the active interface language
+ * (`i18n.ts`). `latched` only changes `'recording'`.
  */
 export function presentationFor(state: DictationState, latched = false): Presentation {
-	return state === 'recording' && latched ? LATCHED_RECORDING : TABLE[state];
+	return state === 'recording' && latched ? latchedRecording() : table(state);
 }

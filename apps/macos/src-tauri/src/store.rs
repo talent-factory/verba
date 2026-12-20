@@ -109,12 +109,9 @@ pub(crate) fn set_at(path: &Path, key: String, value: Value) -> Result<Option<Pa
     Ok(backup)
 }
 
-/// The user-facing note for a moved-aside store (German, like the tray).
-pub(crate) const CORRUPT_NOTICE_PREFIX: &str = "Gespeicherte Verba-Daten (store.json) waren beschädigt und wurden gesichert unter";
-pub(crate) const CORRUPT_NOTICE_SUFFIX: &str = "Die Kostenerfassung beginnt neu.";
-
+/// The user-facing note for a moved-aside store, in the interface language (VERBA-50).
 fn corrupt_notice(backup: &Path) -> String {
-    format!("{CORRUPT_NOTICE_PREFIX} {}. {CORRUPT_NOTICE_SUFFIX}", backup.display())
+    crate::i18n::tr_with("store.corrupt", &[("path", &backup.display().to_string())])
 }
 
 /// Tells the user a corrupt store was moved aside: a native notification

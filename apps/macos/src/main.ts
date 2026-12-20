@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createDictationController } from './wiring';
 import { MenuShortcutBinding } from './menuShortcut';
 import type { PttRelease } from './controller';
+import { t } from './i18n';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
 	});
 	// The tray (Rust) emits this when it can't persist a settings change; on an
 	// Accessory app stderr/console are invisible, so relay it to a notification.
-	void listen<string>('config:error', (event) => { notifier.error(`Verba: ${event.payload}`); });
+	void listen<string>('config:error', (event) => { notifier.error(t('notify.configError', { error: event.payload })); });
 	// No-op sink for the native run-loop heartbeat (heartbeat.rs): its purpose is to
 	// wake the main event loop so pending IPC responses reach this hidden WebView
 	// during the dictation flow; handling the event itself does nothing.
@@ -76,15 +77,13 @@ async function main(): Promise<void> {
 				void controller.handleHotkey();
 			}
 		});
-		setStatus(`Ready — press ${HOTKEY} to dictate.`);
+		setStatus(t('main.ready', { hotkey: HOTKEY }));
 	} catch (err) {
 		// The main window is hidden at startup, so `setStatus` alone would leave a
 		// dead hotkey with no visible explanation. Surface it via the menu bar.
 		console.error('[Verba] Failed to register global shortcut:', err);
-		notifier.error(
-			`Verba: could not register the hotkey ${HOTKEY} — another app may already use it. The shortcut won't work until that's resolved.`,
-		);
-		setStatus(`Could not register ${HOTKEY}. Another app may already use it.`);
+		notifier.error(t('notify.hotkeyFailed', { hotkey: HOTKEY }));
+		setStatus(t('main.hotkeyFailed', { hotkey: HOTKEY }));
 	}
 }
 

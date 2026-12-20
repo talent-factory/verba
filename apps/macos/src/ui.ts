@@ -1,5 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { KeyPromptHandle } from './keyPrompt';
+import { t } from './i18n';
 
 /**
  * Minimal DOM UI for the (normally hidden) main window. M2 uses it to show a
@@ -28,7 +29,7 @@ export async function showTranscript(text: string): Promise<void> {
 	await reveal();
 	const out = document.getElementById('transcript') ?? createTranscriptEl();
 	out.textContent = text;
-	setStatus('Transcript:');
+	setStatus(t('ui.transcript'));
 }
 
 function createTranscriptEl(): HTMLElement {
@@ -69,10 +70,10 @@ export async function showKeyForm(label: string): Promise<KeyPromptHandle> {
 		input.autofocus = true;
 		const submit = document.createElement('button');
 		submit.type = 'submit';
-		submit.textContent = 'Save';
+		submit.textContent = t('ui.save');
 		const cancel = document.createElement('button');
 		cancel.type = 'button';
-		cancel.textContent = 'Cancel';
+		cancel.textContent = t('ui.cancel');
 
 		const close = (value: string | undefined): void => {
 			form.remove();
@@ -114,25 +115,21 @@ export async function showAccessibilityOnboarding(onOpenSettings: () => Promise<
 		box.id = 'accessibility-onboarding';
 
 		const message = document.createElement('p');
-		message.textContent =
-			'Verba needs Accessibility permission to paste into other apps. ' +
-			'Grant it in System Settings, then press the hotkey again to dictate.';
+		message.textContent = t('ui.accessibilityNeeded');
 
 		const openSettings = document.createElement('button');
 		openSettings.type = 'button';
-		openSettings.textContent = 'Open System Settings';
+		openSettings.textContent = t('ui.openSystemSettings');
 		openSettings.addEventListener('click', () => {
 			onOpenSettings().catch((err) => {
 				console.warn('[Verba] Failed to open Accessibility settings:', err);
-				message.textContent =
-					'Could not open System Settings automatically. Open it manually: ' +
-					'System Settings → Privacy & Security → Accessibility.';
+				message.textContent = t('ui.openSettingsFailed');
 			});
 		});
 
 		const dismiss = document.createElement('button');
 		dismiss.type = 'button';
-		dismiss.textContent = 'Dismiss';
+		dismiss.textContent = t('ui.dismiss');
 		dismiss.addEventListener('click', () => {
 			box.remove();
 			resolve();

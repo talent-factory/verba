@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 
 import { CleanupKeyGate, ANTHROPIC_API_KEY_STORAGE_KEY } from '../../cleanupKey';
+import { useUiLanguage } from './uiLanguageHook';
 
 function fakeStore(stored: string | undefined) {
 	return {
@@ -12,6 +13,8 @@ function fakeStore(stored: string | undefined) {
 }
 
 suite('CleanupKeyGate', () => {
+	useUiLanguage('en');
+
 	test('a stored key needs no prompt', async () => {
 		const store = fakeStore('sk-ant-stored');
 		const ask = sinon.stub().resolves('unused');

@@ -19,6 +19,7 @@ mod heartbeat;
 pub mod history;
 mod history_cmd;
 mod http;
+mod i18n;
 mod hud;
 mod mcp_host;
 mod menu;
@@ -115,6 +116,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            i18n::ui_language,
             audio::start_capture,
             audio::stop_capture,
             cancel::cancel_request,
@@ -160,6 +162,9 @@ pub fn run() {
             tray::set_tray_state,
         ])
         .setup(|app| {
+            // Interface language first (VERBA-50): the event tap below may
+            // already report an error in it.
+            i18n::refresh();
             eprintln!("[Verba] {}", about::current_version_line());
             // Menu-bar-only app: no Dock icon (macOS "accessory" activation).
             #[cfg(target_os = "macos")]

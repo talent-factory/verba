@@ -8,9 +8,9 @@ suite('messagePresentation', () => {
 	});
 
 	test('HUD_MESSAGES carries the approved copy, severity and per-message icon', () => {
-		assert.deepStrictEqual(HUD_MESSAGES.secureInput, { label: '⌘V zum Einfügen', severity: 'warn', icon: '⚠' });
-		assert.deepStrictEqual(HUD_MESSAGES.noSpeech, { label: 'Keine Sprache erkannt', severity: 'error', icon: '🔇' });
-		assert.deepStrictEqual(HUD_MESSAGES.deliveryFailed, { label: 'Zustellung fehlgeschlagen', severity: 'error', icon: '⚠' });
-		assert.deepStrictEqual(HUD_MESSAGES.cancelled, { label: 'Aufnahme verworfen', severity: 'warn', icon: '✕' });
+		assert.deepStrictEqual(HUD_MESSAGES.secureInput, { labelKey: 'hud.secureInput', severity: 'warn', icon: '⚠' });
+		assert.deepStrictEqual(HUD_MESSAGES.noSpeech, { labelKey: 'hud.noSpeech', severity: 'error', icon: '🔇' });
+		assert.deepStrictEqual(HUD_MESSAGES.deliveryFailed, { labelKey: 'hud.deliveryFailed', severity: 'error', icon: '⚠' });
+		assert.deepStrictEqual(HUD_MESSAGES.cancelled, { labelKey: 'hud.cancelled', severity: 'warn', icon: '✕' });
 	});
 });

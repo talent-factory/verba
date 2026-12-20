@@ -3,6 +3,7 @@ import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
+import { t } from './i18n';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -539,13 +540,13 @@ export class DictationController {
 		try {
 			this.recordingSource = source;
 			await this.deps.invoke('start_capture');
-			this.deps.ui.setPhase('Recording… press the hotkey again to stop.');
+			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
-			this.deps.notifier.info('Verba: recording…');
+			this.deps.notifier.info(t('notify.recording'));
 		} catch (err) {
 			// Stay idle: never entered the recording state, so the hotkey can retry.
 			this.recordingSource = null;
-			this.deps.notifier.error(`Verba: could not start recording — ${errText(err)}`);
+			this.deps.notifier.error(t('notify.recordingFailed', { error: errText(err) }));
 		}
 	}
 
@@ -560,16 +561,16 @@ export class DictationController {
 		this.cancelInFlight = true;
 		this.recordingSource = null;
 		this.deps.setDictationActive?.(true);
-		this.deps.ui.setPhase('Idle.');
+		this.deps.ui.setPhase(t('phase.idle'));
 		this.surfaceHudMessage(HUD_MESSAGES.cancelled);
-		this.deps.notifier.info('Verba: recording discarded.');
+		this.deps.notifier.info(t('notify.recordingDiscarded'));
 		try {
 			const wavPath = await this.stopCaptureWithTimeout((late) => { void this.discardCapture(late); });
 			await this.discardCapture(wavPath);
 		} catch (err) {
 			if (err instanceof StopCaptureTimeoutError) {
 				this.deps.notifier.error(
-					`Verba: the discarded recording could not be stopped (timed out after ${this.stopCaptureTimeoutMs}ms) — the audio device may be stuck; restart Verba if it persists.`
+					t('notify.discardStopTimeout', { ms: this.stopCaptureTimeoutMs })
 				);
 			} else {
 				console.warn(`[Verba] stopping the discarded recording failed: ${errText(err)}`);
@@ -588,7 +589,7 @@ export class DictationController {
 		this.deps.setDictationActive?.(true);
 		// Leave 'recording' synchronously (before the first await) so a re-entrant
 		// hotkey press during transcription is ignored by `handleHotkey`.
-		this.deps.ui.setPhase('Transcribing…');
+		this.deps.ui.setPhase(t('phase.transcribing'));
 		this.recordingSource = null;
 		this.setState('transcribing');
 		// Set once there is text to keep; written in `finally`, so every
@@ -647,7 +648,7 @@ export class DictationController {
 			}
 			const { text: transcript, detectedLanguage } = transcription;
 
-			this.deps.ui.setPhase('Processing…');
+			this.deps.ui.setPhase(t('phase.processing'));
 			this.setState('processing');
 			let text = transcript;
 			let cleanupStatus: CleanupStatus = 'cleaned';
@@ -674,12 +675,12 @@ export class DictationController {
 				try {
 					await this.withKeyPrepTimeout(
 						(signal) => prepareCleanup.call(this.deps.cleanup, signal),
-						() => new Error(`no Anthropic API key after ${Math.round(this.keyPrepTimeoutMs / 1000)}s — the key prompt was not answered`),
+						() => new Error(t('error.keyPromptTimeout', { s: Math.round(this.keyPrepTimeoutMs / 1000) })),
 					);
 				} catch (err) {
 					cleanupKeyReady = false;
 					cleanupStatus = 'skipped';
-					this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
+					this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
 				}
 			}
 			if (cleanupKeyReady) {
@@ -699,9 +700,9 @@ export class DictationController {
 						// A stall is systemic (network down / Anthropic outage), unlike a
 						// benign cancelled key prompt — surface it distinctly so a
 						// degraded service is noticeable rather than looking like a skip.
-						this.deps.notifier.warn(`Verba: cleanup timed out after ${this.cleanupTimeoutMs}ms — Claude may be unreachable; using raw transcript.`);
+						this.deps.notifier.warn(t('notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }));
 					} else {
-						this.deps.notifier.warn(`Verba: cleanup skipped — using raw transcript (${errText(err)})`);
+						this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
 					}
 				}
 			}
@@ -712,11 +713,11 @@ export class DictationController {
 				// A key prompt in this flow revealed the Verba window and focus could
 				// not be handed back to the target app: a ⌘V now would land in Verba
 				// (VERBA-40). Show the transcript instead, so the text isn't lost.
-				this.deps.notifier.warn('Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.');
+				this.deps.notifier.warn(t('notify.focusNotReturned'));
 				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
 				recordAs('shown');
 				await this.deps.ui.showTranscript(text);
-				this.deps.ui.setPhase('Idle.');
+				this.deps.ui.setPhase(t('phase.idle'));
 				return;
 			}
 
@@ -739,32 +740,32 @@ export class DictationController {
 					// swallowed the synthetic ⌘V; the transcript is on the clipboard for
 					// the user to paste manually. Warn distinctly so it doesn't look like
 					// a normal paste that silently did nothing.
-					this.deps.notifier.warn('Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.');
+					this.deps.notifier.warn(t('notify.secureInput'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'focus-changed') {
 					// A Verba menu was open when the text was ready; after it closed, another
 					// window was in front (e.g. one a menu entry opened). Not pasted blind.
-					this.deps.notifier.warn('Verba: focus changed while the menu was open — transcript left on the clipboard, press ⌘V to insert.');
+					this.deps.notifier.warn(t('notify.focusChanged'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'not-submitted') {
 					// The text landed (herdr send-text, or paste) but the Enter/submit
 					// step failed. Not a delivery failure — the transcript is NOT
 					// re-delivered and NOT shown as failed, just a warn to press Enter.
-					this.deps.notifier.warn('Verba: inserted but not submitted — press Enter to send.');
+					this.deps.notifier.warn(t('notify.notSubmitted'));
 				} else if (outcome === 'herdr') {
 					// herdr fires the submit Enter itself, so a submit intent really was sent.
-					this.deps.notifier.info(this.intent === 'submit' ? 'Verba: sent.' : 'Verba: inserted.');
+					this.deps.notifier.info(this.intent === 'submit' ? t('notify.sent') : t('notify.inserted'));
 				} else {
 					// 'pasted': submit's Enter is agent-only and is skipped on non-agent
 					// surfaces even when submit was requested — never claim "sent" here,
 					// even for a submit intent. The rare agent-paste-fallback-with-Enter
 					// case is acceptably under-claimed as "pasted".
-					this.deps.notifier.info('Verba: pasted.');
+					this.deps.notifier.info(t('notify.pasted'));
 				}
-				this.deps.ui.setPhase('Idle.');
+				this.deps.ui.setPhase(t('phase.idle'));
 			} catch (err) {
 				// The window is the fallback surface: the user must never lose text.
-				this.deps.notifier.error(`Verba: delivery failed — ${errText(err)}`);
+				this.deps.notifier.error(t('notify.deliveryFailed', { error: errText(err) }));
 				this.pendingHudMessage = HUD_MESSAGES.deliveryFailed;
 				recordAs('failed');
 				await this.deps.ui.showTranscript(text);
@@ -775,22 +776,22 @@ export class DictationController {
 				// handshake never completed). Recover to idle instead of freezing forever
 				// in "Transcribing…" — the recording is lost, but the app stays usable.
 				this.deps.notifier.error(
-					`Verba: recording could not be finalized (stop timed out after ${this.stopCaptureTimeoutMs}ms) — the audio device may be stuck; retry, and restart Verba if it persists.`
+					t('notify.stopTimeout', { ms: this.stopCaptureTimeoutMs })
 				);
 			} else if (err instanceof TranscribeTimeoutError) {
 				// A stalled Deepgram request. Unlike cleanup there's no transcript to
 				// fall back to, so this is a hard failure — the request was already
 				// aborted (via cancel_request) so no API cost is wasted; recover to idle.
 				this.deps.notifier.error(
-					`Verba: transcription timed out after ${this.transcribeTimeoutMs}ms — Deepgram may be unreachable; check your connection and try again.`
+					t('notify.transcribeTimeout', { ms: this.transcribeTimeoutMs })
 				);
 			} else {
 				if (err instanceof NoSpeechError) {
 					this.pendingHudMessage = HUD_MESSAGES.noSpeech;
 				}
-				this.deps.notifier.error(`Verba: ${errText(err)}`);
+				this.deps.notifier.error(t('notify.error', { error: errText(err) }));
 			}
-			this.deps.ui.setPhase('Idle.');
+			this.deps.ui.setPhase(t('phase.idle'));
 		} finally {
 			// Claude tokens of this dictation's cleanup. A cleanup that is still
 			// running (timed out) sees `settled` and records its own tokens.
@@ -889,7 +890,7 @@ export class DictationController {
 			console.warn(`[Verba] history: ${errText(err)}`);
 			if (!this.historyFailureWarned) {
 				this.historyFailureWarned = true;
-				this.deps.notifier.warn(`Verba: could not save the dictation to the history (${errText(err)}).`);
+				this.deps.notifier.warn(t('notify.historyFailed', { error: errText(err) }));
 			}
 		}
 	}

@@ -67,6 +67,22 @@ export type ActivationMode = 'push-to-talk' | 'toggle' | 'both';
 
 const ACTIVATION_MODES: readonly ActivationMode[] = ['push-to-talk', 'toggle', 'both'];
 
+/**
+ * Language of the macOS app's own interface (VERBA-50): tray menu, HUD,
+ * notifications and windows. `auto` follows the macOS system language
+ * (German if it prefers German, else English). Independent of the dictation
+ * and cleanup languages; templates and cleanup output are not affected.
+ */
+export type UiLanguage = 'auto' | 'de' | 'en';
+
+/** The accepted `uiLanguage` values, in tray-menu order. */
+export const UI_LANGUAGES: readonly UiLanguage[] = ['auto', 'de', 'en'];
+
+/** Resolves a raw `uiLanguage` value; anything else (wrong type, unknown code) is `auto`. */
+export function resolveUiLanguage(raw: unknown): UiLanguage {
+	return typeof raw === 'string' && UI_LANGUAGES.includes(raw.trim() as UiLanguage) ? raw.trim() as UiLanguage : 'auto';
+}
+
 export interface ActivationConfig {
 	mode: ActivationMode;
 	/**
@@ -258,6 +274,8 @@ export interface VerbaConfig {
 	shortcuts?: {
 		openMenu?: string | null;
 	};
+	/** macOS only (VERBA-50): interface language, `auto` | `de` | `en`. */
+	uiLanguage?: string;
 }
 
 /** Fully resolved, validated config — total for downstream consumers. */
@@ -276,6 +294,8 @@ export interface ResolvedConfig {
 	editorApps: string[];
 	activation: ActivationConfig;
 	shortcuts: ShortcutsConfig;
+	/** macOS interface language (VERBA-50); the VS Code host ignores it. */
+	uiLanguage: UiLanguage;
 }
 
 function nonEmptyString(v: unknown): v is string {
@@ -383,5 +403,6 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 		editorApps: editorApps.length ? editorApps : DEFAULT_EDITOR_APPS,
 		activation: resolveActivation(provider),
 		shortcuts: resolveShortcuts(provider),
+		uiLanguage: resolveUiLanguage(provider.get<unknown>('uiLanguage', 'auto')),
 	};
 }

@@ -1,4 +1,5 @@
 import type { ShortcutsConfig } from '@verba/core';
+import { t } from './i18n';
 
 /**
  * Host ports for the menu shortcut (VERBA-46). Kept free of `@tauri-apps/api`
@@ -38,8 +39,7 @@ export class MenuShortcutBinding {
 		// Warn once per rejected value, not on every tray-driven config change.
 		if (openMenuInvalid !== undefined && openMenuInvalid !== this.lastWarned) {
 			this.ports.warn(
-				`Verba: shortcuts.openMenu ${openMenuInvalid} is not a valid shortcut — using Ctrl+Alt+M. `
-				+ 'Use modifiers plus one key (e.g. "Ctrl+Alt+M"), at least two modifiers only (e.g. "Ctrl+Alt+Cmd"), or null to switch it off.',
+				t('notify.menuShortcutInvalid', { value: openMenuInvalid }),
 			);
 		}
 		this.lastWarned = openMenuInvalid;
@@ -63,7 +63,7 @@ export class MenuShortcutBinding {
 					this.registered = accelerator;
 				} catch (err) {
 					console.error('[Verba] could not register the menu shortcut:', err);
-					this.ports.warn(`Verba: could not register the menu shortcut ${accelerator} — another app may already use it.`);
+					this.ports.warn(t('notify.menuShortcutTaken', { accelerator }));
 				}
 			}
 		}
@@ -73,7 +73,7 @@ export class MenuShortcutBinding {
 			await this.ports.setModifiers(modifiers);
 		} catch (err) {
 			console.error('[Verba] could not set the menu shortcut:', err);
-			this.ports.warn('Verba: the menu shortcut could not be activated.');
+			this.ports.warn(t('notify.menuShortcutFailed'));
 		}
 	}
 }

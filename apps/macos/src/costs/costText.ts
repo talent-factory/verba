@@ -1,33 +1,37 @@
+import { t, uiLocale } from '../i18n';
+
 /**
- * User-facing texts of the cost overview (VERBA-51), German like the tray.
- * Kept in one place so VERBA-50 (multi-language UI) can translate them; the
- * Rust side has its own constants for the tray entry labels (`costs.rs`).
+ * User-facing texts of the cost overview (VERBA-51) in the active interface
+ * language (VERBA-50). Getters, so every read follows a language switch; the
+ * texts themselves live in `src/locales/*.json`.
  */
 export const COST_TEXT = {
-	trayLine: (session: string, month: string): string => `Kosten: Session ${session} · Monat ${month}`,
-	scopeSession: 'Session',
-	scopeMonth: 'Monat',
-	sessionHint: 'Seit dem Start von Verba',
-	empty: 'Noch keine Kosten erfasst.',
-	total: 'Summe',
-	audio: (duration: string): string => `${duration} Audio`,
-	tokensIn: (n: string): string => `Ein: ${n} Tokens`,
-	tokensOut: (n: string): string => `Aus: ${n} Tokens`,
-	tokens: (n: string): string => `${n} Tokens`,
-	category: {
-		Transcription: 'Transkription',
-		Processing: 'Bereinigung',
-		Embedding: 'Embedding',
-		Unknown: 'Unbekannt',
-	} as Record<string, string>,
-	estimate: (asOf: string): string => `Schätzung auf Basis der Listenpreise (Stand ${asOf}); die Rechnung des Anbieters kann abweichen.`,
-	reset: 'Zurücksetzen…',
-	resetConfirm: 'Alle erfassten Kosten löschen (diese Session und alle Monate)? Das lässt sich nicht rückgängig machen.',
-	resetYes: 'Löschen',
-	resetNo: 'Abbrechen',
-	resetting: 'Wird zurückgesetzt…',
-	resetDone: 'Kosten zurückgesetzt.',
-	resetFailed: (err: string): string => `Zurücksetzen fehlgeschlagen: ${err}`,
-	notLoaded: 'Kosten noch nicht geladen – bitte kurz warten.',
-	locale: 'de-CH',
-} as const;
+	trayLine: (session: string, month: string): string => t('cost.trayLine', { session, month }),
+	get scopeSession(): string { return t('cost.scopeSession'); },
+	get scopeMonth(): string { return t('cost.scopeMonth'); },
+	get sessionHint(): string { return t('cost.sessionHint'); },
+	get empty(): string { return t('cost.empty'); },
+	get total(): string { return t('cost.total'); },
+	audio: (duration: string): string => t('cost.audio', { duration }),
+	tokensIn: (n: string): string => t('cost.tokensIn', { n }),
+	tokensOut: (n: string): string => t('cost.tokensOut', { n }),
+	tokens: (n: string): string => t('cost.tokens', { n }),
+	get category(): Record<string, string> {
+		return {
+			Transcription: t('cost.category.Transcription'),
+			Processing: t('cost.category.Processing'),
+			Embedding: t('cost.category.Embedding'),
+			Unknown: t('cost.category.Unknown'),
+		};
+	},
+	estimate: (asOf: string): string => t('cost.estimate', { asOf }),
+	get reset(): string { return t('cost.reset'); },
+	get resetConfirm(): string { return t('cost.resetConfirm'); },
+	get resetYes(): string { return t('cost.resetYes'); },
+	get resetNo(): string { return t('cost.resetNo'); },
+	get resetting(): string { return t('cost.resetting'); },
+	get resetDone(): string { return t('cost.resetDone'); },
+	resetFailed: (error: string): string => t('cost.resetFailed', { error }),
+	get notLoaded(): string { return t('cost.notLoaded'); },
+	get locale(): string { return uiLocale(); },
+};

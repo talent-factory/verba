@@ -9,6 +9,7 @@ import type { DeliveryPorts, Intent, PasteOutcome } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { KeyPromptCoordinator } from '../../keyPrompt';
 import { createFakePromptPorts } from './fakeKeyPromptPorts';
+import { useUiLanguage } from './uiLanguageHook';
 
 /** All-stub dependency set; individual tests override behavior as needed. */
 export function createDeps() {
@@ -83,6 +84,8 @@ async function dictate(controller: DictationController): Promise<void> {
 }
 
 suite('DictationController', () => {
+	useUiLanguage('en');
+
 	let deps: ReturnType<typeof createDeps>;
 	let controller: DictationController;
 

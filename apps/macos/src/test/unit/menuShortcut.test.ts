@@ -3,6 +3,7 @@ import * as assert from 'assert';
 import { resolveConfig, type ShortcutsConfig } from '@verba/core';
 import { MenuShortcutBinding, type MenuShortcutPorts } from '../../menuShortcut';
 import { ObjectConfigProvider } from '../../config/verbaConfig';
+import { useUiLanguage } from './uiLanguageHook';
 
 function fakePorts(opts: { failRegister?: boolean } = {}) {
 	const calls: string[] = [];
@@ -27,6 +28,8 @@ const shortcuts = (openMenu: unknown): ShortcutsConfig =>
 	resolveConfig(new ObjectConfigProvider(openMenu === undefined ? {} : { shortcuts: { openMenu } })).shortcuts;
 
 suite('MenuShortcutBinding (VERBA-46)', () => {
+	useUiLanguage('en');
+
 	test('the default registers Control+Alt+M and switches the tap combination off', async () => {
 		const f = fakePorts();
 		await new MenuShortcutBinding(f.ports).apply(shortcuts(undefined));

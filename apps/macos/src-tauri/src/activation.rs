@@ -476,9 +476,7 @@ pub(crate) fn start(app: AppHandle) {
                 TAP_FAILED.store(true, Ordering::Relaxed);
                 let _ = app.emit(
                     "config:error",
-                    format!(
-                        "Push-to-Talk konnte nicht aktiviert werden ({e:?}) — nutze Ctrl+Alt+D."
-                    ),
+                    crate::i18n::tr_with("perm.pttActivationFailed", &[("error", &format!("{e:?}"))]),
                 );
                 return;
             }
@@ -491,9 +489,7 @@ pub(crate) fn start(app: AppHandle) {
                 TAP_FAILED.store(true, Ordering::Relaxed);
                 let _ = app.emit(
                     "config:error",
-                    format!(
-                        "Push-to-Talk konnte nicht aktiviert werden ({e:?}) — nutze Ctrl+Alt+D."
-                    ),
+                    crate::i18n::tr_with("perm.pttActivationFailed", &[("error", &format!("{e:?}"))]),
                 );
                 return;
             }

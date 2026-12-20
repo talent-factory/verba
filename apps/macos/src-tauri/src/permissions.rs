@@ -21,6 +21,7 @@
 //! unit-tested; the FFI checks and the polling thread are UAT-verified on a
 //! machine with the grants (the VERBA-38 part via the `tap-silent` simulation).
 
+use crate::i18n::{tr, tr_with};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -113,9 +114,9 @@ pub(crate) fn ptt_check_applicable(status: PermissionStatus, input_monitoring_at
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoticeItem {
     /// Clickable entry with a menu id handled by `menu.rs`.
-    Action { id: &'static str, label: &'static str },
+    Action { id: &'static str, label: String },
     /// Disabled (greyed) explanatory line.
-    Info(&'static str),
+    Info(String),
 }
 
 /// The notice entries for the top of the tray menu; empty when all is well.
@@ -125,43 +126,39 @@ pub(crate) fn notice_items(view: PermissionView) -> Vec<NoticeItem> {
     if !s.input_monitoring {
         items.push(NoticeItem::Action {
             id: MENU_ID_OPEN_INPUT_MONITORING,
-            label: "⚠ Eingabeüberwachung fehlt – Einstellungen öffnen…",
+            label: tr("perm.inputMonitoringMissing"),
         });
     }
     if !s.accessibility {
         items.push(NoticeItem::Action {
             id: MENU_ID_OPEN_ACCESSIBILITY,
-            label: "⚠ Bedienungshilfen fehlen – Einstellungen öffnen…",
+            label: tr("perm.accessibilityMissing"),
         });
     }
     if !s.input_monitoring || !s.accessibility {
-        items.push(NoticeItem::Info(
-            "Nach macOS-Update: Verba in der Liste mit «–» entfernen,",
-        ));
+        items.push(NoticeItem::Info(tr("perm.afterUpdate")));
         // A restart is only needed for Input Monitoring (the event tap is
         // installed once at launch); Accessibility is re-checked on every paste.
-        items.push(NoticeItem::Info(if s.input_monitoring {
-            "mit «+» neu hinzufügen."
+        items.push(NoticeItem::Info(tr(if s.input_monitoring {
+            "perm.readd"
         } else {
-            "mit «+» neu hinzufügen, dann Verba neu starten."
-        }));
+            "perm.readdRestart"
+        })));
         // Launching the binary directly from a terminal makes macOS check the
         // terminal app's grants instead of Verba's.
-        items.push(NoticeItem::Info(
-            "Direkt aus dem Terminal gestartet? Dann zählt die Freigabe des Terminals –",
-        ));
-        items.push(NoticeItem::Info("Verba stattdessen mit «open -a Verba» starten."));
+        items.push(NoticeItem::Info(tr("perm.fromTerminal")));
+        items.push(NoticeItem::Info(tr("perm.openA")));
     }
     if !s.input_monitoring {
-        items.push(NoticeItem::Info("Push-to-Talk ist aus – Ausweg: Ctrl+Alt+D (Start/Stopp)."));
+        items.push(NoticeItem::Info(tr("perm.pttOff")));
     }
     if !s.accessibility {
-        items.push(NoticeItem::Info("Ohne Bedienungshilfen kann Verba nicht einfügen."));
+        items.push(NoticeItem::Info(tr("perm.noPaste")));
     }
     if view.restart_needed() {
         items.push(NoticeItem::Action {
             id: MENU_ID_RESTART,
-            label: "⚠ Eingabeüberwachung erteilt – Verba neu starten",
+            label: tr("perm.restartGranted"),
         });
     }
     match view.ptt_tap() {
@@ -171,29 +168,25 @@ pub(crate) fn notice_items(view: PermissionView) -> Vec<NoticeItem> {
             // update): re-adding the grant and restarting is the expected remedy.
             items.push(NoticeItem::Action {
                 id: MENU_ID_OPEN_INPUT_MONITORING,
-                label: "⚠ Push-to-Talk empfängt keine Tastatur-Events – Einstellungen öffnen…",
+                label: tr("perm.tapSilent"),
             });
-            items.push(NoticeItem::Info(
-                "Eingabeüberwachung: Verba mit «–» entfernen, mit «+» neu hinzufügen,",
-            ));
-            items.push(NoticeItem::Info("dann Verba neu starten. Ausweg: Ctrl+Alt+D (Start/Stopp)."));
-            items.push(NoticeItem::Action { id: MENU_ID_RESTART, label: "Verba neu starten" });
+            items.push(NoticeItem::Info(tr("perm.tapSilentHint1")));
+            items.push(NoticeItem::Info(tr("perm.tapSilentHint2")));
+            items.push(NoticeItem::Action { id: MENU_ID_RESTART, label: tr("perm.restart") });
         }
         TapVerdict::Failed => {
             // The tap could not be created or its thread ended: a restart is the
             // first step; the grant is only a suspect if that does not help.
             items.push(NoticeItem::Action {
                 id: MENU_ID_RESTART,
-                label: "⚠ Push-to-Talk konnte nicht gestartet werden – Verba neu starten",
+                label: tr("perm.tapFailed"),
             });
-            items.push(NoticeItem::Info(
-                "Hilft das nicht: Verba in der Eingabeüberwachung mit «–» entfernen, «+» neu hinzufügen.",
-            ));
+            items.push(NoticeItem::Info(tr("perm.tapFailedHint")));
             items.push(NoticeItem::Action {
                 id: MENU_ID_OPEN_INPUT_MONITORING,
-                label: "Eingabeüberwachung öffnen…",
+                label: tr("perm.openInputMonitoring"),
             });
-            items.push(NoticeItem::Info("Ausweg: Ctrl+Alt+D (Start/Stopp)."));
+            items.push(NoticeItem::Info(tr("perm.fallback")));
         }
     }
     items
@@ -202,25 +195,25 @@ pub(crate) fn notice_items(view: PermissionView) -> Vec<NoticeItem> {
 /// Short warning appended to the tray tooltip; `None` when all is well.
 pub(crate) fn tooltip_warning(view: PermissionView) -> Option<String> {
     let s = view.status;
-    let mut parts: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     if !s.input_monitoring {
-        parts.push("Eingabeüberwachung fehlt (Push-to-Talk aus, Ctrl+Alt+D geht)");
+        parts.push(tr("perm.tipInputMonitoring"));
     }
     if !s.accessibility {
-        parts.push("Bedienungshilfen fehlen (Einfügen geht nicht)");
+        parts.push(tr("perm.tipAccessibility"));
     }
     if view.restart_needed() {
-        parts.push("Verba neu starten, damit Push-to-Talk greift");
+        parts.push(tr("perm.tipRestart"));
     }
     match view.ptt_tap() {
         TapVerdict::Ok => {}
-        TapVerdict::Silent => parts.push("Push-to-Talk empfängt keine Tastatur-Events (Ctrl+Alt+D geht)"),
-        TapVerdict::Failed => parts.push("Push-to-Talk konnte nicht gestartet werden (Ctrl+Alt+D geht)"),
+        TapVerdict::Silent => parts.push(tr("perm.tipTapSilent")),
+        TapVerdict::Failed => parts.push(tr("perm.tipTapFailed")),
     }
     if parts.is_empty() {
         None
     } else {
-        Some(format!("⚠ {} – Details im Menü", parts.join("; ")))
+        Some(tr_with("perm.tipSuffix", &[("warnings", &parts.join("; "))]))
     }
 }
 
@@ -279,7 +272,7 @@ pub(crate) fn open_pane_for(app: &AppHandle, id: &str) {
         eprintln!("[Verba] Could not open System Settings ({url}): {e}");
         let _ = app.emit(
             "config:error",
-            format!("Could not open System Settings: {e}. Open Privacy & Security manually."),
+            tr_with("perm.openSettingsFailed", &[("error", &e)]),
         );
     }
 }
@@ -552,8 +545,8 @@ mod tests {
         items
             .iter()
             .map(|i| match i {
-                NoticeItem::Action { label, .. } => *label,
-                NoticeItem::Info(text) => *text,
+                NoticeItem::Action { label, .. } => label.as_str(),
+                NoticeItem::Info(text) => text.as_str(),
             })
             .collect::<Vec<_>>()
             .join("\n")

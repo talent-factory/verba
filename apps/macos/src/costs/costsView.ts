@@ -10,6 +10,7 @@ import { listen } from '@tauri-apps/api/event';
 import { formatCost } from '@verba/core';
 import { groupByProvider, isCostSnapshot, usageLines, type CostSnapshot } from './costModel';
 import { COST_TEXT } from './costText';
+import { syncUiLanguage, uiLanguage } from '../i18n';
 
 type Scope = 'session' | 'month';
 
@@ -26,12 +27,17 @@ const confirmBox = $('confirm');
 const confirmYes = $<HTMLButtonElement>('confirm-yes');
 const confirmNo = $<HTMLButtonElement>('confirm-no');
 
-scopeSession.textContent = COST_TEXT.scopeSession;
-scopeMonth.textContent = COST_TEXT.scopeMonth;
-resetButton.textContent = COST_TEXT.reset;
-$('confirm-text').textContent = COST_TEXT.resetConfirm;
-confirmYes.textContent = COST_TEXT.resetYes;
-confirmNo.textContent = COST_TEXT.resetNo;
+/** The fixed texts, in the active interface language (VERBA-50). */
+function applyStaticTexts(): void {
+	document.documentElement.lang = uiLanguage();
+	scopeSession.textContent = COST_TEXT.scopeSession;
+	scopeMonth.textContent = COST_TEXT.scopeMonth;
+	resetButton.textContent = COST_TEXT.reset;
+	$('confirm-text').textContent = COST_TEXT.resetConfirm;
+	confirmYes.textContent = COST_TEXT.resetYes;
+	confirmNo.textContent = COST_TEXT.resetNo;
+}
+applyStaticTexts();
 
 let scope: Scope = 'session';
 let snapshot: CostSnapshot | null = null;
@@ -133,7 +139,14 @@ void listen('costs:changed', () => {
 void listen('costs:opened', () => {
 	closeConfirm();
 	if (!resetPending) { setStatus(''); }
-	void load();
+	void syncUiLanguage(invoke).then(() => { applyStaticTexts(); return load(); });
+});
+// A tray change of `uiLanguage` (VERBA-50): the main WebView republishes the
+// snapshot (tray line, month label) in the new language, see main.ts.
+void listen('config:changed', () => {
+	void syncUiLanguage(invoke).then((changed) => {
+		if (changed) { applyStaticTexts(); render(); }
+	});
 });
 
-void load();
+void syncUiLanguage(invoke).then(() => { applyStaticTexts(); return load(); });

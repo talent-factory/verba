@@ -1,6 +1,6 @@
 import type { ConfigProvider } from './adapters';
 import type { PipelineContext } from './pipeline';
-import { resolveTemplateOutputLanguage, type ResolvedConfig, type Template } from './config';
+import { PLAIN_CLEANUP_TEMPLATE_NAME, resolveTemplateOutputLanguage, type ResolvedConfig, type Template } from './config';
 
 /**
  * A `ConfigProvider` over a parsed JSON object (e.g. `~/.config/verba/config.json`);
@@ -31,6 +31,9 @@ export class ObjectConfigProvider implements ConfigProvider {
 export function cleanupContextFor(config: ResolvedConfig, context?: PipelineContext, templateOverride?: Template): PipelineContext {
 	const template = templateOverride ?? config.activeTemplate;
 	const merged: PipelineContext = { ...context, templatePrompt: template.prompt };
+	if (template.name === PLAIN_CLEANUP_TEMPLATE_NAME) {
+		merged.plainCleanup = true;
+	}
 	if (config.language !== 'auto') {
 		merged.detectedLanguage = config.language;
 	}

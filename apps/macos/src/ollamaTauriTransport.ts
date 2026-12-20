@@ -20,7 +20,12 @@ export function createOllamaTauriTransport(invoke: InvokeFn): OllamaTransport {
 	const call = async (path: string, body: string | undefined, signal?: AbortSignal): Promise<OllamaHttpResponse> => {
 		if (signal?.aborted) { throw abortError(); }
 		const requestId = crypto.randomUUID();
-		const onAbort = (): void => { void invoke('cancel_request', { requestId }).catch(() => {}); };
+		const onAbort = (): void => {
+			// A failed cancel leaves the native request running up to its own timeout; say so.
+			void invoke('cancel_request', { requestId }).catch((err: unknown) => {
+				console.warn('[Verba] ollama cancel_request failed:', err);
+			});
+		};
 		signal?.addEventListener('abort', onAbort, { once: true });
 		try {
 			return await invoke<OllamaHttpResponse>('ollama_request', { request: { path, body, requestId } });

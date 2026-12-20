@@ -139,8 +139,8 @@ function isOverloadedError(err: unknown): boolean {
  * (VERBA-15) only when offline, never on a 401/429/5xx.
  */
 export class CleanupConnectionError extends Error {
-	constructor(detail: string) {
-		super(`Post-processing failed: Claude is not reachable (${detail})`);
+	constructor(detail: string, options?: { cause?: unknown }) {
+		super(`Post-processing failed: Claude is not reachable (${detail})`, options);
 		this.name = 'CleanupConnectionError';
 	}
 }
@@ -383,7 +383,7 @@ export class CleanupService implements ProcessingStage {
 		}
 		const detail = err instanceof Error ? err.message : String(err);
 		if (err instanceof APIConnectionError) {
-			throw new CleanupConnectionError(detail);
+			throw new CleanupConnectionError(detail, { cause: err });
 		}
 		return throwWithStatus(`Post-processing failed: ${detail}`);
 	}

@@ -27,9 +27,12 @@ fails or times out (30 s), the raw transcript comes back with a warning. With
 the cloud.
 With `cleanup.provider: "local"` (VERBA-15) the cleanup runs through Ollama on
 `127.0.0.1:11434` with `cleanup.localModel` and no Anthropic key is needed; if
-Ollama is not running, the raw transcript comes back with a warning and
-nothing goes to Claude. An unknown `cleanup.provider` skips the cleanup the
-same way. Unlike the macOS app there is no automatic offline fallback.
+Ollama is not running, the model is missing, or its answer is discarded (empty,
+or far longer than the dictation under the *Freitext* template), the raw
+transcript comes back with `cleaned: false`, a warning, and nothing goes to
+Claude. A `cleanup.provider` other than `claude`/`local`, and a `config.json`
+that cannot be read, skip the cleanup the same way. Unlike the macOS app there
+is no automatic offline fallback.
 
 ## Setup
 

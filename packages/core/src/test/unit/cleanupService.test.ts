@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 
-import { APIConnectionError } from '@anthropic-ai/sdk';
+import { APIConnectionError, APIConnectionTimeoutError } from '@anthropic-ai/sdk';
 import { CleanupConnectionError, CleanupService, stripOuterCodeFence } from '../../cleanupService';
 import { CLAUDE_COST_MODEL } from '../../costs';
 import { PipelineContext } from '../../pipeline';
@@ -363,6 +363,29 @@ suite('CleanupService', () => {
 		await assert.rejects(
 			() => service.process('test'),
 			(err: unknown) => err instanceof CleanupConnectionError && /not reachable/.test((err as Error).message),
+		);
+	});
+
+	test('keeps the SDK error as cause, and counts an SDK connection timeout as unreachable too', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		const timeout = new APIConnectionTimeoutError();
+		fakeClient.messages.create.rejects(timeout);
+		await assert.rejects(
+			() => service.process('test'),
+			(err: unknown) => err instanceof CleanupConnectionError && (err as Error).cause === timeout,
+		);
+	});
+
+	test('an abort wins over a connection error (no offline fallback after a timeout)', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		const ac = new AbortController();
+		fakeClient.messages.create.callsFake(async () => {
+			ac.abort();
+			throw new APIConnectionError({ message: 'Connection error.' });
+		});
+		await assert.rejects(
+			() => service.process('test', undefined, ac.signal),
+			(err: unknown) => (err as Error).name === 'AbortError' && !(err instanceof CleanupConnectionError),
 		);
 	});
 

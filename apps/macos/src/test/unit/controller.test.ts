@@ -1169,6 +1169,31 @@ suite('DictationController', () => {
 		assert.ok(both.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineAllLocal));
 	});
 
+	test('a local cleanup that times out names the local model, not Claude, and shows no "cleaned" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake((_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			return new Promise(() => {});
+		});
+		await dictate(new DictationController({ ...(deps as unknown as ControllerDeps), cleanupTimeoutMs: 10 }));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'), 'the raw transcript is delivered');
+		assert.ok(deps.notifier.warn.calledWithMatch(/local cleanup timed out/));
+		assert.ok(deps.notifier.warn.neverCalledWithMatch(/Claude may be unreachable/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('a rejected local result delivers the raw transcript without the "cleaned locally" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			throw new Error('Local cleanup result discarded: the local model answered the dictation instead of cleaning it');
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'));
+		assert.ok(deps.notifier.warn.calledWithMatch(/cleanup skipped/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
 	test('a Claude cleanup shows no local hint', async () => {
 		const deps = createDeps();
 		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {

@@ -53,6 +53,9 @@ export function resolveTemplateOutputLanguage(raw: unknown): LanguageCode | unde
  *  Shared by both hosts so a rename can't silently desync the two agent-selection paths. */
 export const AGENT_INSTRUCTION_TEMPLATE_NAME = 'Agent Instruction';
 
+/** Name of the bundled plain-cleanup template (marks `PipelineContext.plainCleanup`). */
+export const PLAIN_CLEANUP_TEMPLATE_NAME = 'Freitext';
+
 /** The surface class the macOS host detects for the frontmost app. */
 export type SurfaceClass = 'generic' | 'editor' | 'agent';
 
@@ -386,12 +389,23 @@ function resolveActivation(provider: ConfigProvider): ActivationConfig {
  * wrong-typed or absent field falls back to its default. Templates are
  * all-or-nothing (one invalid entry → the 10 bundled defaults).
  */
+/**
+ * `cleanup.provider`: `claude` only when the key is absent. Any value that is
+ * present stays as written (a non-string as its JSON text, a blank string as
+ * `""`), so the host refuses it with `cleanupProviderKind` instead of sending
+ * the transcript of a user who meant `local` to the cloud (VERBA-15).
+ */
+function resolveCleanupProvider(raw: unknown): string {
+	if (raw === undefined) { return 'claude'; }
+	return typeof raw === 'string' ? raw.trim() : JSON.stringify(raw);
+}
+
 export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 	const rawLanguage = provider.get<unknown>('language', 'auto');
 	const rawTranscriptionLanguage = provider.get<unknown>('transcription.language', 'multi');
 	const rawProvider = provider.get<unknown>('transcription.provider', 'deepgram');
 	const rawLocalModel = provider.get<unknown>('transcription.localModel', 'base');
-	const rawCleanupProvider = provider.get<unknown>('cleanup.provider', 'claude');
+	const rawCleanupProvider = provider.get<unknown>('cleanup.provider', undefined);
 	const rawCleanupLocalModel = provider.get<unknown>('cleanup.localModel', DEFAULT_LOCAL_CLEANUP_MODEL);
 	const rawGlossary = provider.get<unknown>('glossary', []);
 	const rawExpansions = provider.get<unknown>('expansions', []);
@@ -410,7 +424,7 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 		transcriptionLanguage: nonEmptyString(rawTranscriptionLanguage) ? rawTranscriptionLanguage : 'multi',
 		provider: nonEmptyString(rawProvider) ? rawProvider : 'deepgram',
 		localModel: nonEmptyString(rawLocalModel) ? rawLocalModel : 'base',
-		cleanupProvider: nonEmptyString(rawCleanupProvider) ? rawCleanupProvider.trim() : 'claude',
+		cleanupProvider: resolveCleanupProvider(rawCleanupProvider),
 		cleanupLocalModel: nonEmptyString(rawCleanupLocalModel) ? rawCleanupLocalModel.trim() : DEFAULT_LOCAL_CLEANUP_MODEL,
 		glossary: resolveStringArray(rawGlossary),
 		expansions: resolveExpansionArray(rawExpansions),

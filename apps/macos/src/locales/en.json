@@ -42,6 +42,8 @@
   "notify.discardStopTimeout": "Verba: the discarded recording could not be stopped (timed out after {ms}ms) — the audio device may be stuck; restart Verba if it persists.",
   "notify.cleanupSkipped": "Verba: cleanup skipped — using raw transcript ({error})",
   "notify.cleanupTimeout": "Verba: cleanup timed out after {ms}ms — Claude may be unreachable; using raw transcript.",
+  "notify.cleanupTimeoutLocal": "Verba: local cleanup timed out after {ms}ms — Ollama answered too slowly (the model may still be loading); using raw transcript.",
+  "notify.localCleanupNotReady": "Verba: local cleanup not ready — {error}",
   "notify.focusNotReturned": "Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.",
   "notify.secureInput": "Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.",
   "notify.focusChanged": "Verba: focus changed while the menu was open — transcript left on the clipboard, press ⌘V to insert.",
@@ -218,7 +220,7 @@
 
   "hud.localCleanup": "Cleaned locally (simplified)",
   "hud.cleanupOfflineFallback": "Offline – cleaned locally (simplified)",
-  "hud.offlineAllLocal": "Offline – transcribed and cleaned locally",
+  "hud.offlineAllLocal": "Offline – transcribed and cleaned locally (simplified)",
   "error.cleanupProviderInvalid": "unknown cleanup provider “{value}” (cleanup.provider: “claude” or “local”; is config.json readable?). Nothing was sent",
   "error.cleanupOfflineLocalFailed": "Claude is unreachable ({error}), and the local cleanup failed too: {local}",
   "menu.cleanupProvider": "Cleanup",

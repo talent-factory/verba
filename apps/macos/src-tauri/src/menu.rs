@@ -182,7 +182,8 @@ fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Erro
     let mut refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
     refs.push(&sep);
     refs.push(&info);
-    let title = if read_config_value(CLEANUP_PROVIDER_KEY, "claude") == "local" {
+    // Trimmed like core does, so the tray agrees with the frontend on " local ".
+    let title = if read_config_value(CLEANUP_PROVIDER_KEY, "claude").trim() == "local" {
         tr("menu.cleanupProviderLocalActive")
     } else {
         tr("menu.cleanupProvider")

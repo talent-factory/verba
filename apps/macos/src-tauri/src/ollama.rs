@@ -36,6 +36,24 @@ enum Endpoint {
     Tags,
 }
 
+impl Endpoint {
+    /// The URL path, from the allow-list itself: the request URL is built from
+    /// this, never from the path the WebView sent.
+    fn path(self) -> &'static str {
+        match self {
+            Endpoint::Chat => "/api/chat",
+            Endpoint::Tags => "/api/tags",
+        }
+    }
+
+    fn timeout(self) -> Duration {
+        match self {
+            Endpoint::Chat => CHAT_TIMEOUT,
+            Endpoint::Tags => TAGS_TIMEOUT,
+        }
+    }
+}
+
 /// Maps a request to an allowed endpoint: `POST /api/chat` with a body or
 /// `GET /api/tags` without one. Everything else is refused.
 fn endpoint(path: &str, has_body: bool) -> Option<Endpoint> {
@@ -61,10 +79,26 @@ pub struct OllamaResponse {
     body: String,
 }
 
-/// True when a reqwest error means "Ollama is not there" (connect refused or
-/// timed out), as opposed to a failure after it answered.
+/// True when a reqwest error means "Ollama is not there": the connection
+/// could not be made (refused, or no connect within `CONNECT_TIMEOUT`). A
+/// request that connected but got no answer in time is not this — Ollama runs
+/// but is slow (a cold model, a long generation).
 fn is_unreachable(e: &reqwest::Error) -> bool {
-    e.is_connect() || (e.is_timeout() && !e.is_body())
+    e.is_connect()
+}
+
+/// The error text for a failed send.
+fn send_error(e: &reqwest::Error, ep: Endpoint) -> String {
+    if is_unreachable(e) {
+        format!("{OLLAMA_UNREACHABLE}: {e}")
+    } else if e.is_timeout() {
+        format!(
+            "Ollama did not answer within {} s (it runs, but the model may still be loading)",
+            ep.timeout().as_secs()
+        )
+    } else {
+        format!("Ollama request failed: {e}")
+    }
 }
 
 #[tauri::command]
@@ -77,17 +111,13 @@ pub async fn ollama_request(
     };
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(if ep == Endpoint::Chat {
-            CHAT_TIMEOUT
-        } else {
-            TAGS_TIMEOUT
-        })
+        .timeout(ep.timeout())
         .redirect(reqwest::redirect::Policy::none())
         // Loopback only: a system proxy must not see the transcript.
         .no_proxy()
         .build()
         .map_err(|e| format!("failed to build the Ollama HTTP client: {e}"))?;
-    let url = format!("{OLLAMA_BASE}{}", request.path);
+    let url = format!("{OLLAMA_BASE}{}", ep.path());
     let req = match ep {
         Endpoint::Chat => client
             .post(url)
@@ -96,13 +126,7 @@ pub async fn ollama_request(
         Endpoint::Tags => client.get(url),
     };
     let work = async {
-        let response = req.send().await.map_err(|e| {
-            if is_unreachable(&e) {
-                format!("{OLLAMA_UNREACHABLE}: {e}")
-            } else {
-                format!("Ollama request failed: {e}")
-            }
-        })?;
+        let response = req.send().await.map_err(|e| send_error(&e, ep))?;
         let status = response.status().as_u16();
         let body = response
             .text()
@@ -133,8 +157,22 @@ mod tests {
     }
 
     #[test]
-    fn the_base_is_loopback() {
+    fn the_base_is_loopback_and_urls_come_from_the_allow_list() {
         assert!(OLLAMA_BASE.starts_with("http://127.0.0.1:"));
+        for (path, body) in [("/api/chat", true), ("/api/tags", false)] {
+            let ep = endpoint(path, body).unwrap();
+            assert_eq!(ep.path(), path);
+        }
+    }
+
+    #[test]
+    fn the_request_id_uses_the_frontends_field_name() {
+        // `default` would hide a mismatch: the request would just be uncancellable.
+        let r: OllamaRequest =
+            serde_json::from_str(r#"{"path":"/api/tags","body":null,"requestId":"x"}"#).unwrap();
+        assert_eq!(r.request_id.as_deref(), Some("x"));
+        let ts = include_str!("../../src/ollamaTauriTransport.ts");
+        assert!(ts.contains("{ request: { path, body, requestId } }"));
     }
 
     #[test]

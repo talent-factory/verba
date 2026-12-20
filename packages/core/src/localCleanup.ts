@@ -1,7 +1,6 @@
 import type { PipelineContext } from './pipeline';
-import type { Notifier } from './adapters';
 import { buildCleanupPrompt, stripOuterCodeFence, type Expansion } from './cleanupService';
-import { DEFAULT_LOCAL_CLEANUP_MODEL, DEFAULT_TEMPLATES } from './config';
+import { DEFAULT_LOCAL_CLEANUP_MODEL } from './config';
 
 /**
  * Local cleanup through Ollama (VERBA-15): the same prompt as the Claude
@@ -41,6 +40,36 @@ export class LocalCleanupModelMissingError extends Error {
 	}
 }
 
+/**
+ * The configured model runs in Ollama's cloud (`…-cloud` tags such as
+ * `gpt-oss:120b-cloud`): the transcript would leave the machine, so the local
+ * cleanup refuses it.
+ */
+export class LocalCleanupCloudModelError extends Error {
+	constructor(readonly model: string) {
+		super(`Local cleanup model "${model}" runs in Ollama's cloud, not on this machine. Choose a local model in cleanup.localModel.`);
+		this.name = 'LocalCleanupCloudModelError';
+	}
+}
+
+/**
+ * The local model's answer was unusable (empty, or it answered the dictation
+ * instead of cleaning it). The host delivers the raw transcript and reports
+ * this — never as a successful cleanup.
+ */
+export class LocalCleanupRejectedError extends Error {
+	constructor(reason: string) {
+		super(`Local cleanup result discarded: ${reason}`);
+		this.name = 'LocalCleanupRejectedError';
+	}
+}
+
+/** True for an Ollama cloud model (`name:…-cloud` or `name:cloud`), which runs remotely. */
+export function isOllamaCloudModel(name: string): boolean {
+	const tag = normalizeOllamaModel(name).split(':').pop() ?? '';
+	return /(^|-)cloud$/i.test(tag);
+}
+
 /** One `/api/chat` request body (non-streaming). */
 export interface OllamaChatRequest {
 	model: string;
@@ -58,8 +87,8 @@ export interface OllamaHttpResponse {
 }
 
 /**
- * Minimal transport to Ollama. Hosts differ: VS Code (Node) can `fetch`
- * directly ({@link fetchOllamaTransport}); the macOS WebView goes through a
+ * Minimal transport to Ollama. Hosts differ: Node hosts (`verba-mcp`) can
+ * `fetch` directly ({@link fetchOllamaTransport}); the macOS WebView goes through a
  * native command restricted to the loopback address. `post`/`get` throw
  * {@link LocalCleanupUnavailableError} when Ollama cannot be reached and an
  * `AbortError` when `signal` fires.
@@ -69,7 +98,22 @@ export interface OllamaTransport {
 	get(path: '/api/tags', signal?: AbortSignal): Promise<OllamaHttpResponse>;
 }
 
-/** An {@link OllamaTransport} over `fetch` (Node 18+ / VS Code). */
+/** Node's `fetch` rejects with `TypeError("fetch failed")`; the reason (ECONNREFUSED, …) is its `cause`. */
+function fetchErrorDetail(err: unknown): string {
+	if (!(err instanceof Error)) { return String(err); }
+	const cause = (err as { cause?: unknown }).cause;
+	if (cause instanceof Error) {
+		const code = (cause as { code?: unknown }).code;
+		return `${err.message}: ${typeof code === 'string' ? `${code} ` : ''}${cause.message}`.trim();
+	}
+	return err.message;
+}
+
+function isAbort(err: unknown): boolean {
+	return err instanceof Error && err.name === 'AbortError';
+}
+
+/** An {@link OllamaTransport} over `fetch` (Node 18+, used by `verba-mcp`). */
 export function fetchOllamaTransport(
 	baseUrl: string = OLLAMA_DEFAULT_URL,
 	fetchFn: typeof fetch = fetch,
@@ -79,10 +123,16 @@ export function fetchOllamaTransport(
 		try {
 			res = await fetchFn(`${baseUrl}${path}`, init);
 		} catch (err) {
-			if (err instanceof Error && err.name === 'AbortError') { throw err; }
-			throw new LocalCleanupUnavailableError(err instanceof Error ? err.message : String(err));
+			if (isAbort(err)) { throw err; }
+			throw new LocalCleanupUnavailableError(fetchErrorDetail(err));
 		}
-		return { status: res.status, body: await res.text() };
+		try {
+			return { status: res.status, body: await res.text() };
+		} catch (err) {
+			if (isAbort(err)) { throw err; }
+			// Ollama answered, then dropped the connection (e.g. its runner crashed).
+			throw new Error(`Local cleanup failed: Ollama closed the connection while answering (${fetchErrorDetail(err)})`, { cause: err });
+		}
 	};
 	return {
 		post: (path, body, signal) => call(path, {
@@ -112,7 +162,7 @@ export function stripThinking(text: string): string {
 }
 
 /**
- * True when a plain cleanup (no template or Freitext, no selection) came back far longer
+ * True when a plain cleanup (`plainCleanup`, no selection) came back far longer
  * than the transcript: a small model answered or executed the dictation
  * ("write a poem about cats") instead of cleaning it. Cleaning only shortens or
  * keeps the length; voice commands and expansions add a little.
@@ -121,21 +171,29 @@ export function looksLikeAnAnswer(input: string, output: string): boolean {
 	return output.length > input.length * 2 + 40;
 }
 
-/** The bundled "Freitext" prompt: a plain cleanup, unlike the other templates,
- *  which may legitimately expand the dictation. */
-const PLAIN_CLEANUP_PROMPT = DEFAULT_TEMPLATES.find(t => t.name === 'Freitext')?.prompt;
-
-/** True when the context asks for a plain cleanup (no template, or the bundled
- *  "Freitext" one, which both hosts always pass via `cleanupContextFor`). */
+/** True when the context asks for a plain cleanup: no template at all, or the
+ *  one `cleanupContextFor` marks `plainCleanup` (the "Freitext" template). */
 export function isPlainCleanup(context?: PipelineContext): boolean {
-	return !context?.templatePrompt || context.templatePrompt === PLAIN_CLEANUP_PROMPT;
+	return !context?.templatePrompt || context.plainCleanup === true;
+}
+
+/** Ollama's error for a model that is not installed: `{"error":"model \"x\" not found, try pulling it first"}`. */
+function isModelNotFound(res: OllamaHttpResponse): boolean {
+	if (res.status !== 404) { return false; }
+	try {
+		const error = (JSON.parse(res.body) as { error?: unknown }).error;
+		return typeof error === 'string' && /model .*not found/i.test(error);
+	} catch {
+		return false;
+	}
 }
 
 /**
  * Cleans a transcript with a local model through Ollama. Same prompt as
  * `CleanupService` (via {@link buildCleanupPrompt}), no API key, no cost.
- * Never falls back to the cloud: an unreachable Ollama or a missing model is
- * an error the host reports (and then delivers the raw transcript).
+ * Never falls back to the cloud: an unreachable Ollama, a missing model, a
+ * cloud model or an unusable answer is an error the host reports (and then
+ * delivers the raw transcript).
  */
 export class LocalCleanupService {
 	readonly name = 'Local Text Cleanup';
@@ -145,51 +203,67 @@ export class LocalCleanupService {
 	constructor(
 		private readonly transport: OllamaTransport,
 		private model: string = DEFAULT_LOCAL_CLEANUP_MODEL,
-		private readonly notifier?: Notifier,
 	) {}
+
+	private assertLocalModel(): void {
+		if (isOllamaCloudModel(this.model)) { throw new LocalCleanupCloudModelError(this.model); }
+	}
 
 	setModel(model: string): void { this.model = model; }
 	getModel(): string { return this.model; }
 	setGlossary(terms: string[]): void { this.glossary = [...terms]; }
 	setExpansions(expansions: Expansion[]): void { this.expansions = [...expansions]; }
 
-	/** True when Ollama answers and has the configured model installed. Never throws. */
+	/**
+	 * True when Ollama answers and has the configured (local, not cloud) model
+	 * installed. Never throws; logs why it is not ready.
+	 */
 	async isReady(signal?: AbortSignal): Promise<boolean> {
+		const notReady = (why: string): false => {
+			console.warn(`[Verba] local cleanup not ready (${this.model}): ${why}`);
+			return false;
+		};
+		if (isOllamaCloudModel(this.model)) { return notReady('cloud model'); }
 		try {
 			const res = await this.transport.get('/api/tags', signal);
-			if (res.status !== 200) { return false; }
+			if (res.status !== 200) { return notReady(`Ollama answered HTTP ${res.status}`); }
 			const models = (JSON.parse(res.body) as { models?: { name?: string }[] }).models ?? [];
 			const wanted = normalizeOllamaModel(this.model);
-			return models.some(m => typeof m.name === 'string' && normalizeOllamaModel(m.name) === wanted);
-		} catch {
-			return false;
+			return models.some(m => typeof m.name === 'string' && normalizeOllamaModel(m.name) === wanted)
+				|| notReady('model not installed');
+		} catch (err) {
+			return notReady(err instanceof Error ? err.message : String(err));
 		}
 	}
 
 	/**
 	 * Loads the model into memory ahead of the first dictation (an empty chat
-	 * request, Ollama's documented preload). Best effort: failures are logged.
+	 * request, Ollama's documented preload). Throws the same errors as
+	 * {@link process} (Ollama down, model missing, cloud model, HTTP error), so
+	 * the host can tell the user right when the local cleanup is selected.
 	 */
 	async preload(): Promise<void> {
-		try {
-			await this.transport.post('/api/chat', this.request([]));
-		} catch (err) {
-			console.warn(`[Verba] local cleanup preload failed: ${err instanceof Error ? err.message : String(err)}`);
-		}
+		this.assertLocalModel();
+		this.checkStatus(await this.transport.post('/api/chat', this.request([])));
 	}
 
-	async process(input: string, context?: PipelineContext, signal?: AbortSignal): Promise<string> {
-		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, this.glossary, this.expansions);
-		const res = await this.transport.post('/api/chat', this.request([
-			{ role: 'system', content: systemPrompt },
-			{ role: 'user', content: userMessage },
-		]), signal);
-		if (res.status === 404 && /not found/i.test(res.body)) {
+	private checkStatus(res: OllamaHttpResponse): void {
+		if (isModelNotFound(res)) {
 			throw new LocalCleanupModelMissingError(this.model);
 		}
 		if (res.status !== 200) {
 			throw new Error(`Local cleanup failed: Ollama answered HTTP ${res.status}: ${res.body.slice(0, 200)}`);
 		}
+	}
+
+	async process(input: string, context?: PipelineContext, signal?: AbortSignal): Promise<string> {
+		this.assertLocalModel();
+		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, this.glossary, this.expansions);
+		const res = await this.transport.post('/api/chat', this.request([
+			{ role: 'system', content: systemPrompt },
+			{ role: 'user', content: userMessage },
+		]), signal);
+		this.checkStatus(res);
 		let content: unknown;
 		try {
 			content = (JSON.parse(res.body) as { message?: { content?: unknown } }).message?.content;
@@ -204,13 +278,11 @@ export class LocalCleanupService {
 			if (hasSelection) {
 				throw new Error('Local cleanup returned an empty response. Your selection was not modified.');
 			}
-			this.notifier?.warn('Verba: Local cleanup returned an empty response. Inserting raw transcript instead.');
-			return input;
+			throw new LocalCleanupRejectedError('the local model returned an empty response');
 		}
 		if (isPlainCleanup(context) && !hasSelection && looksLikeAnAnswer(input, text)) {
 			console.warn(`[Verba] local cleanup output is ${text.length} chars for a ${input.length}-char transcript; using the raw transcript`);
-			this.notifier?.warn('Verba: The local model answered the dictation instead of cleaning it. Inserting raw transcript instead.');
-			return input;
+			throw new LocalCleanupRejectedError('the local model answered the dictation instead of cleaning it');
 		}
 		return text;
 	}

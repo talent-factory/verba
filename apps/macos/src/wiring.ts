@@ -9,7 +9,7 @@ import { TauriHistoryStore } from './adapters/historyStore';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
 import { WhisperTauriProvider } from './whisperTauriProvider';
 import { TranscriptionSwitch } from './transcriptionSwitch';
-import { CleanupSwitch } from './cleanupSwitch';
+import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
@@ -152,7 +152,6 @@ export async function createDictationController(): Promise<{
 	const localCleanup = new LocalCleanupService(
 		createOllamaTauriTransport(invoke),
 		configState.current.cleanupLocalModel,
-		notifier,
 	);
 	localCleanup.setGlossary(configState.current.glossary);
 	localCleanup.setExpansions(configState.current.expansions);
@@ -166,11 +165,14 @@ export async function createDictationController(): Promise<{
 	);
 	// After startup or a config change: in local mode, load the model ahead
 	// of the first dictation (Ollama keeps it for 15 min after each use).
+	let localCleanupKey: string | undefined;
 	const syncLocalCleanup = (): void => {
-		const local = configState.current.cleanupProvider === 'local';
-		localCleanup.setModel(configState.current.cleanupLocalModel);
-		setLocalCleanupActive(local);
-		if (local) { void localCleanup.preload(); }
+		localCleanupKey = applyLocalCleanup(configState.current, {
+			setModel: (model) => localCleanup.setModel(model),
+			preload: () => localCleanup.preload(),
+			setActive: setLocalCleanupActive,
+			notReady: (error) => notifier.warn(t('notify.localCleanupNotReady', { error })),
+		}, localCleanupKey);
 	};
 	syncLocalCleanup();
 
@@ -277,12 +279,8 @@ export async function createDictationController(): Promise<{
 				// the late but billed call is recorded here directly.
 				cleanup.lastUsage = undefined;
 				try {
-					const result = await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
-					if (meta) {
-						meta.cleanedBy = result.cleanedBy;
-						meta.offlineFallback = result.offlineFallback;
-					}
-					return result.text;
+					// The switch records who cleans in `meta` (HUD, timeout message).
+					return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta);
 				} finally {
 					// (Read back after the await; TS would narrow it to the `undefined` set above.)
 					const usage = cleanup.lastUsage as CleanupService['lastUsage'];

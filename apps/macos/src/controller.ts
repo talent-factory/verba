@@ -1,4 +1,4 @@
-import { DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupService } from '@verba/core';
+import { DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupProviderKind, type CleanupService } from '@verba/core';
 import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
@@ -214,11 +214,12 @@ export interface CleanupMeta {
 	 */
 	settled?: boolean;
 	/**
-	 * Who cleaned the transcript (VERBA-15): `local` = the simplified local
-	 * cleanup (Ollama), which the HUD then says. Unset = Claude (test fakes).
+	 * Who cleans the transcript (VERBA-15), set by the cleanup switch before
+	 * the local model starts: `local` = the simplified local cleanup (Ollama),
+	 * which the HUD then says (and a timeout names). Unset = Claude (test fakes).
 	 */
-	cleanedBy?: 'claude' | 'local';
-	/** Claude was unreachable and the local model cleaned instead. */
+	cleanedBy?: CleanupProviderKind;
+	/** Claude was unreachable and the local model cleans instead (only with `cleanedBy: 'local'`). */
 	offlineFallback?: boolean;
 }
 
@@ -707,7 +708,7 @@ export class DictationController {
 			}
 			if (cleanupKeyReady) {
 				try {
-					// A stall (not just a thrown error) must also fall back: the Anthropic
+					// A stall (not just a thrown error) must also fall back: the cleanup
 					// call has no short timeout of its own, so without this a hung request
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
@@ -729,7 +730,8 @@ export class DictationController {
 						// A stall is systemic (network down / Anthropic outage), unlike a
 						// benign cancelled key prompt — surface it distinctly so a
 						// degraded service is noticeable rather than looking like a skip.
-						this.deps.notifier.warn(t('notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }));
+						// The local model (selected, or Claude's offline fallback) is not Claude.
+						this.deps.notifier.warn(t(cleanupMeta.cleanedBy === 'local' ? 'notify.cleanupTimeoutLocal' : 'notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }));
 					} else {
 						this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
 					}

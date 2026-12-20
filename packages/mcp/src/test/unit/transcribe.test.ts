@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 
-import { ANTHROPIC_API_KEY_STORAGE_KEY, NoSpeechError, ObjectConfigProvider, resolveConfig, type ResolvedConfig } from '@verba/core';
+import { ANTHROPIC_API_KEY_STORAGE_KEY, LocalCleanupService, NoSpeechError, ObjectConfigProvider, resolveConfig, type ResolvedConfig } from '@verba/core';
 
 import { ReadOnlySecretStore, staticKeySource, type KeySource } from '../../secrets';
 import { cleanupLanguage, McpCleanupService, resolveTemplate, TRANSCRIBE_MS_PER_MIB, TRANSCRIBE_TIMEOUT_MS, transcribeAudio, transcribeTimeoutFor, type Cleanup, type Transcriber } from '../../transcribe';
@@ -119,6 +119,28 @@ suite('transcribeAudio', () => {
 		assert.strictEqual(claude.calls, 0);
 		assert.deepStrictEqual(local.glossary, ['Verba']);
 		assert.deepStrictEqual(asked, [['deepgram']]);
+	});
+
+	test('a discarded local result (model answered the dictation) is reported, not returned as cleaned (VERBA-15)', async () => {
+		const real = new LocalCleanupService({
+			post: async () => ({ status: 200, body: JSON.stringify({ message: { content: 'Die Katze sitzt am Fenster still. '.repeat(6) } }) }),
+			get: async () => ({ status: 200, body: '{"models":[]}' }),
+		});
+		const r = await transcribeAudio({ file: '/a.wav' }, {
+			config: cfg({ cleanup: { provider: 'local' } }), glossary: [], transcriber: transcriber(), cleanup: cleanup(), localCleanup: real,
+		});
+		assert.strictEqual(r.text, 'roh text');
+		assert.strictEqual(r.cleaned, false);
+		assert.match(r.warnings.join(), /cleanup failed.*answered the dictation/);
+	});
+
+	test('a non-string cleanup.provider is refused, never Claude (VERBA-15)', async () => {
+		const claude = cleanup();
+		const r = await transcribeAudio({ file: '/a.wav' }, {
+			config: cfg({ cleanup: { provider: ['local'] } }), glossary: [], transcriber: transcriber(), cleanup: claude,
+		});
+		assert.strictEqual(r.cleaned, false);
+		assert.strictEqual(claude.calls, 0);
 	});
 
 	test('a local or unknown cleanup provider without a local cleanup skips the cleanup, nothing to Claude (VERBA-15)', async () => {

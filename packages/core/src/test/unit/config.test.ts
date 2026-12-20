@@ -15,6 +15,7 @@ import {
 	type ResolvedConfig,
 } from '../../config';
 import type { ConfigProvider } from '../../adapters';
+import { cleanupProviderKind } from '../../localCleanup';
 
 suite('DEFAULT_TEMPLATES', () => {
 	test('ships the 10 canonical templates', () => {
@@ -114,7 +115,15 @@ suite('resolveConfig', () => {
 
 	test('keeps an unknown cleanup provider as configured (the host refuses it, never the cloud)', () => {
 		assert.strictEqual(resolve({ cleanup: { provider: 'lokal' } }).cleanupProvider, 'lokal');
-		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, 'claude');
+		// Present but not a usable string: kept so the host refuses it, never defaulted to Claude.
+		for (const provider of [7, null, true, ['local'], '', '   ']) {
+			const value = resolve({ cleanup: { provider } }).cleanupProvider;
+			assert.notStrictEqual(value, 'claude', JSON.stringify(provider));
+			assert.strictEqual(cleanupProviderKind(value), undefined, JSON.stringify(provider));
+		}
+		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, '7');
+		assert.strictEqual(resolve({ cleanup: { provider: ' local ' } }).cleanupProvider, 'local');
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupProvider, 'claude');
 		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, 'qwen3:4b-instruct');
 	});
 

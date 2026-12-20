@@ -4,7 +4,7 @@
 
 Verba is a voice-dictation product with **two surfaces on a shared `@verba/core`**:
 the VS Code extension (shipped flagship, Marketplace) and the native macOS app
-(`apps/macos`, Tauri, version 1.0.0, installed by building from source). Both surfaces
+(`apps/macos`, Tauri, version 1.0.0, signed/notarized DMG via `macos-v*` tags or built from source). Both surfaces
 record audio, transcribe it with Deepgram Nova-3, and refine the transcript
 with the Claude API.
 
@@ -59,8 +59,8 @@ All phases are sub-issues of TF-243 (project overview). All core phases are comp
 ### macOS App (Tauri, 1.0.0)
 
 Sub-issues of TF-518. A system-wide dictation menu-bar app for macOS, built on
-`@verba/core`. **Stable, version 1.0.0** (VERBA-54), in daily use — no notarized
-distributable yet; installed by building from source (`just macos-build`), for
+`@verba/core`. **Stable, version 1.0.0** (VERBA-54), in daily use — shipped as
+signed, notarized DMGs (VERBA-10, see "Release scope") or built from source (`just macos-build`), for
 development `just macos-dev` (or `npm run tauri dev` from `apps/macos`). The
 version lives in `apps/macos/package.json`, `src-tauri/Cargo.toml` and
 `src-tauri/tauri.conf.json` (plus both lockfiles); a test in `about.rs` keeps
@@ -138,7 +138,7 @@ release-please generates only a **one-line** `## [X.Y.Z]` entry from the squash-
 
 ### Release scope
 
-release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`, version 1.0.0, versioned by hand) has no notarized distributable or CI packaging yet — it has no release path and is kept out of the release-please flow entirely.
+release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`, version 1.0.0, versioned by hand) is kept out of the release-please flow entirely: its own workflow `.github/workflows/macos-release.yml` (VERBA-10) runs on a pushed tag `macos-vX.Y.Z` (must equal the three version fields), builds one DMG per architecture on native runners (`macos-15` arm64, `macos-15-intel` x64) with `just macos-build`, Developer-ID-signs, notarizes and staples app and DMG, and uploads them to a **draft** release that is published by hand. Setup (certificate, App Store Connect key, the six secrets) in `docs/macos/release.md`. Agents never push `macos-v*` tags, publish releases or touch the secrets. The in-app update notice (`updates.rs`) only sees published `macos-v*` releases.
 
 ## Conventions
 
@@ -171,7 +171,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root `package.json
 |------|---------|---------|
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider, cost tracking (`costs.ts`: `CostTracker`, `COST_PRICES` with `asOf`, `aggregateRecords`, formatters; month = calendar month, local time). Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
-| `apps/macos` | (Tauri app, unpublished) | The macOS app — system-wide menu-bar dictation, version 1.0.0, built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `apps/macos` | (Tauri app, not on npm) | The macOS app — system-wide menu-bar dictation, version 1.0.0, DMG via GitHub Releases or built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
 | `packages/mcp` | `@verba/mcp` (private) | MCP server `verba-mcp` (VERBA-14): `verba_transcribe`, `verba_list_templates`, `verba_get_glossary`, opt-in `verba_list_history`/`verba_search_history`. stdio or `--http` on 127.0.0.1 with bearer token; read-only `SecretStore` (never stores/deletes keys). Imports `@verba/core` from `dist/` (`npm run compile:mcp`). Docs: `docs/mcp-server.md`. |
 
 **Build rule:** "Hosts import `@verba/core` from `dist/` (package `main` → `dist/index.js`), not `src/`. After changing `packages/core/src/**`, run `npm run compile:core` — `just macos-*` does this automatically; a direct `npm run tauri dev` does not." A stale dist manifests as a dead macOS hotkey with no notification.
@@ -264,5 +264,7 @@ Microphone --> cpal (WAV) --> native Deepgram (Rust REST) --> Claude API (Templa
 | `apps/macos/src-tauri/src/audio.rs` | Native microphone capture via `cpal`, written to WAV on a dedicated capture thread |
 | `apps/macos/src-tauri/src/hud.rs` | Floating, non-activating HUD window (show/hide/position owned by Rust so it never steals focus) |
 | `apps/macos/src-tauri/src/mcp_host.rs` | App-hosted MCP server (VERBA-14): with `mcp.autoStart: true` starts `verba-mcp --http` as a child. Keys go over the child's stdin (never argv/env; env cleared to `PATH`/`HOME`/`XDG_CONFIG_HOME`); the child exits on stdin EOF, so it ends with the app even after a crash. VERBA-44: runs only the bundled files, derived from `current_exe()` (`bundled_paths`): `Contents/MacOS/verba-mcp-node` and `Contents/Resources/verba-mcp/cli.cjs`, staged by `apps/macos/scripts/stage-mcp.sh` in `just macos-build` (esbuild bundle; node thinned and signed with the app identity, Hardened Runtime, only `NodeEntitlements.plist` = `allow-jit` — never the app's `Entitlements.plist`, never dyld/library-validation entitlements) and added via `tauri build --config` (`bundle.macOS.files`, not re-signed by Tauri). `mcp.nodePath`/`mcp.serverPath` are ignored (logged); `just macos-dev` has no bundle and starts no server. Both files must still be owned by the user or root and not writable by others (file and parents; `untrusted_reason`), since they get the keys and Verba's TCC grants. Exit code 3 (port in use) is retried 5× 2 s apart (restart overlap), then given up. Keys are read once per app launch (not per restart). Child stderr → `~/Library/Logs/ch.talent-factory.verba/mcp.log` (0600, key values redacted by verba-mcp, emptied at launch above 1 MB) |
+| `apps/macos/src-tauri/src/updates.rs` | Update notice (VERBA-10), no auto-update: a thread asks GitHub's release list 30 s after launch, then daily (`updates.check`, macOS-only, default on); newest published, non-prerelease `macos-vX.Y.Z` newer than `CARGO_PKG_VERSION` (never `/releases/latest` — that is the VS Code extension's) → tray entry "Update verfügbar: x.y.z – herunterladen…" opening its release page (only `github.com/talent-factory/verba/releases/` URLs) + one notification per version. Pure filter/compare tested |
+| `apps/macos/src-tauri/src/welcome.rs` + `apps/macos/src/welcome/*` | "Erste Schritte" window (VERBA-10): created in Rust (not in `tauri.conf.json`, own capability `capabilities/welcome.json`, own Vite entry `welcome.html`), shown once at first launch (marker `welcome-shown` in `app_data_dir`) and from the tray; explains Microphone / Input Monitoring / Accessibility with passive status (`permissions::check`, never a prompt), deep links and a restart button. Close = focus hand-back like `costs`. Pure row logic in `welcomeModel.ts` (tested) |
 | `apps/macos/src-tauri/src/about.rs` | "Über Verba…" tray entry (VERBA-49): version (`CARGO_PKG_VERSION`, kept equal in `tauri.conf.json`/`package.json` by a test) and build stamp (`VERBA_BUILD_COMMIT`/`VERBA_BUILD_DATE` from `build.rs`: short commit, `+dirty`, `unknown` without git; UTC date; env overrides; release builds always recompute, debug only on HEAD/index change) in the native About panel (`orderFrontStandardAboutPanelWithOptions`). Not Tauri's `PredefinedMenuItem::about` (no menu event, no activation — the accessory app's panel would open behind). Records the frontmost pid, activates Verba, shows the panel, polls its visibility on the main thread and hands focus back when it closes while Verba is still in front, unless a Verba window opened since the panel did (not in the `baseline` of windows visible at open; covers a key form in `main`) or one the user clicked into after the panel had been key is still visible (VERBA-53: windows merely left visible behind the user's app do not count; "focused at close" is no signal since AppKit makes one key when the panel closes, and focus before the panel was key is AppKit restoring an old key window; another app in front with the panel open restarts the count with that app as target); panel/target/watcher state sits under one mutex with a generation counter, so a re-open during the watcher's teardown is not lost. `version_line()` is pure and tested; menu texts are constants for VERBA-50. Calendar math in `build_stamp.rs`, shared with `build.rs` via `#[path]` |
 | `apps/macos/src-tauri/src/lib.rs` | App entry point: registers plugins, tray, and Tauri commands |

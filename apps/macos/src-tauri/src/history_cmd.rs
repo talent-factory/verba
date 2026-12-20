@@ -323,8 +323,9 @@ pub(crate) fn reinsert(
             Ok(ReinsertOutcome::SecureInput)
         }
         // A Verba tray menu was open at paste time and focus moved (VERBA-46):
-        // the text is already on the clipboard.
-        Ok(PasteOutcome::FocusChanged) => {
+        // the text is already on the clipboard. Same for a Verba window that
+        // came to the front after the hand-back (VERBA-10).
+        Ok(PasteOutcome::FocusChanged | PasteOutcome::VerbaFrontmost) => {
             ports.notify(&tr("history.notifyFocusChanged"));
             Ok(ReinsertOutcome::FocusLost)
         }

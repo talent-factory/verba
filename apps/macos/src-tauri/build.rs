@@ -43,6 +43,15 @@ fn main() {
     let date = env_override("VERBA_BUILD_DATE").unwrap_or_else(today_utc);
     println!("cargo:rustc-env=VERBA_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=VERBA_BUILD_DATE={date}");
+    // VERBA-10: the release workflow sets VERBA_DISTRIBUTION=release for the
+    // signed, notarized DMG; every other build counts as built from source.
+    // Only the About note depends on it.
+    println!("cargo:rerun-if-env-changed=VERBA_DISTRIBUTION");
+    let distribution = match env_override("VERBA_DISTRIBUTION").as_deref() {
+        Some("release") => "release",
+        _ => "source",
+    };
+    println!("cargo:rustc-env=VERBA_DISTRIBUTION={distribution}");
 }
 
 fn env_override(name: &str) -> Option<String> {

@@ -1,0 +1,255 @@
+# Signed, notarized DMGs of the macOS app (VERBA-10).
+#
+# Trigger: pushing a tag `macos-vX.Y.Z` whose version equals the app version
+# (apps/macos/package.json, src-tauri/Cargo.toml, src-tauri/tauri.conf.json).
+# Builds one DMG per architecture on native runners (Apple Silicon, Intel),
+# signs everything with the Developer ID Application certificate, lets Tauri
+# notarize and staple the .app, then notarizes and staples the DMG itself.
+# The DMGs and their SHA-256 sums land in a DRAFT release; publishing it is a
+# manual step. Separate from release-please, which versions the VS Code
+# extension only.
+#
+# Required repository secrets (setup: docs/macos/release.md):
+#   APPLE_CERTIFICATE           base64 of the Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD  password of that .p12
+#   KEYCHAIN_PASSWORD           any random string for the temporary keychain
+#   APPLE_API_ISSUER            App Store Connect API issuer ID
+#   APPLE_API_KEY               App Store Connect API key ID
+#   APPLE_API_PRIVATE_KEY       contents of AuthKey_<key id>.p8
+name: macOS Release
+
+on:
+  push:
+    tags: ["macos-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check version and create draft release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Tag must match the app version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#macos-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $TAG is not macos-vX.Y.Z."
+            exit 1
+          fi
+          pkg="$(jq -r .version apps/macos/package.json)"
+          conf="$(jq -r .version apps/macos/src-tauri/tauri.conf.json)"
+          cargo="$(sed -nE 's/^version = "([^"]+)"/\1/p' apps/macos/src-tauri/Cargo.toml | head -1)"
+          for v in "$pkg" "$conf" "$cargo"; do
+            if [ "$v" != "$version" ]; then
+              echo "::error::Tag $TAG does not match the app version (package.json $pkg, tauri.conf.json $conf, Cargo.toml $cargo)."
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # One job creates the release, so the two build jobs never race for it.
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if draft="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null)"; then
+            # A re-run may replace the files of a draft, never those of a published release.
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $TAG is already published; its DMGs are not replaced. Bump the version for a new release."
+              exit 1
+            fi
+            echo "Draft release $TAG exists already (re-run); the build jobs replace its files."
+          else
+            gh release create "$TAG" --draft --verify-tag \
+              --title "Verba for macOS $VERSION" \
+              --notes "Signed and notarized DMGs of Verba for macOS $VERSION. Apple Silicon: *_aarch64.dmg, Intel: *_x64.dmg. Installation: docs/macos/installation.md."
+          fi
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: aarch64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      # About panel: "Signed and notarized by Apple." instead of the source-build note.
+      VERBA_DISTRIBUTION: release
+    steps:
+      # No token in .git/config while npm lifecycle scripts run next to the
+      # signing certificate; the upload step passes its own GH_TOKEN.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Required secrets are set
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          # Without the APPLE_API_* values Tauri only warns and skips notarization.
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is not set (see docs/macos/release.md)."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/setup-node@v5
+        with:
+          # The bundled verba-mcp runtime is this node (stage-mcp.sh: LTS >= 24).
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust, just and cmake
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          brew install just cmake
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Import the signing certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/verba-signing.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          cert="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Locks itself after 2 h (the job timeout); deleted right after the build anyway.
+          security set-keychain-settings -lut 7200 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$cert" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          # `just macos-build` looks the identity up in the search list.
+          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $existing
+          identity="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -nE 's/^[[:space:]]*[0-9]+\) ([0-9A-F]{40}) "Developer ID Application: .*"$/\1/p' | head -1)"
+          if [ -z "$identity" ]; then
+            echo "::error::No valid 'Developer ID Application' identity in APPLE_CERTIFICATE. Export certificate and private key together as .p12; if the intermediate 'Developer ID Certification Authority' is missing on the runner, include it in the .p12."
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+            exit 1
+          fi
+          # The SHA-1, not the name: unambiguous even with several certificates.
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Write the App Store Connect API key
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          (umask 077 && printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$key")
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      # Signs (Developer ID, Hardened Runtime), notarizes and staples the .app
+      # (Tauri, with the APPLE_API_* variables), builds and signs the DMG, and
+      # runs the recipe's checks: bundled verba-mcp, entitlements, signer, seal,
+      # Hardened Runtime and secure timestamp on every Mach-O.
+      - name: Build, sign and notarize Verba.app
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: just macos-build
+
+      # The DMG is signed inside `just macos-build`; nothing after it needs the
+      # Developer ID key. Delete the keychain (this also drops it from the search
+      # list) so later steps never run with an unlocked signing identity.
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/verba-signing.keychain-db" 2>/dev/null || true
+
+      - name: Notarize and staple the DMG
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          dmg="apps/macos/src-tauri/target/release/bundle/dmg/Verba_${VERSION}_${ARCH}.dmg"
+          if [ ! -f "$dmg" ]; then
+            echo "::error::$dmg is missing; found:"
+            ls -l apps/macos/src-tauri/target/release/bundle/dmg/ || true
+            exit 1
+          fi
+          # `|| true`: on a rejection notarytool may exit non-zero, and the log
+          # below is the only diagnosis there is.
+          result="$(xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" --wait --output-format json)" || true
+          echo "$result"
+          status="$(jq -r '.status // empty' <<< "$result" 2>/dev/null || true)"
+          if [ "$status" != "Accepted" ]; then
+            id="$(jq -r '.id // empty' <<< "$result" 2>/dev/null || true)"
+            echo "::error::Notarization of the DMG ended with status '${status:-none}'."
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
+            fi
+            exit 1
+          fi
+          # Last use of the API key: remove it before the remaining steps run.
+          rm -f "$APPLE_API_KEY_PATH"
+          xcrun stapler staple "$dmg"
+          echo "DMG=$dmg" >> "$GITHUB_ENV"
+
+      - name: Verify Gatekeeper acceptance
+        run: |
+          app=apps/macos/src-tauri/target/release/bundle/macos/Verba.app
+          xcrun stapler validate "$app"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type execute --verbose=4 "$app"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sum="$DMG.sha256"
+          (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") > "$sum"
+          gh release upload "$TAG" "$DMG" "$sum" --clobber
+
+      - name: Remove the keychain and the API key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/verba-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/certificate.p12"

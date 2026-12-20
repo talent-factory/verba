@@ -45,6 +45,19 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD_COMMIT: &str = env!("VERBA_BUILD_COMMIT");
 /// Build date `YYYY-MM-DD` (UTC) or `unknown`; set by `build.rs`.
 pub const BUILD_DATE: &str = env!("VERBA_BUILD_DATE");
+/// `release` for the signed, notarized DMG from CI, else `source`; set by
+/// `build.rs` from `VERBA_DISTRIBUTION` (VERBA-10).
+pub const DISTRIBUTION: &str = env!("VERBA_DISTRIBUTION");
+
+/// Text key of the About note: a source build must not claim notarization,
+/// and the DMG must not claim to be built from source.
+pub fn build_note_key(distribution: &str) -> &'static str {
+    if distribution == "release" {
+        "about.buildNoteRelease"
+    } else {
+        "about.buildNote"
+    }
+}
 
 /// How often the panel's visibility is checked after it opened.
 const CLOSE_POLL: Duration = Duration::from_millis(250);
@@ -174,7 +187,7 @@ fn show_panel(app: &AppHandle, known: Option<usize>) -> Option<usize> {
         let ns_app = NSApplication::sharedApplication(mtm);
         let before = visible_windows(&ns_app);
 
-        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{}\n", crate::i18n::tr("about.buildNote"))));
+        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{}\n", crate::i18n::tr(build_note_key(DISTRIBUTION)))));
         let url_text = NSString::from_str(REPO_URL);
         let link = match NSURL::URLWithString(&url_text) {
             Some(url) => {
@@ -703,4 +716,19 @@ mod tests {
     fn another_app_in_front_wins() {
         assert_eq!(hand_back_to(&closed(Some(42), &["history"], &[]), false, &labels(&["history"])), None);
     }
+
+    #[test]
+    fn the_release_workflow_builds_the_release_distribution() {
+        // Without it the notarized DMG would call itself a source build.
+        let workflow = include_str!("../../../../.github/workflows/macos-release.yml");
+        assert!(workflow.contains("VERBA_DISTRIBUTION: release"));
+    }
+
+    #[test]
+    fn only_the_release_build_claims_notarization() {
+        assert_eq!(build_note_key("release"), "about.buildNoteRelease");
+        assert_eq!(build_note_key("source"), "about.buildNote");
+        assert_eq!(build_note_key(""), "about.buildNote");
+    }
+
 }

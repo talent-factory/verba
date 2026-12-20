@@ -406,6 +406,16 @@ suite('ContinuousSession (VERBA-65)', () => {
 		assert.deepStrictEqual(invoke.withArgs('continuous_hold_text').secondCall.args[1], { text: 'clean(eins)' });
 	});
 
+	test('a Verba window that came to the front at paste time: the text is held, not lost (VERBA-10)', async () => {
+		const { deps, invoke, s } = await started();
+		deps.delivery.paste.onFirstCall().resolves('verba-frontmost');
+		s.handleUtterance(utterance(0, 'eins'));
+		await s.toggle();
+		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
+		assert.deepStrictEqual(held, [{ text: 'clean(eins)' }]);
+		assert.strictEqual((deps.history.record.firstCall.args[0] as HistoryEntryInput).delivery, 'failed');
+	});
+
 	test('text blocked by Secure Input never joins the held text', async () => {
 		const { deps, invoke, s } = await started();
 		deps.frontmostPid.onCall(1).resolves(99); // first: another app → held

@@ -61,6 +61,7 @@ To check, replace or delete a stored key later, use the tray entry **API-Keys ve
 | `history.retentionDays` | Number | `90` | Delete history entries older than this many days; `0` keeps them forever. |
 | `history.maxEntries` | Number | `5000` | Keep at most this many history entries; the oldest go first. `0` = no limit; values from 1 to 9 or above 100000 are invalid (nothing is pruned). While `config.json` is malformed or unreadable, no new entries are written either. While it is malformed or `history.retentionDays`/`history.maxEntries` holds a non-number, nothing is pruned. |
 | `history.saveAudio` | Boolean | `false` | Also keep each recording's audio (opt-in; tray: **Audio in Historie speichern**). Turning it off keeps existing recordings until they expire. |
+| `updates.check` | Boolean | `true` | Ask GitHub once a day whether a newer `macos-v…` release exists and, if so, show **Update verfügbar: x.y.z – herunterladen…** in the tray menu (opens the release page; nothing is downloaded or installed). The request carries no user data. Read at every check. macOS only. |
 | `mcp.autoStart` | Boolean | `false` | Start the MCP server bundled in `Verba.app` (`verba-mcp --http`) with the app; see [MCP Server](../mcp-server.md). The former `mcp.nodePath` / `mcp.serverPath` keys are ignored. |
 | `mcp.port` | Number | `7311` | Port of the MCP server on `127.0.0.1`. |
 | `mcp.exposeHistory` | Boolean | `false` | Offer the history tools to MCP clients (opt-in). |

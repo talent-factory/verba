@@ -7,7 +7,7 @@
     "dist-test/main.js",
     "dist-test/ui.js",
     "dist-test/wiring.js",
-    "dist-test/hud/**",
+    "dist-test/hud/**","dist-test/welcome/welcomeView.js",
     "dist-test/adapters/keyValueStore.js",
     "dist-test/adapters/notifier.js",
     "dist-test/adapters/secretStore.js"

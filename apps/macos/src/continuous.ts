@@ -453,6 +453,7 @@ export class ContinuousSession {
 					}
 					return 'shown';
 				case 'focus-changed':
+				case 'verba-frontmost': // a Verba window was in front (VERBA-10): held like a focus change
 					await this.hold(run, text);
 					return 'failed';
 			}

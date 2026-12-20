@@ -1,16 +1,32 @@
 # Installation
 
-!!! note "Build from source"
-    There is no downloadable, notarized `.dmg` yet. The macOS app is installed by building it from source.
+## Install from the DMG
 
-## Prerequisites
+Download the DMG for your Mac from the [GitHub Releases](https://github.com/talent-factory/verba/releases) page — look for a release tagged `macos-v…`:
+
+- **Apple Silicon** (M1 and later): `Verba_<version>_aarch64.dmg`
+- **Intel**: `Verba_<version>_x64.dmg`
+
+Open the DMG, drag **Verba** to **Applications** and start it from there. The app is signed with a Developer ID and notarized by Apple, so macOS opens it without a Gatekeeper warning. Each DMG has a `.sha256` file next to it; check it with `shasum -a 256 -c Verba_<version>_<arch>.dmg.sha256` in the download folder.
+
+On the first launch a **Getting started** window explains the three permissions Verba needs (Microphone, Input Monitoring, Accessibility), shows which are granted and opens the right System Settings pane — see [Permissions](permissions.md). Reopen it any time from the tray menu (**Erste Schritte…** / **Getting started…**). The first dictation asks for your Deepgram and Anthropic API keys (stored in the Keychain).
+
+**Updates.** Verba checks GitHub once a day for a newer `macos-v…` release. If there is one, the tray menu shows **Update verfügbar: x.y.z – herunterladen…** / **Update available: x.y.z – download…**, which opens the release page; download the new DMG and replace the app in Applications. Verba never downloads or installs anything itself. Switch the check off with `"updates": { "check": false }` in `~/.config/verba/config.json` ([Configuration](configuration.md)).
+
+**Coming from a source build?** The DMG's signature is a different code identity than your own build, so macOS asks again: grant Input Monitoring, Accessibility and Microphone once more and choose **Always Allow** at the first Keychain prompt — the steps are those of the [one-time migration](#one-time-migration-from-an-ad-hoc-build). Remove the old `Verba.app` first.
+
+## Build from source
+
+Building from source is for development, or for trying unreleased changes.
+
+### Prerequisites
 
 - **Rust toolchain** and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for macOS (Xcode Command Line Tools, etc.)
 - **cmake** (`brew install cmake`): the build compiles whisper.cpp into the app for offline transcription (VERBA-17). The first build takes a few minutes longer.
 - **Node.js** (for the npm workspace and the Vite frontend). `just macos-build` also copies this Node into the app as the runtime of the bundled MCP server, so it must be Node 24 or newer and not Node 25 (an odd release line that never becomes LTS); otherwise the build stops with a message. Set `VERBA_MCP_NODE=/path/to/node` if the `node` on your `PATH` is too old, Node 25 or a version-manager shim (the build needs the real binary) — see [MCP Server](../mcp-server.md).
 - **ffmpeg** is *not* required for the macOS app — it captures audio natively via `cpal`. It's only needed if you also plan to use the VS Code extension; see [Prerequisites](../getting-started/prerequisites.md).
 
-## Build and Run
+### Build and Run
 
 Clone the repository and run the app through its `just` recipe:
 
@@ -25,7 +41,7 @@ just macos-dev   # compiles @verba/core, starts vite, launches the Tauri app
 
 The first run will ask for your Deepgram and Anthropic API keys (stored in the system Keychain) and will prompt for Microphone and Accessibility permissions — see [Permissions](permissions.md).
 
-## Building an App Bundle
+### Building an App Bundle
 
 `just macos-dev` runs the raw binary from a terminal, so macOS checks the *terminal's* permissions, not Verba's. To use Verba like a normal app, build the bundle and install it:
 
@@ -37,7 +53,7 @@ just macos-build
 
 Copy `Verba.app` to `/Applications` and start it with `open -a Verba` (not by running `Verba.app/Contents/MacOS/verba-macos` from a terminal).
 
-### Stable signing
+#### Stable signing
 
 macOS remembers permissions (Input Monitoring, Accessibility, Microphone) and Keychain access by the app's **code signature**. An ad-hoc signed build gets a new signature on every rebuild, so macOS treats each build as a new app: the switches in System Settings stay on but no longer apply, and the Keychain asks again. `just macos-build` therefore signs the bundle with a fixed **Apple Development** certificate. The app is then identified by its bundle ID `ch.talent-factory.verba` plus the certificate, and permissions survive rebuilds.
 
@@ -69,9 +85,9 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 
 Signed builds use **Hardened Runtime**. Because the stable signature lets Verba keep Input Monitoring, Accessibility and Microphone across rebuilds, it matters that no other process can run code inside Verba: Hardened Runtime ignores `DYLD_*` environment variables such as `DYLD_INSERT_LIBRARIES`, and its library validation refuses libraries signed by another team. Its only entitlement is `com.apple.security.device.audio-input` in `apps/macos/src-tauri/Entitlements.plist`; without it the microphone records silence. Never add `cs.allow-dyld-environment-variables` or `cs.disable-library-validation` there — they switch exactly these two protections off.
 
-This is local signing only: the bundle is neither Developer ID–signed nor notarized, so Gatekeeper (`spctl --assess`) rejects it. It still runs on the Mac that built it because locally built apps are not quarantined; once downloaded or copied to another Mac, Gatekeeper blocks it. Developer ID signing and notarization belong to the release work.
+This is local signing only: the bundle is neither Developer ID–signed nor notarized, so Gatekeeper (`spctl --assess`) rejects it. It still runs on the Mac that built it because locally built apps are not quarantined; once downloaded or copied to another Mac, Gatekeeper blocks it. The DMGs on GitHub Releases are Developer ID–signed and notarized by the release workflow — see [Releasing the macOS App](release.md).
 
-### One-time migration from an ad-hoc build
+#### One-time migration from an ad-hoc build
 
 Permissions granted to an earlier ad-hoc build are bound to that build's signature and do not carry over to the first signed build. Do this once, after installing the first signed `Verba.app` to `/Applications`:
 

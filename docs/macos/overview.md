@@ -1,7 +1,7 @@
 # Overview & Status
 
-!!! note "Installation from source"
-    The macOS app (version 1.0.0) is stable and in daily use. There is no notarized `.dmg` yet: you install it by building it from source with `just macos-build` — see [Installation](installation.md).
+!!! note "Installation"
+    The macOS app (version 1.0.0) is stable and in daily use. It ships as a signed, notarized DMG for Apple Silicon and Intel on [GitHub Releases](https://github.com/talent-factory/verba/releases) (tags `macos-v…`); building from source with `just macos-build` remains possible — see [Installation](installation.md).
 
 Verba's macOS app brings the same dictation pipeline as the VS Code extension to the entire operating system: **system-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.** Email, chat, browser forms, notes — anywhere you can paste, you can dictate.
 
@@ -18,14 +18,14 @@ See [Usage](usage.md) for the full interaction details and [Configuration](confi
 ## Status
 
 - **Stable**, version 1.0.0, in daily use and actively developed.
-- Installed by building from source (`just macos-build`); no notarized `.dmg` is published yet — see [Installation](installation.md). For development, `just macos-dev` runs it directly.
-- Requires macOS; Microphone and Accessibility permissions (see [Permissions](permissions.md)).
+- Installed from the signed, notarized DMG (Apple Silicon or Intel) or built from source (`just macos-build`) — see [Installation](installation.md). For development, `just macos-dev` runs it directly. A tray entry points to newer releases; there is no automatic update.
+- Requires macOS 12 or later; Microphone, Input Monitoring and Accessibility permissions, explained by a Getting started window on the first launch (see [Permissions](permissions.md)).
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->
 
 ## Next Steps
 
-- [Installation](installation.md) — build and run from source
+- [Installation](installation.md) — DMG, or build and run from source
 - [Usage](usage.md) — hotkey, tray menu, and HUD states
 - [Configuration](configuration.md) — `~/.config/verba/config.json`
-- [Permissions](permissions.md) — Microphone and Accessibility
+- [Permissions](permissions.md) — Microphone, Input Monitoring and Accessibility

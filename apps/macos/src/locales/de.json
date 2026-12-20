@@ -59,6 +59,10 @@
   "notify.keychainSaveFailed": "Verba: Der API-Key liess sich nicht im Schlüsselbund speichern ({error}). Er wird vorerst verwendet, nach einem Neustart wirst du aber erneut gefragt.",
   "notify.costStoreUnavailable": "Verba: Gespeicherte Kosten liessen sich nicht laden — die Kostenerfassung ist bis zum Neustart von Verba aus (Gespeichertes bleibt unverändert).",
   "notify.configError": "Verba: {error}",
+  "error.anthropicKeyRequired": "Anthropic-API-Key für die Bereinigung erforderlich.",
+  "error.keyPromptTimeout": "kein Anthropic-API-Key nach {s} s — die Key-Abfrage wurde nicht beantwortet",
+  "error.keychainRead": "der API-Key liess sich nicht aus dem Schlüsselbund lesen ({error}). Erlaube Verba den Zugriff, wenn macOS fragt, oder in der Schlüsselbundverwaltung",
+  "error.keychainDelete": "der abgelehnte API-Key liess sich nicht aus dem Schlüsselbund entfernen ({error}). Lösche den Eintrag \"ch.talent-factory.verba\" in der Schlüsselbundverwaltung und versuche es erneut",
 
   "cost.trayLine": "Kosten: Session {session} · Monat {month}",
   "cost.scopeSession": "Session",

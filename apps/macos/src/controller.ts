@@ -675,7 +675,7 @@ export class DictationController {
 				try {
 					await this.withKeyPrepTimeout(
 						(signal) => prepareCleanup.call(this.deps.cleanup, signal),
-						() => new Error(`no Anthropic API key after ${Math.round(this.keyPrepTimeoutMs / 1000)}s — the key prompt was not answered`),
+						() => new Error(t('error.keyPromptTimeout', { s: Math.round(this.keyPrepTimeoutMs / 1000) })),
 					);
 				} catch (err) {
 					cleanupKeyReady = false;

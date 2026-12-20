@@ -162,6 +162,9 @@ pub fn run() {
             tray::set_tray_state,
         ])
         .setup(|app| {
+            // Interface language first (VERBA-50): the event tap below may
+            // already report an error in it.
+            i18n::refresh();
             eprintln!("[Verba] {}", about::current_version_line());
             // Menu-bar-only app: no Dock icon (macOS "accessory" activation).
             #[cfg(target_os = "macos")]

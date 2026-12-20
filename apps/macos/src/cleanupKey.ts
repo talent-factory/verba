@@ -1,4 +1,5 @@
 import type { SecretStore } from '@verba/core';
+import { t } from './i18n';
 
 /**
  * Storage key core's `CleanupService` reads the Anthropic key from. Core does
@@ -44,7 +45,7 @@ export class CleanupKeyGate {
 		if (await this.store.get(ANTHROPIC_API_KEY_STORAGE_KEY)) { return; }
 		const key = await this.ask(signal);
 		if (!key) {
-			throw new Error('Anthropic API key required for post-processing.');
+			throw new Error(t('error.anthropicKeyRequired'));
 		}
 		// A failed save is reported by the store and not thrown; the prepared
 		// key still serves this run (see `take`).

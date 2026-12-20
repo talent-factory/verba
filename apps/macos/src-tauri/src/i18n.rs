@@ -132,9 +132,17 @@ fn fill(mut text: String, params: &[(&str, &str)]) -> String {
 }
 
 /// The interface language for the WebViews (`de` / `en`), freshly resolved.
-#[tauri::command]
-pub fn ui_language() -> &'static str {
-    refresh();
+/// If that changes it (config.json edited by hand, no "reload" yet), the tray
+/// menu is rebuilt and `config:changed` tells every WebView, so the app never
+/// ends up half in one language and half in the other.
+/// `async`: off the main thread, which it would otherwise block reading config.json.
+#[tauri::command(async)]
+pub fn ui_language(app: tauri::AppHandle) -> &'static str {
+    if refresh() {
+        crate::menu::rebuild_menu(&app);
+        use tauri::Emitter;
+        let _ = app.emit("config:changed", ());
+    }
     current().code()
 }
 

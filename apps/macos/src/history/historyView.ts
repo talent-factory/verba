@@ -233,9 +233,12 @@ void listen('history:opened', () => {
 	search.value = '';
 	closeConfirm();
 	setStatus('');
-	void syncUiLanguage(invoke).then((changed) => { if (changed) { applyStaticTexts(); } });
+	// Language first, so the list and status line are built in it.
+	void syncUiLanguage(invoke).then((changed) => {
+		if (changed) { applyStaticTexts(); }
+		return load();
+	});
 	void loadTarget();
-	void load();
 	search.focus();
 });
 // A tray change of `uiLanguage` (VERBA-50) applies while the window is open.
@@ -246,8 +249,8 @@ void listen('config:changed', () => {
 });
 
 applyStaticTexts();
-void syncUiLanguage(invoke).then((changed) => {
-	if (changed) { applyStaticTexts(); render(); }
-});
 void loadTarget();
-void load();
+void syncUiLanguage(invoke).then((changed) => {
+	if (changed) { applyStaticTexts(); }
+	return load();
+});

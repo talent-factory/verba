@@ -167,6 +167,7 @@ pub fn run() {
             streaming::continuous_stop,
             streaming::continuous_cancel,
             streaming::continuous_hold_text,
+            streaming::continuous_frontmost_pid,
             transcribe::deepgram_transcribe,
             models::whisper_model_status,
             whisper_local::whisper_transcribe,

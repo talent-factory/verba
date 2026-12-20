@@ -345,8 +345,9 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await s.toggle();
 		sinon.assert.notCalled(deps.notifier.warn);
 		sinon.assert.calledOnce(deps.notifier.error);
-		assert.match(String(deps.notifier.error.firstCall.args[0]), /clean\(eins\)/);
+		assert.doesNotMatch(String(deps.notifier.error.firstCall.args[0]), /eins/, 'dictated text never in a banner');
 		sinon.assert.neverCalledWith(deps.ui.flash, HUD_MESSAGES.continuousHeld);
+		assert.strictEqual(invoke.withArgs('continuous_hold_text').callCount, 2, 'retried at the session end');
 	});
 
 	test('utterances the summary counts but that never arrive are reported', async () => {
@@ -389,6 +390,56 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await s.toggle();
 		sinon.assert.notCalled(made.deps.notifier.warn);
 		assert.match(String(made.deps.notifier.error.firstCall.args[0]), /ipc down/);
+		sinon.assert.neverCalledWith(made.invoke, 'continuous_start');
+		assert.strictEqual(s.isActive(), false);
+	});
+
+	test('a clipboard write that failed mid-session succeeds at the end and says so', async () => {
+		const { deps, invoke, s } = await started();
+		deps.frontmostPid.resolves(99);
+		invoke.withArgs('continuous_hold_text').onFirstCall().rejects(new Error('busy'));
+		s.handleUtterance(utterance(0, 'eins'));
+		await s.toggle();
+		sinon.assert.calledOnce(deps.notifier.error);
+		sinon.assert.calledOnce(deps.notifier.warn);
+		sinon.assert.calledWith(deps.ui.flash, HUD_MESSAGES.continuousHeld);
+		assert.deepStrictEqual(invoke.withArgs('continuous_hold_text').secondCall.args[1], { text: 'clean(eins)' });
+	});
+
+	test('text blocked by Secure Input never joins the held text', async () => {
+		const { deps, invoke, s } = await started();
+		deps.frontmostPid.onCall(1).resolves(99); // first: another app → held
+		deps.delivery.paste.onFirstCall().resolves('secure-input'); // second: password field
+		deps.frontmostPid.onCall(3).resolves(99); // third: another app again
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'geheim'));
+		s.handleUtterance(utterance(2, 'drei'));
+		await s.toggle();
+		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
+		assert.deepStrictEqual(held, [{ text: 'clean(eins)' }, { text: 'clean(drei)' }]);
+		for (const c of [...deps.notifier.warn.getCalls(), ...deps.notifier.error.getCalls()]) {
+			assert.doesNotMatch(String(c.args[0]), /geheim/);
+		}
+	});
+
+	test('a focus-lost flag left by an earlier dictation is dropped before the start checks it', async () => {
+		const made = createDeps();
+		let stale = true;
+		const keyPromptFocusLost = sinon.stub().callsFake(async () => { const v = stale; stale = false; return v; });
+		const s = session({ ...made.deps, keyPromptFocusLost } as typeof made.deps);
+		await s.toggle();
+		sinon.assert.calledWith(made.invoke, 'continuous_start');
+		sinon.assert.notCalled(made.deps.notifier.warn);
+		assert.strictEqual(s.isActive(), true);
+	});
+
+	test('a key prompt in this start that lost focus still aborts it', async () => {
+		const made = createDeps();
+		const keyPromptFocusLost = sinon.stub();
+		keyPromptFocusLost.onFirstCall().resolves(false); // nothing stale
+		keyPromptFocusLost.onSecondCall().resolves(true); // the prompt of this start
+		const s = session({ ...made.deps, keyPromptFocusLost } as typeof made.deps);
+		await s.toggle();
 		sinon.assert.neverCalledWith(made.invoke, 'continuous_start');
 		assert.strictEqual(s.isActive(), false);
 	});

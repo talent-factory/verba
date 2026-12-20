@@ -203,6 +203,9 @@ export class ContinuousSession {
 		const run = this.run;
 		this.deps.setDictationActive?.(true);
 		try {
+			// Drop a focus-lost flag left by an earlier flow that failed before its
+			// delivery (as the controller does); only a prompt of this start counts.
+			await this.deps.keyPromptFocusLost?.().catch(() => false);
 			// Verba in front (`null`) has no app to insert into; a failed read is
 			// reported as such (catch below), not as "Verba in front".
 			const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app');
@@ -312,6 +315,10 @@ export class ContinuousSession {
 			drained = run.queue;
 			await drained;
 		} while (drained !== run.queue);
+		// A clipboard write that failed mid-session gets one more try.
+		if (run.held.length > 0 && !run.heldOnClipboard && await this.writeHeld(run)) {
+			this.deps.notifier.warn(t('notify.continuousHeld'));
+		}
 		if (summary && summary.audioSec > 0) {
 			try {
 				this.deps.costs?.trackDeepgram(summary.audioSec);
@@ -427,7 +434,11 @@ export class ContinuousSession {
 					run.heldOnClipboard = false;
 					return outcome === 'herdr' ? 'herdr' : outcome === 'not-submitted' ? 'not-submitted' : 'pasted';
 				case 'secure-input':
-					await this.hold(run, text);
+					// Probably a password field: this text never joins the held list
+					// (it would be pasted into the next app or shown in a banner), and
+					// the paste already replaced what the list had put on the clipboard.
+					run.held = [];
+					run.heldOnClipboard = false;
 					this.deps.notifier.warn(t('notify.secureInput'));
 					return null;
 				case 'needs-accessibility':
@@ -454,26 +465,33 @@ export class ContinuousSession {
 	/** Puts every utterance not inserted since the last insert on the clipboard. */
 	private async hold(run: Run, text: string): Promise<void> {
 		run.held.push(text);
+		if (!(await this.writeHeld(run))) {
+			// Never claim "on the clipboard" when it is not. The text stays in the
+			// held list: the next hold and the session end write it again.
+			this.deps.notifier.error(t('notify.continuousHoldFailed'));
+			return;
+		}
+		if (!run.heldWarned) {
+			run.heldWarned = true;
+			this.deps.notifier.warn(t('notify.continuousHeld'));
+		}
+		if (this.phase === 'running' && run === this.run) { this.deps.ui.flash(HUD_MESSAGES.continuousHeld); }
+	}
+
+	/** Writes every held utterance to the clipboard; `false` if that failed. */
+	private async writeHeld(run: Run): Promise<boolean> {
 		try {
 			await withTimeout(
 				Promise.resolve(this.deps.invoke('continuous_hold_text', { text: run.held.join(' ') })),
 				this.ioTimeoutMs,
 				'writing the clipboard',
 			);
+			run.heldOnClipboard = true;
 		} catch (err) {
-			// Never claim "on the clipboard" when it is not: the text goes into the
-			// notification instead (and stays in the held list for the next write).
 			console.warn(`[Verba] continuous: ${errText(err)}`);
-			this.deps.notifier.error(t('notify.continuousHoldFailed', { text: run.held.join(' ') }));
 			run.heldOnClipboard = false;
-			return;
 		}
-		run.heldOnClipboard = true;
-		if (!run.heldWarned) {
-			run.heldWarned = true;
-			this.deps.notifier.warn(t('notify.continuousHeld'));
-		}
-		if (this.phase === 'running' && run === this.run) { this.deps.ui.flash(HUD_MESSAGES.continuousHeld); }
+		return run.heldOnClipboard;
 	}
 
 	private async readTarget(): Promise<TargetApp | null> {

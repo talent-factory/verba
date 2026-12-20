@@ -585,11 +585,26 @@ fn emit_utterance(app: &AppHandle, session_id: u64, u: Utterance) {
 /// Puts text on the clipboard without pasting it (and without restoring the
 /// previous content, unlike `paste_text`): an utterance the frontend could not
 /// insert because another app is in front stays there for ⌘V.
+/// Async (off the main thread): a sync command waits behind an open menu and
+/// would time out in the frontend although the write happens later.
 #[tauri::command]
-pub fn continuous_hold_text(text: String) -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.set_text(text))
-        .map_err(|e| format!("could not write the clipboard: {e}"))
+pub async fn continuous_hold_text(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.set_text(text))
+            .map_err(|e| format!("could not write the clipboard: {e}"))
+    })
+    .await
+    .map_err(|e| format!("clipboard thread failed: {e}"))?
+}
+
+/// `focus::frontmost_app_pid` for the session, off the main thread for the
+/// same reason (read once per utterance, also while a menu is open).
+#[tauri::command]
+pub async fn continuous_frontmost_pid() -> Result<Option<i32>, String> {
+    tauri::async_runtime::spawn_blocking(crate::focus::frontmost_app_pid)
+        .await
+        .map_err(|e| format!("frontmost-app thread failed: {e}"))
 }
 
 // ---------------------------------------------------------------------------

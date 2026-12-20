@@ -323,7 +323,7 @@ export async function createDictationController(): Promise<{
 		language: () => configState.current.transcriptionLanguage,
 		cleanup: cleanupPort,
 		delivery,
-		frontmostPid: () => invoke<number | null>('frontmost_app_pid'),
+		frontmostPid: () => invoke<number | null>('continuous_frontmost_pid'),
 		history,
 		costs,
 		notifier,

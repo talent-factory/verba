@@ -55,8 +55,12 @@ async function main(): Promise<void> {
 	// also take the keys down with it.
 	// While a continuous dictation runs (VERBA-65) it owns the microphone:
 	// push-to-talk and the dictation hotkey are ignored, Esc ends the session.
+	// A press whose down was dropped drops its release too, even when the
+	// session has ended in between (it would otherwise start a recording).
+	let pttDownDropped = false;
 	void listen<{ intent?: unknown; chorded?: unknown } | null>('ptt:down', (event) => {
-		if (continuous.isActive()) { return; }
+		pttDownDropped = continuous.isActive();
+		if (pttDownDropped) { return; }
 		const p = event.payload ?? {};
 		// Anything unexpected counts as a chord: such a press never arms a hold.
 		void controller.handlePttDown(p.intent === 'submit' ? 'submit' : 'insert', p.chorded !== false);
@@ -64,7 +68,9 @@ async function main(): Promise<void> {
 	// A held press just became a chord (e.g. right-⌘ + C): drop a pending hold.
 	void listen('ptt:chord', () => { controller.handlePttChord(); });
 	void listen<Partial<PttRelease> | null>('ptt:up', (event) => {
-		if (continuous.isActive()) { return; }
+		const dropped = pttDownDropped;
+		pttDownDropped = false;
+		if (dropped || continuous.isActive()) { return; }
 		const p = event.payload ?? {};
 		void controller.handlePttUp({
 			intent: p.intent === 'submit' ? 'submit' : 'insert',

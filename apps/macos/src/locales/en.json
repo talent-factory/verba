@@ -229,7 +229,7 @@
   "notify.continuousError": "Verba: continuous dictation stopped — {error}. Text already inserted stays.",
   "notify.continuousFocusLost": "Verba: could not return focus to your app after the API key prompt — continuous dictation did not start. Please try again.",
   "notify.continuousHeld": "Verba: another app is in front — the text is on the clipboard, press ⌘V.",
-  "notify.continuousHoldFailed": "Verba: the text could not be put on the clipboard — here it is: {text}",
+  "notify.continuousHoldFailed": "Verba: the held text could not be put on the clipboard — Verba tries again with the next one and when the dictation ends.",
   "notify.continuousLost": "Verba: {count} utterance(s) of the continuous dictation never arrived.",
   "error.continuousNoReply": "no reply from the session"
 }

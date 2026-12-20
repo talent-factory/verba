@@ -229,7 +229,7 @@
   "notify.continuousError": "Verba: Durchgehendes Diktat abgebrochen — {error}. Bereits Eingefügtes bleibt.",
   "notify.continuousFocusLost": "Verba: Der Fokus liess sich nach der Key-Abfrage nicht an deine App zurückgeben — das durchgehende Diktat startet nicht. Bitte nochmals versuchen.",
   "notify.continuousHeld": "Verba: Eine andere App ist vorne — der Text liegt in der Zwischenablage, ⌘V drücken.",
-  "notify.continuousHoldFailed": "Verba: Der Text konnte nicht in die Zwischenablage — hier ist er: {text}",
+  "notify.continuousHoldFailed": "Verba: Der zurückgehaltene Text liess sich nicht in die Zwischenablage legen — Verba versucht es beim nächsten Mal und am Ende des Diktats erneut.",
   "notify.continuousLost": "Verba: {count} Äusserung(en) des durchgehenden Diktats kamen nicht mehr an.",
   "error.continuousNoReply": "keine Antwort der Sitzung"
 }

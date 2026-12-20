@@ -463,9 +463,11 @@ pub(crate) fn start_polling(app: AppHandle) {
                         state.menu_rebuilt();
                     }
                     schedule_tray_text(&app);
-                } else if crate::menu::config_warning_changed() {
+                } else if crate::menu::config_warning_changed() || crate::menu::input_devices_changed() {
                     // VERBA-43: config.json was broken or fixed outside Verba;
                     // keep the tray warning current (one stat + one read).
+                    // VERBA-63: a microphone was connected or removed; keep
+                    // the "Mikrofon" submenu current.
                     crate::menu::rebuild_menu(&app);
                 }
             }));

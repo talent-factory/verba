@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::SampleFormat;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Serialize;
@@ -333,9 +333,10 @@ where
         .map_err(|e| e.to_string())
 }
 
-/// Opens the default microphone on its own thread. Returns once it records
+/// Opens the configured microphone (`audio::input_device`, VERBA-63) on its own thread. Returns once it records
 /// (with the device's sample rate) or failed. Blocking: call off the async runtime.
 fn spawn_capture(
+    app: AppHandle,
     tx: mpsc::UnboundedSender<Vec<i16>>,
     err_tx: mpsc::UnboundedSender<String>,
 ) -> Result<(Capture, u32), String> {
@@ -345,9 +346,7 @@ fn spawn_capture(
     let thread_muted = muted.clone();
     std::thread::spawn(move || {
         let opened = (|| -> Result<(cpal::Stream, u32), String> {
-            let device = cpal::default_host()
-                .default_input_device()
-                .ok_or_else(|| "No input (microphone) device found.".to_string())?;
+            let device = crate::audio::input_device(&app)?;
             let supported = device.default_input_config().map_err(|e| e.to_string())?;
             let rate = supported.sample_rate().0;
             let format = supported.sample_format();
@@ -442,8 +441,9 @@ pub async fn continuous_start(
 
     let (audio_tx, audio_rx) = mpsc::unbounded_channel::<Vec<i16>>();
     let (mic_err_tx, mic_err_rx) = mpsc::unbounded_channel::<String>();
+    let capture_app = app.clone();
     let (capture, sample_rate) =
-        tauri::async_runtime::spawn_blocking(move || spawn_capture(audio_tx, mic_err_tx))
+        tauri::async_runtime::spawn_blocking(move || spawn_capture(capture_app, audio_tx, mic_err_tx))
             .await
             .map_err(|e| format!("capture thread failed: {e}"))??;
 

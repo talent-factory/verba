@@ -84,6 +84,7 @@ fn setting_title(key: &str) -> String {
         "activation.mode" => tr("menu.activation"),
         UI_LANGUAGE_KEY => tr("menu.uiLanguage"),
         SAVE_AUDIO_KEY => tr("menu.settingSaveAudio"),
+        crate::audio::AUDIO_DEVICE_KEY => tr("menu.microphone"),
         other => other.to_string(),
     }
 }
@@ -205,6 +206,67 @@ fn cleanup_provider_shown(setting: &StringSetting) -> String {
         StringSetting::Str(s) => s.trim().to_string(),
         StringSetting::Invalid => String::new(),
     }
+}
+
+/// Microphone choice (VERBA-63): `setmic:<name>` takes the whole remainder as
+/// the device name (names may contain `:`, which a `set:` id cannot carry);
+/// the system default has its own id and writes `""`.
+const MENU_ID_MIC_PREFIX: &str = "setmic:";
+const MENU_ID_MIC_DEFAULT: &str = "mic:default";
+
+/// The device list the installed menu shows, so the 3 s poll rebuilds the menu
+/// only when a microphone was connected or removed. `None` = no menu yet.
+static SHOWN_DEVICES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Whether the input devices changed since the installed menu was built.
+/// Called by the 3 s permission poll.
+pub(crate) fn input_devices_changed() -> bool {
+    let shown = SHOWN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    shown.is_some_and(|shown| shown != crate::audio::input_device_names())
+}
+
+/// One entry of the "Mikrofon" submenu: (menu id, label, checked, enabled).
+type MicEntry = (String, String, bool, bool);
+
+/// The "Mikrofon" entries for the connected `devices` and the configured
+/// `raw` value: system default first, then one per device; a configured
+/// device that is not connected stays visible, checked and disabled, so the
+/// user sees that the default is used instead. Pure for tests.
+fn microphone_entries(devices: &[String], raw: &str) -> Vec<MicEntry> {
+    let wanted = raw.trim();
+    let mut entries = vec![(
+        MENU_ID_MIC_DEFAULT.to_string(),
+        tr("menu.micSystemDefault"),
+        wanted.is_empty(),
+        true,
+    )];
+    for name in devices {
+        entries.push((format!("{MENU_ID_MIC_PREFIX}{name}"), name.clone(), name.trim() == wanted, true));
+    }
+    if !wanted.is_empty() && !devices.iter().any(|n| n.trim() == wanted) {
+        entries.push((
+            "mic:unavailable".to_string(),
+            tr_with("menu.micUnavailable", &[("name", wanted)]),
+            true,
+            false,
+        ));
+    }
+    if devices.is_empty() {
+        entries.push(("mic:none".to_string(), tr("menu.micNone"), false, false));
+    }
+    entries
+}
+
+/// The "Mikrofon" submenu (VERBA-63).
+fn microphone_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
+    let devices = crate::audio::input_device_names();
+    let raw = read_config_value(crate::audio::AUDIO_DEVICE_KEY, "");
+    let items: Vec<CheckMenuItem<Wry>> = microphone_entries(&devices, &raw)
+        .into_iter()
+        .map(|(id, label, checked, enabled)| CheckMenuItem::with_id(app, id, label, enabled, checked, None::<&str>))
+        .collect::<Result<_, _>>()?;
+    *SHOWN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()) = Some(devices);
+    submenu(app, &tr("menu.microphone"), &items)
 }
 
 /// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
@@ -339,6 +401,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let activation = submenu(app, &tr("menu.activation"), &a)?;
     let u = check_items(app, UI_LANGUAGE_KEY, "auto", UI_LANGUAGES)?;
     let ui_language = submenu(app, &tr("menu.uiLanguage"), &u)?;
+    let microphone = microphone_submenu(app)?;
 
     let template_choices = read_template_choices();
     let default_active = template_choices
@@ -430,6 +493,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     items.extend([
         &continuous as &dyn IsMenuItem<Wry>,
         &continuous_sep,
+        &microphone,
         &transcription,
         &cleanup,
         &provider,
@@ -465,6 +529,8 @@ enum MenuAction {
     OpenConfig,
     ReloadConfig,
     SetActiveTemplate(String),
+    /// Select an input device by name (VERBA-63); `""` = system default.
+    SetMicrophone(String),
     SetConfigKey { key: String, value: String },
     /// Open the System Settings privacy pane for a missing grant (menu id kept).
     OpenPrivacyPane(String),
@@ -509,12 +575,15 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         crate::keys::MENU_ID_OPEN => Some(MenuAction::OpenKeys),
         MENU_ID_MODEL_DOWNLOAD => Some(MenuAction::DownloadModel),
         MENU_ID_MODEL_CANCEL => Some(MenuAction::CancelModelDownload),
+        MENU_ID_MIC_DEFAULT => Some(MenuAction::SetMicrophone(String::new())),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
         _ => {
             if let Some(name) = id.strip_prefix("settmpl:") {
                 Some(MenuAction::SetActiveTemplate(name.to_string()))
+            } else if let Some(name) = id.strip_prefix(MENU_ID_MIC_PREFIX) {
+                Some(MenuAction::SetMicrophone(name.to_string()))
             } else if let Some(rest) = id.strip_prefix("set:") {
                 let (key, value) = rest.rsplit_once(':')?;
                 Some(MenuAction::SetConfigKey {
@@ -559,6 +628,9 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         Some(MenuAction::SetActiveTemplate(name)) => {
             write_or_notify(app, "activeTemplate", serde_json::Value::String(name));
+        }
+        Some(MenuAction::SetMicrophone(name)) => {
+            write_or_notify(app, crate::audio::AUDIO_DEVICE_KEY, serde_json::Value::String(name));
         }
         Some(MenuAction::SetConfigKey { key, value }) => {
             write_or_notify(app, &key, serde_json::Value::String(value));
@@ -878,6 +950,51 @@ mod tests {
         assert_eq!(setting_title("transcription.language"), "Transkriptionssprache");
         assert_eq!(setting_title(SAVE_AUDIO_KEY), "Audio in Historie speichern");
         assert_eq!(setting_title("unknown.key"), "unknown.key");
+    }
+
+    #[test]
+    fn parses_the_microphone_ids_and_keeps_colons_in_device_names() {
+        assert_eq!(parse_menu_id("setmic:MacBook Pro Microphone"), Some(MenuAction::SetMicrophone("MacBook Pro Microphone".into())));
+        assert_eq!(parse_menu_id("setmic:USB: Mic 2"), Some(MenuAction::SetMicrophone("USB: Mic 2".into())));
+        assert_eq!(parse_menu_id(MENU_ID_MIC_DEFAULT), Some(MenuAction::SetMicrophone(String::new())));
+        // Info lines never trigger an action.
+        assert_eq!(parse_menu_id("mic:unavailable"), None);
+        assert_eq!(parse_menu_id("mic:none"), None);
+        assert!(!MENU_ID_MIC_DEFAULT.starts_with("set"));
+        assert_eq!(setting_title(crate::audio::AUDIO_DEVICE_KEY), "Mikrofon");
+    }
+
+    #[test]
+    fn the_microphone_menu_checks_the_configured_device() {
+        let devices = vec!["MacBook Pro Microphone".to_string(), "USB: Mic".to_string()];
+        let checked = |entries: &[MicEntry]| -> Vec<String> {
+            entries.iter().filter(|e| e.2).map(|e| e.0.clone()).collect()
+        };
+        assert_eq!(checked(&microphone_entries(&devices, "")), vec![MENU_ID_MIC_DEFAULT]);
+        assert_eq!(checked(&microphone_entries(&devices, "  ")), vec![MENU_ID_MIC_DEFAULT]);
+        assert_eq!(checked(&microphone_entries(&devices, " USB: Mic ")), vec!["setmic:USB: Mic"]);
+        // Every id is parsed back to the device it names.
+        for (id, label, _, enabled) in microphone_entries(&devices, "") {
+            if id.starts_with(MENU_ID_MIC_PREFIX) {
+                assert!(enabled);
+                assert_eq!(parse_menu_id(&id), Some(MenuAction::SetMicrophone(label)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_configured_microphone_stays_visible() {
+        let devices = vec!["MacBook Pro Microphone".to_string()];
+        let entries = microphone_entries(&devices, "AirPods Pro");
+        let last = entries.last().unwrap();
+        assert_eq!(last.1, "AirPods Pro (nicht verbunden)");
+        assert!(last.2 && !last.3, "checked and disabled");
+        assert_eq!(parse_menu_id(&last.0), None);
+        // The default is not checked: the user chose a device, Verba falls back.
+        assert!(!entries[0].2);
+        // No devices at all: a disabled hint.
+        let none = microphone_entries(&[], "");
+        assert!(none.iter().any(|e| e.0 == "mic:none" && !e.3));
     }
 
     #[test]

@@ -46,6 +46,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | Item | Purpose |
 |------|---------|
 | **Durchgehendes Diktat starten (⌃⌥⇧D)** | Starts a continuous dictation; while one runs, the entry reads **… beenden** and stops it (see [Continuous dictation](#continuous-dictation)) |
+| **Mikrofon** | Input device to record from: *Systemstandard* (the macOS default input) or one of the connected microphones, by name (sets `audioDevice`; the next recording uses it, also a continuous dictation). A chosen microphone that is not connected stays in the list as *… (nicht verbunden)*: Verba then records from the system default and says so once in a notification. The list follows microphones being plugged in or removed within a few seconds |
 | **Transkriptionssprache** | Language passed to Deepgram for transcription |
 | **Cleanup-Sprache (Claude)** | Language Claude uses for post-processing |
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |

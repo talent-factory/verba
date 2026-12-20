@@ -120,18 +120,7 @@ pub async fn deepgram_transcribe(
             .body(audio)
             .send()
             .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    "Transcription failed: request timed out — check your network connection"
-                        .to_string()
-                } else if e.is_connect() {
-                    // No connection at all (offline, DNS, refused): the frontend
-                    // may fall back to local whisper (VERBA-17). Nothing was sent.
-                    format!("{DEEPGRAM_OFFLINE}: {e}")
-                } else {
-                    format!("Transcription failed: {e}")
-                }
-            })?;
+            .map_err(|e| send_error_message(&e))?;
 
         let status = response.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -165,6 +154,19 @@ pub async fn deepgram_transcribe(
     match run_cancellable(&registry, request_id.as_deref(), work).await {
         Ok(result) => result,
         Err(Cancelled) => Err("deepgram_transcribe cancelled".to_string()),
+    }
+}
+
+/// The error for a request that got no HTTP response.
+fn send_error_message(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "Transcription failed: request timed out — check your network connection".to_string()
+    } else if e.is_connect() {
+        // No connection at all (offline, DNS, refused): the frontend may fall
+        // back to local whisper (VERBA-17). Nothing was sent.
+        format!("{DEEPGRAM_OFFLINE}: {e}")
+    } else {
+        format!("Transcription failed: {e}")
     }
 }
 
@@ -433,6 +435,32 @@ mod tests {
             build_error_message(503, ""),
             "Transcription failed (503): (empty response body)"
         );
+    }
+
+    async fn send_error_for(url: &str) -> String {
+        let err = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap()
+            .post(url)
+            .send()
+            .await
+            .expect_err("no server there");
+        send_error_message(&err)
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_offline() {
+        // Port 1 on loopback: nothing listens, the connect is refused locally.
+        let msg = send_error_for("http://127.0.0.1:1/v1/listen").await;
+        assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_host_is_offline() {
+        // `.invalid` never resolves (RFC 2606) — what DNS does with Wi-Fi off.
+        let msg = send_error_for("https://api.deepgram.invalid/v1/listen").await;
+        assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
     }
 
     #[test]

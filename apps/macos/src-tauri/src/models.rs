@@ -206,11 +206,16 @@ pub fn expected_from_headers(etag: Option<&str>, size: Option<&str>) -> Expected
     Expected { sha256, size }
 }
 
-/// Checks a finished download against [`Expected`]; the received length
-/// against the announced size, the hash against the LFS hash.
+/// Checks a finished download against [`Expected`]: the received length
+/// against the announced size, the hash against the LFS hash. Fails closed —
+/// without an announced SHA-256 nothing is installed, since whisper.cpp parses
+/// the file natively.
 pub fn verify(expected: &Expected, received: u64, sha256_hex: &str) -> Result<(), String> {
     if received == 0 {
         return Err("empty download".to_string());
+    }
+    if expected.sha256.is_none() {
+        return Err("Hugging Face announced no SHA-256 for the file; not installed".to_string());
     }
     if let Some(size) = expected.size {
         if size != received {
@@ -412,7 +417,14 @@ mod tests {
         assert!(verify(&expected, 9, &sha).unwrap_err().contains("size"));
         assert!(verify(&expected, 10, &"cd".repeat(32)).unwrap_err().contains("SHA-256"));
         assert!(verify(&Expected::default(), 0, "").is_err(), "an empty file is never a model");
-        assert_eq!(verify(&Expected::default(), 5, "x"), Ok(()));
+        let no_size = Expected { sha256: Some(sha.clone()), size: None };
+        assert_eq!(verify(&no_size, 5, &sha), Ok(()));
+    }
+
+    #[test]
+    fn verify_fails_closed_without_a_hash() {
+        let err = verify(&Expected { sha256: None, size: Some(5) }, 5, "x").unwrap_err();
+        assert!(err.contains("SHA-256"));
     }
 
     #[test]

@@ -81,7 +81,10 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
   Hardened Runtime with only the JIT entitlement. The app starts exactly these
   two files; the Node installation on the Mac and the checkout no longer
   matter after the build. The former `mcp.nodePath` / `mcp.serverPath` keys are
-  ignored (with `mcp.autoStart` on, `mcp.log` says so).
+  ignored (with `mcp.autoStart` on, `mcp.log` says so). At launch the app
+  checks the bundled Node again with the same rule, so an app built earlier
+  with an older Node does not start the server and says so in `mcp.log`;
+  rebuild it with a suitable Node.
 - `just macos-dev` runs the app without a bundle, so `mcp.autoStart` does
   nothing there; start the server with `just mcp-http` instead.
 - Keys changed in the app take effect for the server after an app restart.

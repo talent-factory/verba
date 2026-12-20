@@ -27,8 +27,8 @@ identity="${2:-}"
 # (24 "Krypton", maintenance until 2028-04). Raise it when 24 reaches end of life
 # and keep in step: `engines` in packages/mcp/package.json (and its copy in
 # package-lock.json), docs/mcp-server.md, docs/macos/installation.md, the
-# macos-build comment in justfile, and MIN_NODE_MAJOR in
-# apps/macos/src-tauri/src/mcp_host.rs (the app's own start check, still 20).
+# macos-build comment in justfile, and MIN_NODE_MAJOR / LAST_ODD_ONLY_MAJOR in
+# apps/macos/src-tauri/src/mcp_host.rs (the app's own start check, same rule).
 # Only the major is checked, not the patch level: keep the build machine's Node
 # on the latest release of its line.
 # Up to Node 26 only even majors became LTS; odd ones (25) ended after about

@@ -56,7 +56,12 @@ pub const PORT_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// the bundled server normally lives, but can use sudo anyway, so its write
 /// access is no escalation.
 const ADMIN_GID: u32 = 80;
-const MIN_NODE_MAJOR: u32 = 20;
+/// Lowest Node major the bundled runtime may have (VERBA-56). Same rule as
+/// `apps/macos/scripts/stage-mcp.sh` (`min_major`, `last_odd_only_major`): the
+/// build refuses such a node, this check also catches an app built earlier.
+const MIN_NODE_MAJOR: u32 = 24;
+/// Up to Node 26 odd majors never became LTS; from 27 on every major does.
+const LAST_ODD_ONLY_MAJOR: u32 = 27;
 /// Node runtime next to the app executable (`Contents/MacOS/`).
 pub const BUNDLED_NODE: &str = "verba-mcp-node";
 /// verba-mcp bundle below `Contents/Resources/`.
@@ -135,6 +140,36 @@ pub fn node_major(version_output: &str) -> Option<u32> {
         .next()?
         .parse()
         .ok()
+}
+
+/// Why a `node --version` output is not an acceptable runtime for verba-mcp,
+/// or `None` if it is: a plain release (`vX.Y.Z`, no alpha/rc/nightly suffix),
+/// at least [`MIN_NODE_MAJOR`] and not an odd line below
+/// [`LAST_ODD_ONLY_MAJOR`] (Node 25). Only the major is checked.
+pub fn node_version_problem(version_output: &str) -> Option<String> {
+    let version = version_output.trim();
+    let is_release = version.strip_prefix('v').is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if !is_release {
+        return Some(format!(
+            "unexpected or pre-release `--version` output {version:?}"
+        ));
+    }
+    let major = node_major(version)?;
+    if major < MIN_NODE_MAJOR {
+        return Some(format!("Node {major} is older than {MIN_NODE_MAJOR}"));
+    }
+    if major < LAST_ODD_ONLY_MAJOR && major % 2 == 1 {
+        return Some(format!(
+            "Node {major} is an odd release line that never becomes LTS"
+        ));
+    }
+    None
 }
 
 /// The child's whole environment: nothing inherited, no key variables.
@@ -293,7 +328,7 @@ fn read_key(env_names: [&str; 2], storage_key: &str) -> Option<String> {
 
 /// Runs `node --version`; `Err` says why the node is unusable (spawn error,
 /// crash or exit status with stderr — e.g. a signing or JIT problem — or a
-/// too old / unparsable version), so mcp.log can tell these apart.
+/// version [`node_version_problem`] refuses), so mcp.log can tell these apart.
 fn check_node(node: &Path, env: &[(String, OsString)]) -> Result<(), String> {
     let out = build_command(node, &["--version".into()], env)
         .stdin(Stdio::null())
@@ -305,10 +340,9 @@ fn check_node(node: &Path, env: &[(String, OsString)]) -> Result<(), String> {
         let tail: String = stderr.trim().chars().take(300).collect();
         return Err(format!("`--version` failed ({}): {tail}", out.status));
     }
-    match node_major(&stdout) {
-        Some(major) if major >= MIN_NODE_MAJOR => Ok(()),
-        Some(major) => Err(format!("Node {major} is older than {MIN_NODE_MAJOR}")),
-        None => Err(format!("unexpected `--version` output {:?}", stdout.trim())),
+    match node_version_problem(&stdout) {
+        None => Ok(()),
+        Some(reason) => Err(reason),
     }
 }
 
@@ -388,7 +422,7 @@ fn supervise(config: HostConfig, log_dir: Option<PathBuf>) {
         log(
             &mut log_file,
             &format!(
-                "{} is not a usable Node >= {MIN_NODE_MAJOR}: {reason} (verba-mcp not started)",
+                "{} is not a usable LTS Node >= {MIN_NODE_MAJOR}: {reason} (verba-mcp not started)",
                 node.display()
             ),
         );
@@ -604,6 +638,32 @@ mod tests {
         assert_eq!(node_major("v18.0.0"), Some(18));
         assert_eq!(node_major("20.1.0"), None);
         assert_eq!(node_major(""), None);
+    }
+
+    #[test]
+    fn node_version_problem_follows_the_build_rule() {
+        // Accepted: LTS lines from 24 on; every major from 27 on.
+        for ok in ["v24.15.0\n", "v26.0.0", "v27.1.0", "v29.0.0"] {
+            assert_eq!(node_version_problem(ok), None, "{ok}");
+        }
+        // Refused: too old, the odd line 25, pre-releases, garbage.
+        for bad in [
+            "v20.5.1",
+            "v22.24.0",
+            "v25.9.0",
+            "v27.0.0-alpha.1",
+            "v26.0.0-nightly20260101abc",
+            "v24.0.0-rc.1",
+            "24.15.0",
+            "v24.15",
+            "",
+        ] {
+            assert!(node_version_problem(bad).is_some(), "{bad}");
+        }
+        assert!(node_version_problem("v20.5.1")
+            .unwrap()
+            .contains("older than 24"));
+        assert!(node_version_problem("v25.9.0").unwrap().contains("odd"));
     }
 
     #[test]

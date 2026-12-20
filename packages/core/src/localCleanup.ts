@@ -1,7 +1,7 @@
 import type { PipelineContext } from './pipeline';
 import type { Notifier } from './adapters';
 import { buildCleanupPrompt, stripOuterCodeFence, type Expansion } from './cleanupService';
-import { DEFAULT_LOCAL_CLEANUP_MODEL } from './config';
+import { DEFAULT_LOCAL_CLEANUP_MODEL, DEFAULT_TEMPLATES } from './config';
 
 /**
  * Local cleanup through Ollama (VERBA-15): the same prompt as the Claude
@@ -112,13 +112,23 @@ export function stripThinking(text: string): string {
 }
 
 /**
- * True when a default cleanup (no template, no selection) came back far longer
+ * True when a plain cleanup (no template or Freitext, no selection) came back far longer
  * than the transcript: a small model answered or executed the dictation
  * ("write a poem about cats") instead of cleaning it. Cleaning only shortens or
  * keeps the length; voice commands and expansions add a little.
  */
 export function looksLikeAnAnswer(input: string, output: string): boolean {
 	return output.length > input.length * 2 + 40;
+}
+
+/** The bundled "Freitext" prompt: a plain cleanup, unlike the other templates,
+ *  which may legitimately expand the dictation. */
+const PLAIN_CLEANUP_PROMPT = DEFAULT_TEMPLATES.find(t => t.name === 'Freitext')?.prompt;
+
+/** True when the context asks for a plain cleanup (no template, or the bundled
+ *  "Freitext" one, which both hosts always pass via `cleanupContextFor`). */
+export function isPlainCleanup(context?: PipelineContext): boolean {
+	return !context?.templatePrompt || context.templatePrompt === PLAIN_CLEANUP_PROMPT;
 }
 
 /**
@@ -197,7 +207,7 @@ export class LocalCleanupService {
 			this.notifier?.warn('Verba: Local cleanup returned an empty response. Inserting raw transcript instead.');
 			return input;
 		}
-		if (!context?.templatePrompt && !hasSelection && looksLikeAnAnswer(input, text)) {
+		if (isPlainCleanup(context) && !hasSelection && looksLikeAnAnswer(input, text)) {
 			console.warn(`[Verba] local cleanup output is ${text.length} chars for a ${input.length}-char transcript; using the raw transcript`);
 			this.notifier?.warn('Verba: The local model answered the dictation instead of cleaning it. Inserting raw transcript instead.');
 			return input;

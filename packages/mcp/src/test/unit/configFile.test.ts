@@ -29,6 +29,8 @@ suite('loadVerbaConfig', () => {
 		assert.strictEqual(r.warnings.length, 1);
 		assert.match(r.warnings[0], /invalid JSON/);
 		assert.strictEqual(r.mcp.exposeHistory, false);
+		// VERBA-15: never the Claude default for a file that may have said `local`.
+		assert.strictEqual(r.config.cleanupProvider, '');
 	});
 
 	test('a non-object is treated like a broken file', async () => {

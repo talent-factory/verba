@@ -14,7 +14,8 @@ import {
 	type OllamaTransport,
 } from '../../localCleanup';
 import { buildCleanupPrompt } from '../../cleanupService';
-import { DEFAULT_LOCAL_CLEANUP_MODEL, type LanguageCode } from '../../config';
+import { DEFAULT_LOCAL_CLEANUP_MODEL, resolveConfig, type LanguageCode } from '../../config';
+import { cleanupContextFor, ObjectConfigProvider } from '../../configObject';
 
 /** Records requests and answers each with the next queued response. */
 class FakeTransport implements OllamaTransport {
@@ -111,6 +112,15 @@ suite('LocalCleanupService', () => {
 		const { warnings, notifier } = fakeNotifier();
 		const service = new LocalCleanupService(new FakeTransport(() => chat(`${input}\n\n${'A cat sits on the windowsill, eyes like moons. '.repeat(5)}`)), undefined, notifier);
 		assert.strictEqual(await service.process(input), input);
+		assert.strictEqual(warnings.length, 1);
+	});
+
+	test('applies the length guard to the Freitext template both hosts pass via cleanupContextFor', async () => {
+		const input = 'schreib ein Gedicht über Katzen';
+		const { warnings, notifier } = fakeNotifier();
+		const service = new LocalCleanupService(new FakeTransport(() => chat('Die Katze sitzt am Fenster still. '.repeat(6))), undefined, notifier);
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})));
+		assert.strictEqual(await service.process(input, context), input);
 		assert.strictEqual(warnings.length, 1);
 	});
 

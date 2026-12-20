@@ -11,6 +11,8 @@ Verba runs as a **menu-bar accessory app** — it has no Dock icon and no visibl
 
 A hotkey press while idle starts recording; a press while recording stops and processes it; presses while transcribing or processing are ignored so a stray double-press can't interrupt a run already in flight.
 
+A successful dictation shows no macOS notification banner: the HUD is the feedback. Banners appear only when you have to do something, e.g. a blocked paste (press ⌘V), a missing Enter, skipped cleanup or an error.
+
 If Verba can't paste (e.g. Accessibility permission not yet granted, or the paste itself fails), the transcript is shown in Verba's window instead so you never lose it.
 
 ## Push-to-Talk and Toggle (right ⌘ / right ⌥)

@@ -15,6 +15,7 @@ import { DictationController } from './controller';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
+import { MacCostTracking } from './costs/costTracking';
 
 /** Max. Code-Snippets für die Agent-Scope-Auflösung (grepai --limit). */
 const SCOPE_SEARCH_LIMIT = 5;
@@ -56,6 +57,8 @@ export async function createDictationController(): Promise<{
 	holdThresholdMs: number;
 	/** Whether a push-to-talk hold can record at all (live `activation.mode` is not `toggle`). */
 	holdCanRecord: () => boolean;
+	/** API cost tracking (VERBA-51); `main.ts` routes the `costs` window's reset/refresh to it. */
+	costs: MacCostTracking;
 }> {
 	const notifier = new TauriNotifier();
 	// A hand-edited config with a JSON syntax error silently resets every setting
@@ -128,6 +131,12 @@ export async function createDictationController(): Promise<{
 	};
 	pruneHistory();
 
+	// API cost tracking (VERBA-51) on the persisted key/value store
+	// (`store.json`). The tracker is built in `controller.init()`, after the
+	// store has loaded (see MacCostTracking.init).
+	const store = new TauriKeyValueStore();
+	const costs = new MacCostTracking(store, invoke, notifier);
+
 	const visualization = createVisualization(invoke);
 	visualization.setState('idle');
 
@@ -170,6 +179,7 @@ export async function createDictationController(): Promise<{
 		deepgram: {
 			prepareApiKey: (signal) => provider.prepareApiKey(signal),
 			transcribe: (audioPath, signal) => provider.transcribe(audioPath, configState.current.glossary, signal),
+			takeBilledAudioSec: () => provider.takeBilledAudioSec(),
 		},
 		cleanup: {
 			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
@@ -196,11 +206,28 @@ export async function createDictationController(): Promise<{
 				// For the history entry (VERBA-13): the template this cleanup used.
 				if (meta) { meta.templateName = template.name; }
 				const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
-				return cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
+				// VERBA-51: hand this call's billed tokens to the controller and
+				// consume them, so a later failed call can't count them twice. If
+				// the flow already ended (cleanup timed out, raw transcript used),
+				// the late but billed call is recorded here directly.
+				cleanup.lastUsage = undefined;
+				try {
+					return await cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
+				} finally {
+					// (Read back after the await; TS would narrow it to the `undefined` set above.)
+					const usage = cleanup.lastUsage as CleanupService['lastUsage'];
+					cleanup.lastUsage = undefined;
+					if (usage && meta?.settled) {
+						costs.trackClaude(usage.inputTokens, usage.outputTokens);
+					} else if (usage && meta) {
+						meta.usage = usage;
+					}
+				}
 			},
 		},
 		notifier,
-		store: new TauriKeyValueStore(),
+		store,
+		costs,
 		invoke,
 		delivery,
 		setDictationActive: (active) => { void invoke('set_dictation_active', { active }); },
@@ -220,5 +247,6 @@ export async function createDictationController(): Promise<{
 		shortcuts: () => configState.current.shortcuts,
 		holdThresholdMs: Math.round(holdThresholdMs),
 		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
+		costs,
 	};
 }

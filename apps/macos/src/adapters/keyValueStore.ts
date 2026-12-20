@@ -1,5 +1,6 @@
 import type { KeyValueStore } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
+import { SerialQueue } from './serialQueue';
 
 /**
  * macOS implementation of the core {@link KeyValueStore} seam.
@@ -12,6 +13,8 @@ import { invoke } from '@tauri-apps/api/core';
  */
 export class TauriKeyValueStore implements KeyValueStore {
 	private cache: Record<string, unknown> = {};
+	/** Writes are sent one at a time, in call order. */
+	private readonly writes = new SerialQueue();
 
 	/** Loads the persisted store into memory. Call once during app startup. */
 	async init(): Promise<void> {
@@ -27,8 +30,15 @@ export class TauriKeyValueStore implements KeyValueStore {
 		return key in this.cache ? (this.cache[key] as T) : defaultValue;
 	}
 
+	/**
+	 * Updates the cache at once and writes through. Writes are chained: the
+	 * native `kv_set` runs off the main thread, so two writes sent together
+	 * could finish in the wrong order and leave the older value on disk (the
+	 * cost tracker writes its full record list each time, VERBA-51). A failed
+	 * write rejects its own promise only; the next one is still sent.
+	 */
 	update(key: string, value: unknown): Thenable<void> {
 		this.cache[key] = value;
-		return invoke<void>('kv_set', { key, value });
+		return this.writes.run(() => invoke<void>('kv_set', { key, value }));
 	}
 }

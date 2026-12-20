@@ -50,6 +50,8 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	private language: string;
 	/** Key resolved by {@link prepareApiKey}, consumed by the next {@link transcribe}. */
 	private preparedApiKey: string | undefined;
+	/** Audio seconds of the last successful (billed) request; see {@link takeBilledAudioSec}. */
+	private billedAudioSec: number | undefined;
 
 	/**
 	 * @param invoke Defaults to the real Tauri `invoke`. Injectable so tests
@@ -82,6 +84,19 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		this.preparedApiKey = await resolveApiKey(this.secretStorage, () => this.promptForApiKey(signal), API_KEY_STORAGE_KEY);
 	}
 
+	/**
+	 * Returns and clears the audio length Deepgram billed for the last request
+	 * (VERBA-51 cost tracking). Set as soon as Deepgram answered successfully —
+	 * also when the transcript then turns out empty (`NoSpeechError`), since
+	 * Deepgram bills that call too. `undefined` if no billed request happened
+	 * since the last take (failed or cancelled calls are not billed).
+	 */
+	takeBilledAudioSec(): number | undefined {
+		const sec = this.billedAudioSec;
+		this.billedAudioSec = undefined;
+		return sec;
+	}
+
 	/** Updates the Deepgram language used by subsequent transcriptions. */
 	setLanguage(language: string): void {
 		this.language = language;
@@ -111,9 +126,9 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		const onAbort = (): void => { void this.invoke('cancel_request', { requestId }).catch(() => {}); };
 		signal?.addEventListener('abort', onAbort, { once: true });
 
-		let result: TranscriptionResult;
+		let result: TranscriptionResult & { audioDurationSec?: number };
 		try {
-			result = await this.invoke<TranscriptionResult>('deepgram_transcribe', {
+			result = await this.invoke<TranscriptionResult & { audioDurationSec?: number }>('deepgram_transcribe', {
 				apiKey,
 				audioPath: source,
 				keyterms,
@@ -131,6 +146,10 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			signal?.removeEventListener('abort', onAbort);
 		}
 
+		// Before validating: an empty transcript (NoSpeechError) was billed too.
+		if (typeof result.audioDurationSec === 'number' && result.audioDurationSec > 0) {
+			this.billedAudioSec = result.audioDurationSec;
+		}
 		return { text: validateTranscript(result.text), detectedLanguage: result.detectedLanguage };
 	}
 

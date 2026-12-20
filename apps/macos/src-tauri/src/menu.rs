@@ -196,6 +196,13 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         read_config_bool(SAVE_AUDIO_KEY, false),
         None::<&str>,
     )?;
+    // Cost overview (VERBA-51): a disabled info line (once the main WebView
+    // published a snapshot) and the window entry.
+    let costs_info = match crate::costs::tray_line() {
+        Some(line) => Some(MenuItem::with_id(app, crate::costs::MENU_ID_INFO, line, false, None::<&str>)?),
+        None => None,
+    };
+    let costs_open = MenuItem::with_id(app, crate::costs::MENU_ID_OPEN, crate::costs::MENU_LABEL_OPEN, true, None::<&str>)?;
     let history_sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open-config", "Konfiguration öffnen…", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload-config", "Konfiguration neu laden", true, None::<&str>)?;
@@ -248,6 +255,12 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &sep,
         &history_open,
         &save_audio,
+    ]);
+    if let Some(item) = &costs_info {
+        items.push(item);
+    }
+    items.extend([
+        &costs_open as &dyn IsMenuItem<Wry>,
         &history_sep,
         &open,
         &reload,
@@ -276,6 +289,8 @@ enum MenuAction {
     ToggleSaveAudio,
     /// Show the About panel (VERBA-49).
     About,
+    /// Show the cost overview window (VERBA-51).
+    OpenCosts,
 }
 
 /// Parses a tray menu item id into a [`MenuAction`].
@@ -294,6 +309,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
+        crate::costs::MENU_ID_OPEN => Some(MenuAction::OpenCosts),
         permissions::MENU_ID_OPEN_INPUT_MONITORING | permissions::MENU_ID_OPEN_ACCESSIBILITY => {
             Some(MenuAction::OpenPrivacyPane(id.to_string()))
         }
@@ -327,6 +343,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(MenuAction::Restart) => app.restart(),
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
         Some(MenuAction::About) => crate::about::open(app),
+        Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
         Some(MenuAction::ToggleSaveAudio) => {
             let next = !read_config_bool(SAVE_AUDIO_KEY, false);
             write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));
@@ -494,6 +511,13 @@ mod tests {
         // Must not be mistaken for a `set:` / `settmpl:` id.
         assert!(!MENU_ID_OPEN_HISTORY.starts_with("set"));
         assert!(!MENU_ID_TOGGLE_SAVE_AUDIO.starts_with("set"));
+    }
+
+    #[test]
+    fn parses_the_cost_ids() {
+        assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
+        // The disabled info line never triggers an action.
+        assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
     }
 
     #[test]

@@ -52,6 +52,8 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
+| **Kosten: Session $x · Monat $y** | Info line (not clickable): estimated API costs since Verba started and in the current calendar month, updated after every dictation — see [Costs](#costs) |
+| **Kostenübersicht…** | Opens the cost overview: one card per model, a Session/Monat switch, the total and "Zurücksetzen…" |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
 | **Über Verba…** | Shows the macOS About panel: version and build stamp, e.g. "Version 0.1.0-beta (b44819c, 2026-12-20)", the Public Beta note and a link to the repository. Close it with the red button or ⌘W; focus then goes back to the app you were working in (see below) |
@@ -62,6 +64,16 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 **Focus.** "Über Verba…" brings Verba to the front so the panel is visible. When you close the panel while Verba is still in front and no other Verba window (such as the history) is open, the app you were working in gets focus back, so the next dictation is pasted there. Close the panel before you dictate: while it is in front, the paste goes to Verba, not to your app (the text is still in the [history](#the-tray-menu)).
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
+
+## Costs
+
+Verba records what each dictation costs with your own API keys: Deepgram by the length of the recording it sent (also when no speech was found — Deepgram bills that call too), Claude by the tokens of the cleanup call. A recording you discard with Esc is never sent and costs nothing; a failed or cancelled call is not counted.
+
+- **Session** = since Verba was started; **Monat** = the current calendar month (local time). The tray line shows both; "Kostenübersicht…" breaks them down per model (audio minutes, tokens in/out).
+- The figures are **estimates** from the list prices in `@verba/core` (the window names the date of those prices). Your provider's bill is authoritative — prices change, and rounding or minimums may differ.
+- **Zurücksetzen…** deletes all recorded costs (this session and all months) after a confirmation.
+- Close the window with Esc or the red button; the app you were working in gets focus back (unless another Verba window has keyboard focus or the About panel is open; a Verba window merely left open behind other apps does not count). Nothing is pasted from this window.
+- The records are stored for six months in `~/Library/Application Support/ch.talent-factory.verba/store.json`. If that file is ever corrupt, Verba moves it aside to `store.json.corrupt-<timestamp>`, notifies you and starts a fresh record instead of silently discarding it.
 
 ## The HUD
 

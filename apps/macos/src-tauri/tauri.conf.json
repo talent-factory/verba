@@ -33,6 +33,17 @@
         "resizable": true
       },
       {
+        "label": "costs",
+        "url": "costs.html",
+        "title": "Verba – Kostenübersicht",
+        "width": 560,
+        "height": 460,
+        "minWidth": 420,
+        "minHeight": 320,
+        "visible": false,
+        "resizable": true
+      },
+      {
         "label": "hud",
         "url": "hud.html",
         "width": 300,

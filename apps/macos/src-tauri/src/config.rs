@@ -207,58 +207,14 @@ pub fn config_write_blocked() -> Option<WriteError> {
     config_write_blocked_at(&config_path()?)
 }
 
-/// Replaces `target` with `bytes` atomically: a temp file in the same folder
-/// (same file system, so `rename` is atomic), written and fsynced, carrying the
-/// original file's permission bits (mode only — owner, ACLs and xattrs belong
-/// to the old inode and are not carried over), then renamed over `target`; the
-/// folder is fsynced afterwards, best effort. A crash or full disk leaves
-/// either the old or the new file, never a truncated one; the temp file is
-/// removed on every error path once it exists.
+/// Replaces `target` atomically ([`crate::fsutil::write_atomically`]: temp
+/// file + fsync + rename, mode bits kept, temp removed on every error).
 fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), WriteError> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let failed = |e: &dyn std::fmt::Display| {
+    crate::fsutil::write_atomically(target, bytes).map_err(|e| {
         WriteError::new(
             WriteRefusal::WriteFailed,
             format!("could not write {} ({e}); the file was not changed", target.display()),
         )
-    };
-
-    let dir = target.parent().ok_or_else(|| failed(&"no parent folder"))?;
-    std::fs::create_dir_all(dir).map_err(|e| failed(&e))?;
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let original_perms = std::fs::metadata(target).ok().map(|m| m.permissions());
-
-    // Not created (yet): nothing to clean up, and an existing file of that
-    // name (`AlreadyExists`) must not be removed — it is not ours.
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| failed(&e))?;
-    let result = (|| -> std::io::Result<()> {
-        if let Some(perms) = original_perms {
-            f.set_permissions(perms)?;
-        }
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, target)?;
-        // Persist the rename itself; best effort (the data is already safe).
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
-    })();
-    drop(f);
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        failed(&e)
     })
 }
 

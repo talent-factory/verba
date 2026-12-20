@@ -39,6 +39,42 @@ pub struct TranscriptionResult {
     text: String,
     #[serde(rename = "detectedLanguage", skip_serializing_if = "Option::is_none")]
     detected_language: Option<String>,
+    /// Length of the sent recording in seconds, read from its WAV header — what
+    /// Deepgram bills (VERBA-51 cost tracking). Set only for a successful
+    /// (billed) response; `None` if the header is unusable.
+    #[serde(rename = "audioDurationSec", skip_serializing_if = "Option::is_none")]
+    audio_duration_sec: Option<f64>,
+}
+
+/// Duration in seconds of a PCM WAV file: the `data` chunk size divided by the
+/// `fmt ` chunk's byte rate. Walks the RIFF chunks, so extra chunks (e.g.
+/// `LIST`) before `data` are fine. `None` for anything that is not a RIFF/WAVE
+/// file with both chunks and a non-zero byte rate. A `data` size larger than
+/// the bytes present (an unfinalized header) is capped to what is there.
+pub(crate) fn wav_duration_sec(bytes: &[u8]) -> Option<f64> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let u32_at = |i: usize| -> Option<u32> {
+        bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mut pos = 12;
+    let mut byte_rate: Option<u32> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32_at(pos + 4)? as usize;
+        let body = pos + 8;
+        if id == b"fmt " {
+            byte_rate = u32_at(body + 8);
+        } else if id == b"data" {
+            let rate = byte_rate.filter(|r| *r > 0)?;
+            let present = bytes.len().saturating_sub(body);
+            return Some(size.min(present) as f64 / rate as f64);
+        }
+        // Chunks are padded to an even size.
+        pos = body.checked_add(size)?.checked_add(size & 1)?;
+    }
+    None
 }
 
 /// Transcribes the WAV file at `audio_path` via Deepgram's Nova-3 pre-recorded
@@ -56,6 +92,7 @@ pub async fn deepgram_transcribe(
 ) -> Result<TranscriptionResult, String> {
     let audio = std::fs::read(&audio_path)
         .map_err(|e| format!("Transcription failed: could not read recording: {e}"))?;
+    let audio_duration_sec = wav_duration_sec(&audio);
 
     let params = build_query_params(language, &keyterms);
 
@@ -110,7 +147,10 @@ pub async fn deepgram_transcribe(
             )
         })?;
 
-        Ok::<TranscriptionResult, String>(parse_transcription(&body))
+        Ok::<TranscriptionResult, String>(TranscriptionResult {
+            audio_duration_sec,
+            ..parse_transcription(&body)
+        })
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -197,6 +237,7 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
     TranscriptionResult {
         text,
         detected_language,
+        audio_duration_sec: None,
     }
 }
 
@@ -244,8 +285,68 @@ mod tests {
             TranscriptionResult {
                 text: "hello world".to_string(),
                 detected_language: Some("en".to_string()),
+                audio_duration_sec: None,
             }
         );
+    }
+
+    /// A canonical 44-byte-header PCM WAV with `data_len` bytes of samples.
+    fn wav(byte_rate: u32, data_len: u32, extra_chunk: Option<&[u8]>) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        v.extend_from_slice(&1u16.to_le_bytes()); // mono
+        v.extend_from_slice(&(byte_rate / 2).to_le_bytes()); // sample rate
+        v.extend_from_slice(&byte_rate.to_le_bytes());
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        if let Some(chunk) = extra_chunk {
+            v.extend_from_slice(b"LIST");
+            v.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            v.extend_from_slice(chunk);
+            if chunk.len() % 2 == 1 {
+                v.push(0);
+            }
+        }
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data_len.to_le_bytes());
+        v.extend(std::iter::repeat(0u8).take(data_len as usize));
+        v
+    }
+
+    #[test]
+    fn wav_duration_is_data_size_over_byte_rate() {
+        assert_eq!(wav_duration_sec(&wav(32_000, 48_000, None)), Some(1.5));
+    }
+
+    #[test]
+    fn wav_duration_skips_extra_chunks_including_odd_padding() {
+        assert_eq!(wav_duration_sec(&wav(32_000, 32_000, Some(b"abc"))), Some(1.0));
+    }
+
+    #[test]
+    fn wav_duration_caps_an_oversized_data_header_to_the_bytes_present() {
+        let mut bytes = wav(32_000, 16_000, None);
+        let at = bytes.len() - 16_000 - 4;
+        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(wav_duration_sec(&bytes), Some(0.5));
+    }
+
+    #[test]
+    fn wav_duration_rejects_non_wav_and_zero_byte_rate() {
+        assert_eq!(wav_duration_sec(b"not a wav file at all"), None);
+        assert_eq!(wav_duration_sec(&wav(0, 100, None)), None);
+        assert_eq!(wav_duration_sec(&[]), None);
+    }
+
+    #[test]
+    fn the_duration_is_serialized_for_the_frontend() {
+        let r = TranscriptionResult { text: "x".into(), detected_language: None, audio_duration_sec: Some(2.0) };
+        assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
     }
 
     #[test]

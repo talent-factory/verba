@@ -36,6 +36,12 @@ export interface ControllerDeps {
 		 */
 		prepareApiKey?(signal?: AbortSignal): Promise<void>;
 		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string }>;
+		/**
+		 * Audio seconds Deepgram billed for the last request, cleared on read
+		 * (VERBA-51). Read after every transcription attempt, also a failed one:
+		 * an empty transcript (`NoSpeechError`) was billed. Optional for tests.
+		 */
+		takeBilledAudioSec?(): number | undefined;
 	};
 	cleanup: {
 		/**
@@ -148,6 +154,21 @@ export interface ControllerDeps {
 	};
 	/** Upper bound on each history call (default {@link DEFAULT_HISTORY_TIMEOUT_MS}). */
 	historyTimeoutMs?: number;
+	/**
+	 * API cost tracking (VERBA-51). `init` runs after `store.init()` (the
+	 * tracker reads the loaded store). The `track*` calls are synchronous and
+	 * persist in the background; a throw is logged and never affects the flow.
+	 * A discarded recording (Esc) never reaches transcription, so it costs
+	 * nothing. Optional (tests).
+	 */
+	costs?: CostPort;
+}
+
+/** The controller's view of the host's cost tracking (see {@link ControllerDeps.costs}). */
+export interface CostPort {
+	init(): Promise<void>;
+	trackDeepgram(audioDurationSec: number): void;
+	trackClaude(inputTokens: number, outputTokens: number): void;
 }
 
 /** How a recording is held; see `DictationController.recordingSource`. */
@@ -171,6 +192,14 @@ export interface PttRelease {
 /** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
 export interface CleanupMeta {
 	templateName?: string;
+	/** Tokens Claude billed for this cleanup (VERBA-51); unset if no call was billed. */
+	usage?: { inputTokens: number; outputTokens: number };
+	/**
+	 * Set by the controller once the flow has read {@link usage}. A cleanup
+	 * that completes after that (it timed out, but the call was still billed)
+	 * must record its tokens itself instead of leaving them in `usage`.
+	 */
+	settled?: boolean;
 }
 
 /**
@@ -319,6 +348,12 @@ export class DictationController {
 		// indefinitely with no visible sign anything is wrong.
 		void this.deps.notifier.init();
 		await this.deps.store.init();
+		// After the store: the cost tracker reads it synchronously when built.
+		try {
+			await this.deps.costs?.init();
+		} catch (err) {
+			console.warn(`[Verba] cost tracking unavailable: ${errText(err)}`);
+		}
 	}
 
 	/**
@@ -563,6 +598,8 @@ export class DictationController {
 		let historyTargetSecure = false;
 		/** This dictation's recording, handed to the history entry. */
 		let historyAudioPath: string | null = null;
+		/** Filled by the host's cleanup (template name, billed tokens). */
+		const cleanupMeta: CleanupMeta = {};
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
@@ -599,15 +636,21 @@ export class DictationController {
 					() => new KeyPrepTimeoutError(this.keyPrepTimeoutMs),
 				);
 			}
-			const { text: transcript, detectedLanguage } = await this.withTranscribeTimeout((signal) =>
-				this.deps.deepgram.transcribe(wavPath, signal)
-			);
+			let transcription: { text: string; detectedLanguage?: string };
+			try {
+				transcription = await this.withTranscribeTimeout((signal) =>
+					this.deps.deepgram.transcribe(wavPath, signal)
+				);
+			} finally {
+				// Also after a failure: an empty transcript (no speech) was billed.
+				this.trackDeepgramCost();
+			}
+			const { text: transcript, detectedLanguage } = transcription;
 
 			this.deps.ui.setPhase('Processing…');
 			this.setState('processing');
 			let text = transcript;
 			let cleanupStatus: CleanupStatus = 'cleaned';
-			const cleanupMeta: CleanupMeta = {};
 			const recordAs = (delivery: HistoryDelivery): void => {
 				historyEntry = {
 					createdAt: Date.now(),
@@ -749,6 +792,9 @@ export class DictationController {
 			}
 			this.deps.ui.setPhase('Idle.');
 		} finally {
+			// Claude tokens of this dictation's cleanup. A cleanup that is still
+			// running (timed out) sees `settled` and records its own tokens.
+			this.trackClaudeCost(cleanupMeta);
 			// Before the heartbeat stops: the IPC reply must still reach the hidden
 			// WebView. Bounded, never throws.
 			// Secure Input when recording stopped means a password field was the
@@ -786,6 +832,29 @@ export class DictationController {
 	 * no longer change the outcome; its late result/rejection is logged (never
 	 * lost) and kept from surfacing as an unhandledRejection.
 	 */
+	/** Records the audio Deepgram billed for the last request, if any; never throws. */
+	private trackDeepgramCost(): void {
+		try {
+			const sec = this.deps.deepgram.takeBilledAudioSec?.();
+			if (sec !== undefined && sec > 0) { this.deps.costs?.trackDeepgram(sec); }
+		} catch (err) {
+			console.warn(`[Verba] could not record the Deepgram cost: ${errText(err)}`);
+		}
+	}
+
+	/** Records the Claude tokens of this dictation's cleanup, once; never throws. */
+	private trackClaudeCost(meta: CleanupMeta): void {
+		const usage = meta.usage;
+		meta.usage = undefined;
+		meta.settled = true;
+		if (!usage) { return; }
+		try {
+			this.deps.costs?.trackClaude(usage.inputTokens, usage.outputTokens);
+		} catch (err) {
+			console.warn(`[Verba] could not record the Claude cost: ${errText(err)}`);
+		}
+	}
+
 	/** Reads the dictation's target app for the history; `null` on failure or stall. */
 	private async captureHistoryTarget(): Promise<TargetApp | null> {
 		const history = this.deps.history;

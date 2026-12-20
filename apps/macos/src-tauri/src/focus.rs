@@ -23,6 +23,29 @@ use crate::detect::frontmost_app;
 const RESTORE_TIMEOUT: Duration = Duration::from_millis(1000);
 const RESTORE_POLL: Duration = Duration::from_millis(20);
 
+/// Whether a Verba window is visible other than the non-activating HUD and the
+/// windows in `except`. Used by the About panel's hand-back (VERBA-49).
+pub(crate) fn other_verba_window_visible(app: &tauri::AppHandle, except: &[&str]) -> bool {
+    use tauri::Manager;
+    app.webview_windows()
+        .iter()
+        .any(|(label, w)| label != "hud" && !except.contains(&label.as_str()) && w.is_visible().unwrap_or(false))
+}
+
+/// Whether another Verba window (not the HUD, not `except`) has keyboard focus:
+/// the user is working there, so a closing window must not take focus away.
+/// Deliberately not "visible": a Verba window left open behind other apps
+/// would otherwise keep focus in Verba, and the next ⌘V would land there.
+pub(crate) fn other_verba_window_focused(app: &tauri::AppHandle, except: &[&str]) -> bool {
+    use tauri::Manager;
+    app.webview_windows().iter().any(|(label, w)| {
+        label != "hud"
+            && !except.contains(&label.as_str())
+            && w.is_visible().unwrap_or(false)
+            && w.is_focused().unwrap_or(false)
+    })
+}
+
 /// pid of the frontmost app, or `None` when there is none or it is Verba itself
 /// (then there is no other app to hand focus back to).
 #[tauri::command]

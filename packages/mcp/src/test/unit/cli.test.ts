@@ -5,6 +5,7 @@ import * as path from 'node:path';
 
 import { parseArgs } from '../../cli';
 import { EXIT_PORT_IN_USE } from '../../http';
+import { scrubTranscriptExcerpt } from '../../stdoutGuard';
 import { CLI, PACKAGE_ROOT, httpPost, rpcMessages, tinyWav, tmpDir } from '../helpers';
 
 /** An env without API keys and with an isolated config dir. */
@@ -79,6 +80,24 @@ suite('parseArgs', () => {
 		assert.throws(() => parseArgs(['--port']), /needs a value/);
 		assert.throws(() => parseArgs(['--bogus']), /unknown argument/);
 		assert.throws(() => parseArgs(['--keys-from-stdin']), /requires --http/);
+	});
+});
+
+// VERBA-55: core logs transcript excerpts; stderr of the app-hosted server is mcp.log on disk.
+suite('scrubTranscriptExcerpt', () => {
+	test('drops the text of core transcript excerpts, keeps length and language', () => {
+		assert.strictEqual(
+			scrubTranscriptExcerpt('[Verba] Deepgram raw response (12 chars, lang=de): Geheimes Memo'),
+			'[Verba] Deepgram raw response (12 chars, lang=de): [transcript omitted]',
+		);
+		assert.strictEqual(scrubTranscriptExcerpt('[Verba] Claude response (9 chars): Zeile 1\nZeile 2'), '[Verba] Claude response (9 chars): [transcript omitted]');
+		assert.strictEqual(scrubTranscriptExcerpt('[Verba] Claude streaming response (3 chars): abc'), '[Verba] Claude streaming response (3 chars): [transcript omitted]');
+	});
+
+	test('leaves other log lines alone', () => {
+		for (const line of ['[Verba] API overloaded (attempt 1/3), retrying in 500ms…', '[verba-mcp] serving on stdio', 'note: [Verba] Claude response (1 chars): x']) {
+			assert.strictEqual(scrubTranscriptExcerpt(line), line);
+		}
 	});
 });
 
@@ -171,6 +190,8 @@ suite('cli process', function () {
 		const result = JSON.parse(reply.result.content[0].text);
 		assert.strictEqual(result.text, `fake transcript of ${tinyWav().length} bytes`);
 		assert.strictEqual(result.cleaned, false);
+		assert.match(err, /Deepgram raw response \(\d+ chars, lang=unknown\): \[transcript omitted\]/);
+		assert.ok(!err.includes('fake transcript'), `transcript text in stderr: ${err}`);
 	});
 
 	test('--http: verba_transcribe returns the transcript of a WAV', async () => {

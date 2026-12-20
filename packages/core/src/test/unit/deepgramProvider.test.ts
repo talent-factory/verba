@@ -204,3 +204,76 @@ suite('DeepgramProvider.transcribe', () => {
 		await assert.rejects(() => provider.transcribe('audio.wav'), /No speech detected/);
 	});
 });
+
+// VERBA-60: the AudioBytesReader contract allows a plain Uint8Array, but
+// @deepgram/sdk accepts a file source only if Buffer.isBuffer() holds.
+suite('DeepgramProvider audio source normalization (VERBA-60)', () => {
+	function providerReading(bytes: Uint8Array): { provider: DeepgramProvider; transcribeFile: sinon.SinonStub } {
+		const secretStorage = createFakeSecretStorage();
+		secretStorage.get.resolves('sk-deepgram');
+		const provider = new DeepgramProvider(secretStorage as any, async () => bytes, sinon.stub());
+		const transcribeFile = sinon.stub().resolves({
+			result: { results: { channels: [{ alternatives: [{ transcript: 'ok' }], detected_language: 'en' }] } },
+		});
+		(provider as any)._client = { listen: { prerecorded: { transcribeFile } } };
+		return { provider, transcribeFile };
+	}
+
+	test('wraps a plain Uint8Array as a Buffer with the same bytes', async () => {
+		const { provider, transcribeFile } = providerReading(new Uint8Array([1, 2, 3]));
+
+		await provider.transcribe('audio.wav');
+
+		const sent = transcribeFile.firstCall.args[0];
+		assert.ok(Buffer.isBuffer(sent), 'the SDK must receive a Buffer');
+		assert.deepStrictEqual([...sent], [1, 2, 3]);
+	});
+
+	test('keeps the view window of a Uint8Array with an offset into a larger buffer', async () => {
+		const backing = new Uint8Array([9, 9, 4, 5, 6, 9]);
+		const { provider, transcribeFile } = providerReading(backing.subarray(2, 5));
+
+		await provider.transcribe('audio.wav');
+
+		const sent = transcribeFile.firstCall.args[0];
+		assert.ok(Buffer.isBuffer(sent));
+		assert.deepStrictEqual([...sent], [4, 5, 6]);
+		assert.strictEqual(sent.byteLength, 3);
+	});
+
+	test('passes a Buffer through unchanged', async () => {
+		const buffer = Buffer.from([7, 8]);
+		const { provider, transcribeFile } = providerReading(buffer);
+
+		await provider.transcribe('audio.wav');
+
+		assert.strictEqual(transcribeFile.firstCall.args[0], buffer);
+	});
+
+	test('the real @deepgram/sdk accepts a plain Uint8Array end to end', async () => {
+		const secretStorage = createFakeSecretStorage();
+		secretStorage.get.resolves('sk-deepgram');
+		const audio = new Uint8Array([1, 2, 3, 4, 5]);
+		// No injected client: getClient() builds a real SDK client.
+		const provider = new DeepgramProvider(secretStorage as any, async () => audio, sinon.stub());
+		const sentBodies: number[][] = [];
+		const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(async (_input: any, init?: RequestInit) => {
+			const body = init?.body;
+			sentBodies.push(ArrayBuffer.isView(body) ? [...new Uint8Array(body.buffer, body.byteOffset, body.byteLength)] : []);
+			return new Response(
+				JSON.stringify({
+					metadata: { request_id: 'fake' },
+					results: { channels: [{ alternatives: [{ transcript: 'hello sdk' }], detected_language: 'en' }] },
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } },
+			);
+		});
+		try {
+			const result = await provider.transcribe('audio.wav');
+			assert.strictEqual(result.text, 'hello sdk');
+			assert.deepStrictEqual(sentBodies, [[1, 2, 3, 4, 5]]);
+		} finally {
+			fetchStub.restore();
+		}
+	});
+});

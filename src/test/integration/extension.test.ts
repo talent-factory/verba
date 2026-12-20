@@ -32,10 +32,14 @@ suite('Extension', () => {
 	});
 
 	test('dictation.start returns when the template picker is dismissed', async () => {
-		// The test host has no active editor and no remembered template, so
+		// With no active editor (no file-type template) and no remembered
+		// template (fresh profile per run, see runIntegrationTests.ts),
 		// dictation.start opens the template QuickPick. Dismissing it ends the
 		// command before the recorder starts (extension.ts: no template → return).
 		// The command is not awaited directly: the picker would wait forever.
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		assert.strictEqual(vscode.window.activeTextEditor, undefined, 'an editor is still active');
+
 		let settled = false;
 		const run = Promise.resolve(vscode.commands.executeCommand('dictation.start'))
 			.finally(() => { settled = true; });

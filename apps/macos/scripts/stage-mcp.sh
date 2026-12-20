@@ -11,10 +11,11 @@
 #                          with the given identity, or ad-hoc without one
 #   tauri.mcp.conf.json    `bundle.macOS.files` for `tauri build --config`
 #
-# The source node is $VERBA_MCP_NODE, else `node` on PATH. It must be an LTS
-# line (even major) of at least Node 24, `min_major` below (VERBA-56): this process gets the
-# API keys over stdin and runs with Verba's TCC grants, so an unsupported Node
-# without security fixes must not end up in the app. Tauri copies
+# The source node is $VERBA_MCP_NODE, else `node` on PATH. It must be at least
+# Node 24 (`min_major` below) and not an odd release line before Node 27, i.e.
+# not 25 (VERBA-56): this process gets the API keys over stdin and runs with
+# Verba's TCC grants, so a Node without security fixes must not end up in the
+# app. Tauri copies
 # `bundle.macOS.files` verbatim and does not re-sign them, so the signature made
 # here is the one in the app (the recipe checks the bundled node's entitlements
 # after every build, its signer only for signed builds).
@@ -23,8 +24,14 @@ set -euo pipefail
 out="${1:?usage: stage-mcp.sh <out-dir> [signing-identity]}"
 identity="${2:-}"
 # Lowest Node major accepted for the bundled runtime: a supported LTS line
-# (24 "Krypton", maintenance until 2028-04). Raise it when 24 reaches end of life;
-# keep `engines` in packages/mcp/package.json and docs/mcp-server.md in step.
+# (24 "Krypton", maintenance until 2028-04). Raise it when 24 reaches end of life
+# and keep in step: `engines` in packages/mcp/package.json (and its copy in
+# package-lock.json), docs/mcp-server.md, docs/macos/installation.md, the
+# macos-build comment in justfile.
+# Up to Node 26 only even majors became LTS; odd ones (25) ended after about
+# eight months. From Node 27 on every major becomes LTS (nodejs.org, "Evolving
+# the Node.js Release Schedule"), so the odd-line check stops at 27.
+last_odd_only_major=27
 min_major=24
 here="$(cd "$(dirname "$0")" && pwd)"
 entitlements="$here/../src-tauri/NodeEntitlements.plist"
@@ -54,12 +61,12 @@ major="${version#v}"
 major="${major%%.*}"
 if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$min_major" ]; then
   echo "error: $src is Node $version; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
-  echo "       Install one, or set VERBA_MCP_NODE to its binary (e.g. VERBA_MCP_NODE=\"\$(mise which node)\")." >&2
+  echo "       Install one, or set VERBA_MCP_NODE to its binary (with mise: VERBA_MCP_NODE=\"\$(mise where node@$min_major)/bin/node\")." >&2
   exit 1
 fi
-if [ $((major % 2)) -ne 0 ]; then
-  echo "error: $src is Node $version, an odd (non-LTS, short-lived) release line; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
-  echo "       Install one, or set VERBA_MCP_NODE to its binary." >&2
+if [ "$major" -lt "$last_odd_only_major" ] && [ $((major % 2)) -ne 0 ]; then
+  echo "error: $src is Node $version, an odd release line that never becomes LTS; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
+  echo "       Install one, or set VERBA_MCP_NODE to its binary (with mise: VERBA_MCP_NODE=\"\$(mise where node@$min_major)/bin/node\")." >&2
   exit 1
 fi
 arch="$(uname -m)"

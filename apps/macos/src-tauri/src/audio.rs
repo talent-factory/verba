@@ -76,6 +76,148 @@ fn remove_old_captures(dir: &Path) {
     }
 }
 
+/// `audioDevice` in `@verba/core`'s config schema (VERBA-63): the input
+/// device name; empty or missing = the system default microphone.
+pub(crate) const AUDIO_DEVICE_KEY: &str = "audioDevice";
+
+/// The configured device name as core resolves it (trimmed; blank = none).
+pub(crate) fn wanted_device(raw: &str) -> Option<&str> {
+    let name = raw.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Index of the device named `wanted` in `names` (exact match after trimming,
+/// like core), or `None` if it is not connected.
+pub(crate) fn pick_device(names: &[String], wanted: &str) -> Option<usize> {
+    names.iter().position(|n| n.trim() == wanted)
+}
+
+/// The connected input devices with their names, in system order. A device
+/// whose name cannot be read is skipped (logged): it could never match a name.
+/// `Err` = CoreAudio could not list the devices at all — not the same as "no
+/// device", so callers must not claim a device is missing then.
+fn list_input_devices() -> Result<Vec<(cpal::Device, String)>, String> {
+    let devices = cpal::default_host().input_devices().map_err(|e| e.to_string())?;
+    Ok(devices
+        .filter_map(|d| match d.name() {
+            Ok(name) => Some((d, name)),
+            Err(e) => {
+                eprintln!("[Verba] skipping an input device without a readable name: {e}");
+                None
+            }
+        })
+        .collect())
+}
+
+/// Names of the input devices macOS offers right now, in system order,
+/// without duplicates (a menu id must be unique; `pick_device` takes the
+/// first of equal names, so menu and recording agree).
+pub(crate) fn input_device_names() -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, name) in list_input_devices()? {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// The device name the last fallback warning was about, so the warning comes
+/// once per missing device and not on every push-to-talk press. Cleared when
+/// the configured device is seen again (at a recording or by the tray poll,
+/// [`rearm_warning`]) or the setting is cleared.
+static WARNED_MISSING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The microphone decision for one recording (VERBA-63).
+#[derive(Debug, PartialEq, Eq)]
+enum MicChoice {
+    /// Record from `names[i]`.
+    Configured(usize),
+    /// The configured device is not connected: record from the default;
+    /// `warn` = report it (first time for this name).
+    Fallback { warn: bool },
+    /// No device configured: the system default.
+    Default,
+}
+
+/// Decides which device to record from and whether to warn. Pure; also
+/// updates the warn-once state (`warned`).
+fn choose_input(names: &[String], raw: &str, warned: &mut Option<String>) -> MicChoice {
+    let Some(wanted) = wanted_device(raw) else {
+        *warned = None;
+        return MicChoice::Default;
+    };
+    match pick_device(names, wanted) {
+        Some(i) => {
+            *warned = None;
+            MicChoice::Configured(i)
+        }
+        None if warned.as_deref() == Some(wanted) => MicChoice::Fallback { warn: false },
+        None => {
+            *warned = Some(wanted.to_string());
+            MicChoice::Fallback { warn: true }
+        }
+    }
+}
+
+/// Re-arms the fallback warning when the configured device shows up in
+/// `names` again, so a later disconnect is reported even without a recording
+/// in between. Called by the tray poll with a successful listing.
+pub(crate) fn rearm_warning(names: &[String]) {
+    let raw = crate::config::read_config_value(AUDIO_DEVICE_KEY, "");
+    if let Some(wanted) = wanted_device(&raw) {
+        if pick_device(names, wanted).is_some() {
+            let mut warned = WARNED_MISSING.lock().unwrap_or_else(|e| e.into_inner());
+            if warned.as_deref() == Some(wanted) {
+                *warned = None;
+            }
+        }
+    }
+}
+
+/// The input device to record from (VERBA-63): the one named in
+/// `audioDevice` (read per recording, so a tray change applies to the next
+/// one), else the system default. A configured device that is not connected
+/// falls back to the default with a notification, once per device name (the
+/// tray's "Mikrofon ⚠" is the reliable signal; notifications may be off).
+/// If CoreAudio cannot list the devices, the default is used and the error
+/// logged — without a "not found" warning, which would blame the device.
+/// Shared by single dictations and continuous dictation (`streaming.rs`).
+pub(crate) fn input_device(app: &AppHandle) -> Result<cpal::Device, String> {
+    let raw = crate::config::read_config_value(AUDIO_DEVICE_KEY, "");
+    if wanted_device(&raw).is_some() {
+        match list_input_devices() {
+            Ok(devices) => {
+                let names: Vec<String> = devices.iter().map(|(_, n)| n.clone()).collect();
+                let choice = choose_input(&names, &raw, &mut WARNED_MISSING.lock().unwrap_or_else(|e| e.into_inner()));
+                match choice {
+                    MicChoice::Configured(i) => {
+                        return Ok(devices.into_iter().nth(i).expect("index from the same list").0);
+                    }
+                    MicChoice::Fallback { warn } => {
+                        let wanted = raw.trim();
+                        eprintln!("[Verba] input device {wanted:?} not found, using the default microphone");
+                        if warn {
+                            use tauri_plugin_notification::NotificationExt;
+                            let body = crate::i18n::tr_with("audio.deviceFallback", &[("name", wanted)]);
+                            if let Err(e) = app.notification().builder().title("Verba").body(body).show() {
+                                eprintln!("[Verba] notification failed: {e}");
+                            }
+                        }
+                    }
+                    MicChoice::Default => {}
+                }
+            }
+            Err(e) => eprintln!("[Verba] could not list input devices ({e}); using the default microphone"),
+        }
+    } else {
+        *WARNED_MISSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| "No input (microphone) device found.".to_string())
+}
+
 #[tauri::command]
 pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Result<(), String> {
     let mut guard = state
@@ -99,12 +241,13 @@ pub fn start_capture(app: AppHandle, state: tauri::State<CaptureState>) -> Resul
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let (done_tx, done_rx) = mpsc::channel::<Result<PathBuf, String>>();
     let thread_path = path;
+    let thread_app = app.clone();
     let handle = std::thread::spawn(move || {
         // On a setup failure `record` returns Err without having reported; forward
         // it so `stop_capture` (blocked on `done_rx`) never waits forever. On the
         // success path `record` sends the finalized-WAV result itself, before the
         // (possibly blocking) stream teardown, so there is nothing to forward here.
-        if let Err(e) = record(thread_path, stop_rx, &done_tx) {
+        if let Err(e) = record(&thread_app, thread_path, stop_rx, &done_tx) {
             let _ = done_tx.send(Err(e));
         }
     });
@@ -146,21 +289,19 @@ pub fn stop_capture(state: tauri::State<CaptureState>) -> Result<String, String>
         .ok_or_else(|| "capture path is not valid UTF-8".to_string())
 }
 
-/// Records from the default input device until a stop signal arrives, writing a
+/// Records from the configured input device ([`input_device`]) until a stop signal arrives, writing a
 /// 16-bit PCM WAV to `path`. Runs on its own thread (owns the `!Send` stream).
 ///
 /// On success it reports the finalized WAV path over `done_tx` *before* dropping
 /// the cpal stream, so `stop_capture` never blocks on the CoreAudio teardown. A
 /// setup error is returned instead (and forwarded by the spawning closure).
 fn record(
+    app: &AppHandle,
     path: PathBuf,
     stop_rx: Receiver<()>,
     done_tx: &Sender<Result<PathBuf, String>>,
 ) -> Result<(), String> {
-    let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| "No input (microphone) device found.".to_string())?;
+    let device = input_device(app)?;
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
 
     let spec = hound::WavSpec {
@@ -266,6 +407,50 @@ fn record(
 #[cfg(test)]
 mod capture_file_tests {
     use super::*;
+
+    #[test]
+    fn the_configured_device_is_trimmed_and_blank_means_default() {
+        assert_eq!(wanted_device(""), None);
+        assert_eq!(wanted_device("   "), None);
+        assert_eq!(wanted_device(" USB Mic "), Some("USB Mic"));
+    }
+
+    #[test]
+    fn the_device_is_found_by_its_exact_name() {
+        let names = vec!["MacBook Pro Microphone".to_string(), "USB: Mic".to_string()];
+        assert_eq!(pick_device(&names, "USB: Mic"), Some(1));
+        assert_eq!(pick_device(&names, "MacBook Pro Microphone"), Some(0));
+        // No prefix or case-insensitive match: a near miss is a missing device.
+        assert_eq!(pick_device(&names, "USB"), None);
+        assert_eq!(pick_device(&names, "usb: mic"), None);
+        assert_eq!(pick_device(&[], "USB: Mic"), None);
+    }
+
+    #[test]
+    fn a_missing_device_is_reported_once_and_rearmed_when_seen_again() {
+        let mac = vec!["Mac".to_string()];
+        let both = vec!["Mac".to_string(), "AirPods".to_string()];
+        let mut w = None;
+        assert_eq!(choose_input(&mac, "AirPods", &mut w), MicChoice::Fallback { warn: true });
+        assert_eq!(choose_input(&mac, " AirPods ", &mut w), MicChoice::Fallback { warn: false });
+        // Found again: recorded from it, warning re-armed.
+        assert_eq!(choose_input(&both, "AirPods", &mut w), MicChoice::Configured(1));
+        assert_eq!(w, None);
+        assert_eq!(choose_input(&mac, "AirPods", &mut w), MicChoice::Fallback { warn: true });
+        // A blank setting is the default, never warns, and re-arms too.
+        assert_eq!(choose_input(&mac, "  ", &mut w), MicChoice::Default);
+        assert_eq!(w, None);
+        assert_eq!(choose_input(&mac, "AirPods", &mut w), MicChoice::Fallback { warn: true });
+        // Another missing device is reported as well.
+        assert_eq!(choose_input(&mac, "USB Mic", &mut w), MicChoice::Fallback { warn: true });
+    }
+
+    #[test]
+    fn the_fallback_text_exists_in_both_languages() {
+        for lang in [crate::i18n::Lang::De, crate::i18n::Lang::En] {
+            assert_ne!(crate::i18n::tr_in(lang, "audio.deviceFallback"), "audio.deviceFallback");
+        }
+    }
 
     #[test]
     fn every_recording_gets_its_own_file() {

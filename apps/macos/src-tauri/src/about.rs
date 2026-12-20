@@ -10,9 +10,20 @@
 //! The sequence here, like the history window (`history_cmd::open_window`):
 //! read the frontmost app *before* showing anything, activate Verba, show the
 //! panel. When the panel closes, focus goes back to that app if Verba is still
-//! in front and no other Verba window (history, key form) is open, so the next dictation's ⌘V does not land in Verba (paste focus
-//! theft, see `focus.rs`). The panel is AppKit's own, so its close is noticed
-//! by polling its visibility on the main thread (no delegate to hook).
+//! in front and the user did not move on to another Verba window, so the next
+//! dictation's ⌘V does not land in Verba (paste focus theft, see `focus.rs`).
+//! The panel is AppKit's own, so its close is noticed by polling its
+//! visibility on the main thread (no delegate to hook).
+//!
+//! "Moved on to another Verba window" is decided from what happened while the
+//! panel was open, not from the windows at close (VERBA-53): a history or cost
+//! window left open behind the user's app stays visible, and when the panel
+//! closes AppKit may make it key on its own. So neither "visible" nor
+//! "focused" at close tells whether the user works there. Instead: a Verba
+//! window that became visible while the panel was open (opened from the tray,
+//! a key form popping up), a click into another Verba window while the panel
+//! was still open, or a key form (`main`) still on screen keep focus in Verba;
+//! windows that were already visible when the panel opened do not.
 //!
 //! The menu texts are constants so the tray translation (VERBA-50) can swap
 //! them without touching the logic.
@@ -69,9 +80,22 @@ struct AboutState {
     generation: u64,
     /// One close watcher at a time.
     watching: bool,
+    /// Labels of the Verba windows already visible when the panel opened for
+    /// `target`: they do not keep focus in Verba when the panel closes.
+    baseline: Vec<String>,
+    /// The user worked in another Verba window (it had keyboard focus) while
+    /// the panel was still open.
+    used_other: bool,
 }
 
-static STATE: Mutex<AboutState> = Mutex::new(AboutState { target: None, panel: None, generation: 0, watching: false });
+static STATE: Mutex<AboutState> = Mutex::new(AboutState {
+    target: None,
+    panel: None,
+    generation: 0,
+    watching: false,
+    baseline: Vec::new(),
+    used_other: false,
+});
 
 fn state() -> std::sync::MutexGuard<'static, AboutState> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -87,9 +111,17 @@ fn next_target(current: Option<i32>, frontmost: Option<i32>) -> Option<i32> {
 /// Opens the About panel (tray click). Runs on the main thread.
 pub fn open(app: &AppHandle) {
     let frontmost = crate::focus::frontmost_app_pid();
+    // Read before the lock: the window getters may wait for the main thread.
+    let visible = frontmost.map(|_| crate::focus::visible_verba_windows(app));
     {
         let mut st = state();
         st.target = next_target(st.target, frontmost);
+        // Another app in front: a fresh start from that app. With Verba in
+        // front (re-open), what happened since the first open still counts.
+        if let Some(visible) = visible {
+            st.baseline = visible;
+            st.used_other = false;
+        }
         st.generation += 1;
     }
     let handle = app.clone();
@@ -218,6 +250,25 @@ fn panel_visible(panel: usize) -> bool {
     })
 }
 
+/// One check of the panel on the main thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PanelCheck {
+    /// The panel is still one of Verba's visible windows.
+    visible: bool,
+    /// Another Verba window (not the HUD) has keyboard focus while the panel
+    /// is still visible: the user clicked into it. Only read while the panel is
+    /// visible: once it closed, AppKit may make a window key on its own.
+    other_focused: bool,
+}
+
+/// What a closed panel leaves for the hand-back.
+#[derive(Debug, PartialEq, Eq)]
+struct Closed {
+    target: Option<i32>,
+    baseline: Vec<String>,
+    used_other: bool,
+}
+
 /// What the watcher does after one visibility check.
 #[derive(Debug, PartialEq, Eq)]
 enum Teardown {
@@ -225,22 +276,46 @@ enum Teardown {
     KeepWatching,
     /// Re-opened since the check (or now another window): poll again, keep the target.
     Reopened,
-    /// Closed: stop watching and hand focus back to this target (if any).
-    Closed(Option<i32>),
+    /// Closed: stop watching and hand focus back (if [`hand_back_to`] allows).
+    Closed(Closed),
 }
 
 /// The watcher's decision for `panel` (seen at `generation`), applied to the
 /// shared state under its lock. Pure apart from the state, so it is tested.
-fn teardown(st: &mut AboutState, panel: usize, generation: u64, visible: Option<bool>) -> Teardown {
-    match visible {
-        Some(true) | None => Teardown::KeepWatching,
-        Some(false) if st.generation != generation || st.panel != Some(panel) => Teardown::Reopened,
-        Some(false) => {
+fn teardown(st: &mut AboutState, panel: usize, generation: u64, check: Option<PanelCheck>) -> Teardown {
+    match check {
+        None => Teardown::KeepWatching,
+        Some(PanelCheck { visible: true, other_focused }) => {
+            st.used_other |= other_focused;
+            Teardown::KeepWatching
+        }
+        Some(_) if st.generation != generation || st.panel != Some(panel) => Teardown::Reopened,
+        Some(_) => {
             st.panel = None;
             st.watching = false;
-            Teardown::Closed(st.target.take())
+            Teardown::Closed(Closed {
+                target: st.target.take(),
+                baseline: std::mem::take(&mut st.baseline),
+                used_other: std::mem::take(&mut st.used_other),
+            })
         }
     }
+}
+
+/// Label of the main window, which shows the API-key form mid-flow.
+const KEY_FORM_WINDOW: &str = "main";
+
+/// Whom to hand focus back to after the panel closed: `target` unless another
+/// app is in front by now (`verba_front` false: the user switched apps), the
+/// user worked in another Verba window while the panel was open, a Verba
+/// window opened since the panel did (not in `baseline`), or the key form is
+/// on screen (a prompt waiting for input). Windows visible already when the
+/// panel opened, e.g. a history left behind the editor, do not count.
+fn hand_back_to(closed: &Closed, verba_front: bool, visible_now: &[String]) -> Option<i32> {
+    let pid = closed.target?;
+    let opened_since = visible_now.iter().any(|w| !closed.baseline.contains(w));
+    let key_form = visible_now.iter().any(|w| w == KEY_FORM_WINDOW);
+    (verba_front && !closed.used_other && !opened_since && !key_form).then_some(pid)
 }
 
 /// Polls until the panel is gone, then hands focus back (off the main thread).
@@ -258,32 +333,44 @@ fn watch_until_closed(app: AppHandle) {
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let visible = if app.run_on_main_thread(move || { let _ = tx.send(panel_visible(panel)); }).is_err() {
-            Some(false) // event loop gone: the app is quitting
+        let gone = Some(PanelCheck { visible: false, other_focused: false });
+        let main_app = app.clone();
+        let check = if app
+            .run_on_main_thread(move || {
+                // Same main-thread turn: the focus read belongs to this visibility.
+                let visible = panel_visible(panel);
+                let other_focused = visible && crate::focus::other_verba_window_focused(&main_app, &[]);
+                let _ = tx.send(PanelCheck { visible, other_focused });
+            })
+            .is_err()
+        {
+            gone // event loop gone: the app is quitting
         } else {
             // A busy main thread (an open menu) just delays the check.
             match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(v) => Some(v),
+                Ok(c) => Some(c),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(false),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => gone,
             }
         };
-        let decision = teardown(&mut state(), panel, generation, visible);
-        if let Teardown::Closed(target) = decision {
-            hand_back(&app, target);
+        let decision = teardown(&mut state(), panel, generation, check);
+        if let Teardown::Closed(closed) = decision {
+            hand_back(&app, &closed);
             return;
         }
     }
 }
 
-/// Gives focus back to `target`, but only while Verba is in front with no
-/// other window of its own the user may be working in (history, key form):
-/// if the user switched apps or moved on to another Verba window, that wins.
-fn hand_back(app: &AppHandle, target: Option<i32>) {
-    let Some(pid) = target else { return };
-    if crate::focus::frontmost_app_pid().is_some() || crate::focus::other_verba_window_visible(app, &[]) {
+/// Gives focus back to the app the panel was opened from, as far as
+/// [`hand_back_to`] allows: if the user switched apps or moved on to another
+/// Verba window, that wins.
+fn hand_back(app: &AppHandle, closed: &Closed) {
+    if closed.target.is_none() {
         return;
     }
+    let verba_front = crate::focus::frontmost_app_pid().is_none();
+    let visible_now = crate::focus::visible_verba_windows(app);
+    let Some(pid) = hand_back_to(closed, verba_front, &visible_now) else { return };
     if !crate::focus::restore_focus_blocking(pid) {
         eprintln!("[Verba] about: could not hand focus back to pid {pid}");
     }
@@ -361,33 +448,96 @@ mod tests {
     }
 
     fn st(target: Option<i32>, panel: Option<usize>, generation: u64) -> AboutState {
-        AboutState { target, panel, generation, watching: true }
+        AboutState { target, panel, generation, watching: true, baseline: labels(&["history"]), used_other: false }
+    }
+
+    fn labels(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
+    const OPEN: Option<PanelCheck> = Some(PanelCheck { visible: true, other_focused: false });
+    const OPEN_OTHER_FOCUSED: Option<PanelCheck> = Some(PanelCheck { visible: true, other_focused: true });
+    const GONE: Option<PanelCheck> = Some(PanelCheck { visible: false, other_focused: false });
+    // After the close AppKit may make another window key: that is no user action.
+    const GONE_OTHER_KEY: Option<PanelCheck> = Some(PanelCheck { visible: false, other_focused: true });
+
+    fn closed(target: Option<i32>, baseline: &[&str], used_other: bool) -> Closed {
+        Closed { target, baseline: labels(baseline), used_other }
     }
 
     #[test]
     fn a_closed_panel_ends_the_watch_and_releases_the_target() {
         let mut s = st(Some(42), Some(9), 3);
-        assert_eq!(teardown(&mut s, 9, 3, Some(false)), Teardown::Closed(Some(42)));
+        assert_eq!(teardown(&mut s, 9, 3, GONE), Teardown::Closed(closed(Some(42), &["history"], false)));
         assert_eq!((s.target, s.panel, s.watching), (None, None, false));
+        assert!(s.baseline.is_empty() && !s.used_other);
     }
 
     #[test]
     fn an_open_or_unanswered_check_keeps_watching() {
         let mut s = st(Some(42), Some(9), 3);
-        assert_eq!(teardown(&mut s, 9, 3, Some(true)), Teardown::KeepWatching);
+        assert_eq!(teardown(&mut s, 9, 3, OPEN), Teardown::KeepWatching);
         assert_eq!(teardown(&mut s, 9, 3, None), Teardown::KeepWatching);
-        assert_eq!((s.target, s.panel, s.watching), (Some(42), Some(9), true));
+        assert_eq!((s.target, s.panel, s.watching, s.used_other), (Some(42), Some(9), true, false));
+    }
+
+    #[test]
+    fn a_click_into_another_verba_window_while_the_panel_is_open_is_remembered() {
+        let mut s = st(Some(42), Some(9), 3);
+        assert_eq!(teardown(&mut s, 9, 3, OPEN_OTHER_FOCUSED), Teardown::KeepWatching);
+        assert_eq!(teardown(&mut s, 9, 3, OPEN), Teardown::KeepWatching);
+        assert_eq!(teardown(&mut s, 9, 3, GONE), Teardown::Closed(closed(Some(42), &["history"], true)));
+    }
+
+    #[test]
+    fn a_window_made_key_by_the_close_is_no_user_action() {
+        let mut s = st(Some(42), Some(9), 3);
+        assert_eq!(teardown(&mut s, 9, 3, GONE_OTHER_KEY), Teardown::Closed(closed(Some(42), &["history"], false)));
     }
 
     #[test]
     fn a_reopen_during_the_check_is_not_torn_down() {
         // Re-opened (same reused window) after the watcher saw it closed.
         let mut s = st(Some(7), Some(9), 4);
-        assert_eq!(teardown(&mut s, 9, 3, Some(false)), Teardown::Reopened);
+        assert_eq!(teardown(&mut s, 9, 3, GONE), Teardown::Reopened);
         assert_eq!((s.target, s.panel, s.watching), (Some(7), Some(9), true));
         // Re-opened as a different window.
         let mut s = st(Some(7), Some(5), 3);
-        assert_eq!(teardown(&mut s, 9, 3, Some(false)), Teardown::Reopened);
+        assert_eq!(teardown(&mut s, 9, 3, GONE), Teardown::Reopened);
         assert_eq!((s.target, s.panel, s.watching), (Some(7), Some(5), true));
+    }
+
+    #[test]
+    fn a_verba_window_left_behind_the_editor_does_not_keep_focus() {
+        // VERBA-53: history or costs open behind the editor, About opened from
+        // the editor and closed: focus goes back to the editor.
+        let c = closed(Some(42), &["history"], false);
+        assert_eq!(hand_back_to(&c, true, &labels(&["history"])), Some(42));
+        let c = closed(Some(42), &["history", "costs"], false);
+        assert_eq!(hand_back_to(&c, true, &labels(&["costs", "history"])), Some(42));
+        assert_eq!(hand_back_to(&closed(Some(42), &[], false), true, &[]), Some(42));
+    }
+
+    #[test]
+    fn opened_from_a_verba_window_focus_stays_in_verba() {
+        // VERBA-49: About opened while the user worked in the history (Verba in
+        // front at open): there is no target, focus stays in Verba.
+        assert_eq!(hand_back_to(&closed(None, &[], false), true, &labels(&["history"])), None);
+    }
+
+    #[test]
+    fn moving_on_to_another_verba_window_keeps_focus_in_verba() {
+        // Clicked into the history while the panel was open.
+        assert_eq!(hand_back_to(&closed(Some(42), &["history"], true), true, &labels(&["history"])), None);
+        // A Verba window opened since the panel did (history from the tray).
+        assert_eq!(hand_back_to(&closed(Some(42), &[], false), true, &labels(&["history"])), None);
+        assert_eq!(hand_back_to(&closed(Some(42), &["history"], false), true, &labels(&["history", "costs"])), None);
+        // A key form is on screen, even one that was already there.
+        assert_eq!(hand_back_to(&closed(Some(42), &["main"], false), true, &labels(&["main"])), None);
+    }
+
+    #[test]
+    fn another_app_in_front_wins() {
+        assert_eq!(hand_back_to(&closed(Some(42), &["history"], false), false, &labels(&["history"])), None);
     }
 }

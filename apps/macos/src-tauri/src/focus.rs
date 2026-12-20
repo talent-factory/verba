@@ -23,13 +23,15 @@ use crate::detect::frontmost_app;
 const RESTORE_TIMEOUT: Duration = Duration::from_millis(1000);
 const RESTORE_POLL: Duration = Duration::from_millis(20);
 
-/// Whether a Verba window is visible other than the non-activating HUD and the
-/// windows in `except`. Used by the About panel's hand-back (VERBA-49).
-pub(crate) fn other_verba_window_visible(app: &tauri::AppHandle, except: &[&str]) -> bool {
+/// Labels of the visible Verba windows other than the non-activating HUD.
+/// Used by the About panel's hand-back (VERBA-49, VERBA-53).
+pub(crate) fn visible_verba_windows(app: &tauri::AppHandle) -> Vec<String> {
     use tauri::Manager;
     app.webview_windows()
         .iter()
-        .any(|(label, w)| label != "hud" && !except.contains(&label.as_str()) && w.is_visible().unwrap_or(false))
+        .filter(|(label, w)| label.as_str() != "hud" && w.is_visible().unwrap_or(false))
+        .map(|(label, _)| label.clone())
+        .collect()
 }
 
 /// Whether another Verba window (not the HUD, not `except`) has keyboard focus:

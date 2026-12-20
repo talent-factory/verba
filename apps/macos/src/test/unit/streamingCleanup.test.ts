@@ -20,7 +20,7 @@ suite('streamed Claude cleanup through the native transport (VERBA-66)', () => {
 	};
 
 	/** Native side of the fake: each request's channel handler and settle functions. */
-	function fakeNative() {
+	function fakeNative(maxRetries = 0) {
 		const calls: { emit: (e: FetchStreamEvent) => void; resolve: () => void; reject: (e: unknown) => void }[] = [];
 		let pendingHandler: ((e: FetchStreamEvent) => void) | undefined;
 		const open: StreamChannelFactory = (onMessage) => { pendingHandler = onMessage; return {}; };
@@ -31,7 +31,7 @@ suite('streamed Claude cleanup through the native transport (VERBA-66)', () => {
 		}));
 		const service = new CleanupService(secrets, undefined, {
 			dangerouslyAllowBrowser: true,
-			maxRetries: 0,
+			maxRetries,
 			fetch: createAnthropicTauriFetch(invoke as unknown as InvokeFn, open),
 		});
 		return { calls, invoke, service };
@@ -41,7 +41,8 @@ suite('streamed Claude cleanup through the native transport (VERBA-66)', () => {
 		({ event: 'chunk', data: { text: `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n` } });
 
 	async function until(cond: () => boolean): Promise<void> {
-		for (let i = 0; i < 200 && !cond(); i++) { await new Promise((r) => setImmediate(r)); }
+		// Timers too: an SDK retry waits on a (0 ms) setTimeout.
+		for (let i = 0; i < 200 && !cond(); i++) { await new Promise((r) => setTimeout(r, 1)); }
 		assert.ok(cond(), 'condition not reached');
 	}
 
@@ -121,6 +122,48 @@ suite('streamed Claude cleanup through the native transport (VERBA-66)', () => {
 			);
 		});
 	}
+
+	test('an SDK retry after a 529 cancels the first native request and leaves no stuck channel', async () => {
+		const { calls, invoke, service } = fakeNative(1);
+		const onChunk = sinon.stub();
+		const warn = sinon.stub(console, 'warn');
+		try {
+			const result = service.processStreaming('hallo', undefined, onChunk);
+			await until(() => calls.length === 1);
+			calls[0].emit({ event: 'head', data: { status: 529, headers: { 'content-type': 'application/json', 'retry-after-ms': '1' } } });
+			// The SDK cancels this body and retries; late messages must be harmless.
+			await until(() => calls.length === 2);
+			calls[0].emit({ event: 'chunk', data: { text: '{"type":"error","error":{"type":"overloaded_error"}}' } });
+			calls[0].emit({ event: 'end' });
+			calls[0].resolve();
+
+			const retry = calls[1];
+			retry.emit({ event: 'head', data: { status: 200, headers: { 'content-type': 'text/event-stream' } } });
+			retry.emit(sse('message_start', {
+				message: {
+					id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-haiku-4-5-20251001',
+					content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 3, output_tokens: 1 },
+				},
+			}));
+			retry.emit(sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }));
+			retry.emit(sse('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Hallo' } }));
+			retry.emit(sse('content_block_stop', { index: 0 }));
+			retry.emit(sse('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } }));
+			retry.emit(sse('message_stop', {}));
+			retry.emit({ event: 'end' });
+			retry.resolve();
+
+			assert.strictEqual(await result, 'Hallo');
+			const firstId = (invoke.getCalls().find((c) => c.args[0] === 'anthropic_fetch_stream')!.args[1] as { request: { requestId: string } }).request.requestId;
+			assert.ok(
+				invoke.getCalls().some((c) => c.args[0] === 'cancel_request' && (c.args[1] as { requestId: string }).requestId === firstId),
+				'the cancelled first body stops its native request',
+			);
+			assert.ok(warn.getCalls().every((c) => !String(c.args[0]).includes('streamed Anthropic response failed')), 'no handler error');
+		} finally {
+			warn.restore();
+		}
+	});
 
 	test('a 401 after the head still reaches the API error handling', async () => {
 		const { calls, service } = fakeNative();

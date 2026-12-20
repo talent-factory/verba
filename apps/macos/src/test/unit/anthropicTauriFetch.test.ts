@@ -261,6 +261,60 @@ suite('anthropicTauriFetch', () => {
 			await assert.rejects(res.text(), (err: Error) => err.name === 'AbortError');
 		});
 
+		test('a head the Response cannot take (bad status) rejects instead of hanging', async () => {
+			const ch = fakeChannel();
+			const { invoke } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+			const warn = sinon.stub(console, 'warn');
+			try {
+				const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+				await Promise.resolve();
+				assert.doesNotThrow(() => ch.emit({ event: 'head', data: { status: 999, headers: {} } }), 'nothing escapes into the channel');
+
+				await assert.rejects(p, RangeError);
+				assert.ok(invoke.getCalls().some((c) => c.args[0] === 'cancel_request'), 'native request stopped');
+			} finally {
+				warn.restore();
+			}
+		});
+
+		test('a reader that cancels the body stops the native request; later messages are ignored', async () => {
+			const ch = fakeChannel();
+			const { invoke } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY });
+			await Promise.resolve();
+			ch.emit({ event: 'head', data: { status: 200, headers: {} } });
+			const res = await p;
+			await res.body!.cancel();
+
+			assert.ok(invoke.getCalls().some((c) => c.args[0] === 'cancel_request'));
+			assert.doesNotThrow(() => {
+				ch.emit({ event: 'chunk', data: { text: 'late' } });
+				ch.emit({ event: 'end' });
+			});
+		});
+
+		test('an abort after the native call already settled still ends a body whose end never came', async () => {
+			// Channel messages travel apart from the invoke response: the listener
+			// must stay until the stream is done, not until the invoke settles.
+			const ch = fakeChannel();
+			const { invoke, settle } = pendingInvoke();
+			const fetchFn = createAnthropicTauriFetch(invoke as unknown as InvokeFn, ch.open);
+			const ac = new AbortController();
+
+			const p = fetchFn(URL_, { method: 'POST', body: STREAM_BODY, signal: ac.signal });
+			await Promise.resolve();
+			ch.emit({ event: 'head', data: { status: 200, headers: {} } });
+			const res = await p;
+			settle().resolve();
+			await Promise.resolve();
+			ac.abort();
+
+			await assert.rejects(res.text(), (err: Error) => err.name === 'AbortError');
+		});
+
 		test('an abort before the head rejects the fetch with AbortError', async () => {
 			const ch = fakeChannel();
 			const { invoke } = pendingInvoke();

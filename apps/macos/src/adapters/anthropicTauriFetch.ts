@@ -97,15 +97,29 @@ function streamingFetch(
 ): Promise<Response> {
 	return new Promise<Response>((resolve, reject) => {
 		let body: ReadableStreamDefaultController<Uint8Array> | null = null;
-		let headReceived = false;
+		/** The `Response` was handed out: from now on failures go to its body. */
+		let responded = false;
 		let done = false;
 		const encoder = new TextEncoder();
 
+		// Stops the native request (`cancel_request` for this id, see the
+		// non-streaming path); a no-op once Rust has finished it.
+		const cancelNative = (): void => {
+			void invoke('cancel_request', { requestId: request.requestId }).catch(() => {});
+		};
+		// Ends this request for good. The abort listener goes only here, not
+		// when `invoke` settles: channel messages travel apart from the invoke
+		// response and may still be pending, and an abort must reach them.
+		const finish = (): void => {
+			done = true;
+			signal?.removeEventListener('abort', onAbort);
+		};
+
 		const fail = (err: unknown): void => {
 			if (done) { return; }
-			done = true;
-			if (!headReceived) {
-				headReceived = true;
+			finish();
+			cancelNative();
+			if (!responded) {
 				reject(err);
 				return;
 			}
@@ -119,42 +133,50 @@ function streamingFetch(
 			try { body?.error(bodyError); } catch { /* already closed */ }
 		};
 
+		const onAbort = (): void => fail(new DOMException('The operation was aborted.', 'AbortError'));
+		signal?.addEventListener('abort', onAbort, { once: true });
+
 		const channel = openChannel((message) => {
 			if (done) { return; }
-			switch (message.event) {
-				case 'head': {
-					if (headReceived) { return; }
-					headReceived = true;
-					const { status, headers } = message.data;
-					const stream = NULL_BODY_STATUS.has(status)
-						? null
-						// `start` runs synchronously, so `body` is set before the resolve.
-						: new ReadableStream<Uint8Array>({ start(controller) { body = controller; } });
-					if (!stream) { done = true; }
-					resolve(new Response(stream, { status, headers }));
-					break;
+			// A throw here (a status `Response` refuses, a stream the reader
+			// already cancelled) would leave Tauri's channel stuck on this
+			// message and the request hanging until the cleanup timeout.
+			try {
+				switch (message.event) {
+					case 'head': {
+						if (responded) { return; }
+						const { status, headers } = message.data;
+						const stream = NULL_BODY_STATUS.has(status)
+							? null
+							// `start` runs synchronously, so `body` is set before the resolve.
+							: new ReadableStream<Uint8Array>({
+								start(controller) { body = controller; },
+								// The reader gave up (e.g. the SDK stopped reading): stop Rust too.
+								cancel() { if (!done) { finish(); cancelNative(); } },
+							});
+						const response = new Response(stream, { status, headers });
+						responded = true;
+						if (!stream) { finish(); }
+						resolve(response);
+						break;
+					}
+					case 'chunk':
+						body?.enqueue(encoder.encode(message.data.text));
+						break;
+					case 'end':
+						finish();
+						body?.close();
+						break;
 				}
-				case 'chunk':
-					body?.enqueue(encoder.encode(message.data.text));
-					break;
-				case 'end':
-					done = true;
-					body?.close();
-					break;
+			} catch (err) {
+				console.warn('[Verba] streamed Anthropic response failed:', err);
+				fail(err);
 			}
 		});
 
-		// See the non-streaming path: abort = `cancel_request` for this id.
-		const onAbort = (): void => {
-			void invoke('cancel_request', { requestId: request.requestId }).catch(() => {});
-			fail(new DOMException('The operation was aborted.', 'AbortError'));
-		};
-		signal?.addEventListener('abort', onAbort, { once: true });
-
 		invoke<void>('anthropic_fetch_stream', { request, onEvent: channel })
 			// Success needs no action: the `end` message closes the body.
-			.catch((err: unknown) => fail(err))
-			.finally(() => signal?.removeEventListener('abort', onAbort));
+			.catch((err: unknown) => fail(err));
 	});
 }
 

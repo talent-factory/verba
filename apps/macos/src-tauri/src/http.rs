@@ -231,19 +231,32 @@ struct Utf8Chunker {
 impl Utf8Chunker {
     fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
-        let complete = match std::str::from_utf8(&self.pending) {
-            Ok(_) => self.pending.len(),
-            // An incomplete sequence at the end: keep it for the next chunk.
-            Err(e) if e.error_len().is_none() => e.valid_up_to(),
-            Err(_) => {
-                let text = String::from_utf8_lossy(&self.pending).into_owned();
-                self.pending.clear();
-                return text;
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    out.push_str(text);
+                    self.pending.clear();
+                    return out;
+                }
+                // An incomplete sequence at the end: keep it for the next chunk.
+                Err(e) if e.error_len().is_none() => {
+                    let rest = self.pending.split_off(e.valid_up_to());
+                    out.push_str(&String::from_utf8_lossy(&self.pending));
+                    self.pending = rest;
+                    return out;
+                }
+                // Only the invalid bytes become U+FFFD; what follows (also a
+                // character still incomplete at the end) is decoded normally.
+                Err(e) => {
+                    let bad_end = e.valid_up_to() + e.error_len().unwrap_or(1);
+                    eprintln!("[Verba] Anthropic stream: invalid UTF-8 replaced with U+FFFD");
+                    let rest = self.pending.split_off(bad_end);
+                    out.push_str(&String::from_utf8_lossy(&self.pending));
+                    self.pending = rest;
+                }
             }
-        };
-        let rest = self.pending.split_off(complete);
-        let done = std::mem::replace(&mut self.pending, rest);
-        String::from_utf8(done).unwrap_or_default()
+        }
     }
 
     /// What is left at the end of the body (only an incomplete sequence).
@@ -281,6 +294,14 @@ mod tests {
         let mut c = Utf8Chunker::default();
         assert_eq!(c.push(&[b'a', 0xff, b'b']), "a\u{fffd}b");
         assert_eq!(c.push(b"c"), "c");
+    }
+
+    #[test]
+    fn chunker_keeps_a_split_character_after_an_invalid_byte() {
+        let mut c = Utf8Chunker::default();
+        // invalid byte, then the first byte of "ü"; the rest comes next
+        assert_eq!(c.push(&[b'a', 0xff, 0xc3]), "a\u{fffd}");
+        assert_eq!(c.push(&[0xbc, b'!']), "ü!");
     }
 
     #[test]

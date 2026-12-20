@@ -11,7 +11,7 @@ import {
 	ObjectConfigProvider,
 	PROVIDER_UNKNOWN,
 } from '../../config/verbaConfig';
-import type { DetectedSurface, ResolvedConfig, Template } from '@verba/core';
+import { cleanupProviderKind, type DetectedSurface, type ResolvedConfig, type Template } from '@verba/core';
 
 suite('cleanupContextFor outputLanguage', () => {
 	function baseConfig(activeTemplate: Template): ResolvedConfig {
@@ -20,6 +20,8 @@ suite('cleanupContextFor outputLanguage', () => {
 			transcriptionLanguage: 'multi',
 			provider: 'deepgram',
 			localModel: 'base',
+			cleanupProvider: 'claude',
+			cleanupLocalModel: 'qwen3:4b-instruct',
 			glossary: [],
 			expansions: [],
 			templates: [activeTemplate],
@@ -71,7 +73,7 @@ suite('templateForSurface + override', () => {
 	const active: Template = { name: 'Freitext', prompt: 'FREE' };
 	function cfg(): ResolvedConfig {
 		return {
-			language: 'auto', transcriptionLanguage: 'multi', provider: 'deepgram', localModel: 'base',
+			language: 'auto', transcriptionLanguage: 'multi', provider: 'deepgram', localModel: 'base', cleanupProvider: 'claude', cleanupLocalModel: 'qwen3:4b-instruct',
 			glossary: [], expansions: [], templates: [active, agent], activeTemplate: active,
 			activation: { mode: 'push-to-talk', insertKey: 'right-command', submitKey: 'right-option', holdThresholdMs: 200 },
 			agentMarkers: [], terminalApps: [], editorApps: [],
@@ -233,6 +235,19 @@ suite('loadConfig onMalformed', () => {
 	test('VERBA-17: a malformed file at startup leaves no provider', async () => {
 		const cfg = await loadConfig(sinon.stub().resolves('[1]'));
 		assert.strictEqual(cfg.provider, PROVIDER_UNKNOWN);
+	});
+
+	test('VERBA-15: a malformed file keeps the last cleanup choice, never the Claude default', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'), undefined,
+			{ provider: 'local', localModel: 'small', cleanupProvider: 'local', cleanupLocalModel: 'gemma3:4b' });
+		assert.strictEqual(cfg.cleanupProvider, 'local');
+		assert.strictEqual(cfg.cleanupLocalModel, 'gemma3:4b');
+	});
+
+	test('VERBA-15: a malformed file at startup leaves no cleanup provider (cleanup skipped)', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'));
+		assert.strictEqual(cfg.cleanupProvider, PROVIDER_UNKNOWN);
+		assert.strictEqual(cleanupProviderKind(cfg.cleanupProvider), undefined);
 	});
 
 	test('VERBA-17: a valid file wins over the previous choice', async () => {

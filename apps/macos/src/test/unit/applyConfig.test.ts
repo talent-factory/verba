@@ -15,6 +15,8 @@ suite('applyConfig', () => {
 				language: 'auto',
 				provider: 'deepgram',
 				localModel: 'base',
+				cleanupProvider: 'claude',
+				cleanupLocalModel: 'qwen3:4b-instruct',
 				glossary: ['Verba'],
 				expansions: [{ abbreviation: 'z', expansion: 'zum Beispiel' }],
 				templates: [{ name: 'Freitext', prompt: 'noop' }],

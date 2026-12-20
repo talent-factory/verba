@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -9,6 +9,8 @@ import { TauriHistoryStore } from './adapters/historyStore';
 import { DeepgramTauriProvider } from './deepgramTauriProvider';
 import { WhisperTauriProvider } from './whisperTauriProvider';
 import { TranscriptionSwitch } from './transcriptionSwitch';
+import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
+import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch } from './adapters/anthropicTauriFetch';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
@@ -17,6 +19,7 @@ import { DictationController } from './controller';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
+import { setLocalCleanupActive } from './visualization/statePresentation';
 import { MacCostTracking } from './costs/costTracking';
 import { syncUiLanguage, t } from './i18n';
 
@@ -143,6 +146,35 @@ export async function createDictationController(): Promise<{
 	});
 	cleanup.setGlossary(configState.current.glossary);
 	cleanup.setExpansions(configState.current.expansions);
+	// Local cleanup (VERBA-15): Ollama on the loopback address, through the
+	// native `ollama_request`. The switch reads `cleanup.provider` per
+	// dictation; Claude falls back to it only when unreachable.
+	const localCleanup = new LocalCleanupService(
+		createOllamaTauriTransport(invoke),
+		configState.current.cleanupLocalModel,
+	);
+	localCleanup.setGlossary(configState.current.glossary);
+	localCleanup.setExpansions(configState.current.expansions);
+	const cleanupSwitch = new CleanupSwitch(
+		() => configState.current.cleanupProvider,
+		{
+			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
+			process: (transcript, context, signal) => cleanup.process(transcript, context, signal),
+		},
+		localCleanup,
+	);
+	// After startup or a config change: in local mode, load the model ahead
+	// of the first dictation (Ollama keeps it for 15 min after each use).
+	let localCleanupKey: string | undefined;
+	const syncLocalCleanup = (): void => {
+		localCleanupKey = applyLocalCleanup(configState.current, {
+			setModel: (model) => localCleanup.setModel(model),
+			preload: () => localCleanup.preload(),
+			setActive: setLocalCleanupActive,
+			notReady: (error) => notifier.warn(t('notify.localCleanupNotReady', { error })),
+		}, localCleanupKey);
+	};
+	syncLocalCleanup();
 
 	// Local dictation history (VERBA-13). The policy is read per call from the
 	// live config; retention also runs at startup and after a config change.
@@ -168,10 +200,13 @@ export async function createDictationController(): Promise<{
 			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current);
 			applyConfig(configState.current, {
 				setLanguage: (l) => { provider.setLanguage(l); whisper.setLanguage(l); },
-				setGlossary: (g) => cleanup.setGlossary(g),
-				setExpansions: (e) => cleanup.setExpansions(e),
+				setGlossary: (g) => { cleanup.setGlossary(g); localCleanup.setGlossary(g); },
+				setExpansions: (e) => { cleanup.setExpansions(e); localCleanup.setExpansions(e); },
 			});
 			syncLocalModel();
+			syncLocalCleanup();
+			// The idle tooltip carries the local-cleanup hint (VERBA-15).
+			visualization.refreshTray();
 			pruneHistory();
 			// A tray change of `uiLanguage` (VERBA-50): re-send the tray text and
 			// republish the cost snapshot (tray line, month label) in it.
@@ -215,7 +250,8 @@ export async function createDictationController(): Promise<{
 		cleanup: {
 			// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
 			// is never cut off mid-typing by the 30s cleanup bound.
-			prepareApiKey: (signal) => cleanupKeyGate.prepare(signal),
+			// Claude's key only when Claude cleans; the local model needs none.
+			prepareApiKey: (signal) => cleanupSwitch.prepareApiKey(signal),
 			// Forward the AbortSignal to core. An abort *before* dispatch is honored
 			// (the SDK won't start a retry); a mid-flight abort is bridged by the
 			// native Rust fetch to the `cancel_request` command, which stops the
@@ -243,7 +279,8 @@ export async function createDictationController(): Promise<{
 				// the late but billed call is recorded here directly.
 				cleanup.lastUsage = undefined;
 				try {
-					return await cleanup.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal);
+					// The switch records who cleans in `meta` (HUD, timeout message).
+					return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta);
 				} finally {
 					// (Read back after the await; TS would narrow it to the `undefined` set above.)
 					const usage = cleanup.lastUsage as CleanupService['lastUsage'];

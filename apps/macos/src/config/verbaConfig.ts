@@ -36,7 +36,7 @@ const invokeReadConfig: ReadConfig = () => invoke<string>('read_config');
 export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
-	previous?: Pick<MacConfig, 'provider' | 'localModel'>,
+	previous?: Pick<MacConfig, 'provider' | 'localModel'> & Partial<Pick<MacConfig, 'cleanupProvider' | 'cleanupLocalModel'>>,
 ): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
 	let malformed = false;
@@ -69,11 +69,16 @@ export async function loadConfig(
 	if (malformed) {
 		resolved.provider = previous?.provider ?? PROVIDER_UNKNOWN;
 		resolved.localModel = previous?.localModel ?? resolved.localModel;
+		// VERBA-15: the same for the cleanup — the default `claude` would send the
+		// text of a user who chose `local` to Anthropic. An unknown value makes the
+		// cleanup switch skip the cleanup (raw transcript, with a message).
+		resolved.cleanupProvider = previous?.cleanupProvider ?? PROVIDER_UNKNOWN;
+		resolved.cleanupLocalModel = previous?.cleanupLocalModel ?? resolved.cleanupLocalModel;
 	}
 	return { ...resolved, history };
 }
 
-/** `provider` while config.json is unreadable and no earlier choice is known (VERBA-17). */
+/** `provider` / `cleanupProvider` while config.json is unreadable and no earlier choice is known (VERBA-17, VERBA-15). */
 export const PROVIDER_UNKNOWN = '';
 
 /** The mutable sinks a resolved config is applied to at runtime. */

@@ -6,6 +6,13 @@ export interface PipelineContext {
 	templatePrompt?: string;
 	/** Code snippets retrieved via semantic search for context-aware templates. */
 	contextSnippets?: string[];
+	/**
+	 * True for a plain cleanup — the bundled "Freitext" template, which
+	 * `cleanupContextFor` marks by name. Only then may the local cleanup treat an
+	 * answer far longer than the dictation as the model answering it (VERBA-15);
+	 * other templates may legitimately expand the text.
+	 */
+	plainCleanup?: boolean;
 	/** Text that was selected in the editor when recording started. */
 	selectedText?: string;
 	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"). */

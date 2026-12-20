@@ -7,6 +7,7 @@
   "state.transcribing.hud": "Transcribing …",
   "state.transcribing.tooltip": "Verba — Transcribing",
   "state.processing.hud": "Processing with Claude …",
+  "state.processingLocal.hud": "Processing locally …",
   "state.processing.tooltip": "Verba — Processing",
 
   "hud.secureInput": "⌘V to paste",
@@ -41,6 +42,8 @@
   "notify.discardStopTimeout": "Verba: the discarded recording could not be stopped (timed out after {ms}ms) — the audio device may be stuck; restart Verba if it persists.",
   "notify.cleanupSkipped": "Verba: cleanup skipped — using raw transcript ({error})",
   "notify.cleanupTimeout": "Verba: cleanup timed out after {ms}ms — Claude may be unreachable; using raw transcript.",
+  "notify.cleanupTimeoutLocal": "Verba: local cleanup timed out after {ms}ms — Ollama answered too slowly (the model may still be loading); using raw transcript.",
+  "notify.localCleanupNotReady": "Verba: local cleanup not ready — {error}",
   "notify.focusNotReturned": "Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.",
   "notify.secureInput": "Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.",
   "notify.focusChanged": "Verba: focus changed while the menu was open — transcript left on the clipboard, press ⌘V to insert.",
@@ -236,5 +239,17 @@
   "hud.offlineFallback": "Offline – transcribed locally",
   "notify.modelLoadFailed": "Could not load the whisper model “{model}”. Choose a smaller model, or delete the file and download it again: {path}",
   "error.deepgramOfflineLocalFailed": "Deepgram is unreachable ({error}), and the local transcription failed too: {local}",
-  "error.providerInvalid": "unknown transcription provider “{value}” (transcription.provider: “deepgram” or “local”; is config.json readable?). Nothing was sent"
+  "error.providerInvalid": "unknown transcription provider “{value}” (transcription.provider: “deepgram” or “local”; is config.json readable?). Nothing was sent",
+
+  "hud.localCleanup": "Cleaned locally (simplified)",
+  "hud.cleanupOfflineFallback": "Offline – cleaned locally (simplified)",
+  "hud.offlineAllLocal": "Offline – transcribed and cleaned locally (simplified)",
+  "error.cleanupProviderInvalid": "unknown cleanup provider “{value}” (cleanup.provider: “claude” or “local”; is config.json readable?). Nothing was sent",
+  "error.cleanupOfflineLocalFailed": "Claude is unreachable ({error}), and the local cleanup failed too: {local}",
+  "menu.cleanupProvider": "Cleanup",
+  "menu.cleanupProviderLocalActive": "Cleanup: local (simplified)",
+  "menu.cleanupProviderInvalid": "Cleanup: ⚠ invalid in config.json (skipped)",
+  "menu.cleanupLocal": "Local – Ollama (simplified)",
+  "menu.cleanupLocalModel": "Model: {model} (in config.json: cleanup.localModel)",
+  "tray.localCleanupHint": "Only the simplified local cleanup is active"
 }

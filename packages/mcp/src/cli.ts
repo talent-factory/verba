@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { DeepgramProvider } from '@verba/core';
+import { DeepgramProvider, fetchOllamaTransport, LocalCleanupService } from '@verba/core';
 
 import { readAudioBytes } from './audioFile';
 import { configDir, loadVerbaConfig } from './configFile';
@@ -167,6 +167,7 @@ async function main(): Promise<void> {
 			throw new Error(missingKeyMessage('deepgram'));
 		}),
 		createCleanup: () => new McpCleanupService(secrets),
+		createLocalCleanup: (model) => new LocalCleanupService(fetchOllamaTransport(), model),
 		history: startup.mcp.exposeHistory ? new SqliteCliHistoryReader() : undefined,
 		redact: (text) => redactor.redact(text),
 		prepareKeys: async (names) => {

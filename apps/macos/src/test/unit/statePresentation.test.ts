@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 
-import { presentationFor } from '../../visualization/statePresentation';
+import { presentationFor, setLocalCleanupActive } from '../../visualization/statePresentation';
 
 suite('presentationFor', () => {
 	test('idle → HUD hidden, idle tooltip, empty title', () => {
@@ -55,5 +55,22 @@ suite('presentationFor', () => {
 		assert.strictEqual(p.hudAccent, '#3b82f6');
 		assert.strictEqual(p.trayTooltip, 'Verba — Verarbeite');
 		assert.strictEqual(p.trayTitle, '…');
+	});
+
+	suite('local cleanup active (VERBA-15)', () => {
+		teardown(() => setLocalCleanupActive(false));
+
+		test('processing says "locally", the idle tooltip carries the simplified hint', () => {
+			setLocalCleanupActive(true);
+			assert.strictEqual(presentationFor('processing').hudLabel, 'Verarbeite lokal …');
+			assert.strictEqual(presentationFor('idle').trayTooltip, 'Verba — bereit · Nur vereinfachte lokale Bereinigung aktiv');
+		});
+
+		test('switched off again: Claude label and the plain tooltip', () => {
+			setLocalCleanupActive(true);
+			setLocalCleanupActive(false);
+			assert.strictEqual(presentationFor('processing').hudLabel, 'Verarbeite mit Claude …');
+			assert.strictEqual(presentationFor('idle').trayTooltip, 'Verba — bereit');
+		});
 	});
 });

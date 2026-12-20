@@ -1,4 +1,4 @@
-import Anthropic, { type ClientOptions } from '@anthropic-ai/sdk';
+import Anthropic, { APIConnectionError, type ClientOptions } from '@anthropic-ai/sdk';
 import { ProcessingStage, PipelineContext } from './pipeline';
 import { SecretStore, Notifier } from './adapters';
 import { isLanguageCode } from './config';
@@ -74,6 +74,55 @@ const CLEANUP_SYSTEM_PROMPT = `Du erhältst ein rohes Sprach-Transkript in <tran
 - Behalte den exakten Sinn und Stil bei
 - Gib NUR den bereinigten Text zurück, ohne Erklärungen`;
 
+/** System prompt and user message of one cleanup request — the same for every
+ *  cleanup backend (Claude, local LLM), so their outputs are comparable. */
+export interface CleanupPrompt {
+	systemPrompt: string;
+	userMessage: string;
+}
+
+/**
+ * Builds the cleanup request for a transcript: default cleanup prompt or the
+ * template framing, plus language hint, glossary and expansion instructions,
+ * and the user message with optional `<context>`/`<selection>` blocks.
+ */
+export function buildCleanupPrompt(
+	input: string,
+	context: PipelineContext | undefined,
+	glossary: readonly string[] = [],
+	expansions: readonly Expansion[] = [],
+): CleanupPrompt {
+	// Re-validate at the interpolation site (defense in depth): even though
+	// `outputLanguage` is branded upstream, this is the sink where the value
+	// enters the prompt, so the guard stays here regardless of the type.
+	const outputLang = context?.outputLanguage;
+	const langCode = context?.detectedLanguage;
+	const languageHint = isLanguageCode(outputLang)
+		? `\nAlways write the output in the language identified by ISO code "${outputLang}", regardless of the transcript's language.\n`
+		: isLanguageCode(langCode)
+			? `\nThe transcript language is: ${langCode}. Respond in the same language.\n`
+			: '';
+	const glossaryInstruction = glossary.length > 0
+		? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${glossary.join(', ')}.`
+		: '';
+	const expansionInstruction = expansions.length > 0
+		? `\nExpandiere folgende Abkuerzungen im Text (ersetze die Kurzform durch die Langform): ${expansions.map(e => `"${sanitize(e.abbreviation)}" → "${sanitize(e.expansion)}"`).join(', ')}.`
+		: '';
+	const systemPrompt = context?.templatePrompt
+		? TEMPLATE_FRAMING + languageHint + glossaryInstruction + expansionInstruction + '\n' + context.templatePrompt
+		: CLEANUP_SYSTEM_PROMPT + languageHint + glossaryInstruction + expansionInstruction;
+
+	const contextBlock = context?.contextSnippets?.length
+		? `<context>\n${context.contextSnippets.join('\n\n')}\n</context>\n\n`
+		: '';
+	const selectionBlock = context?.selectedText
+		? `<selection>\n${context.selectedText}\n</selection>\n\n`
+		: '';
+	const userMessage = `${contextBlock}${selectionBlock}<transcript>\n${input}\n</transcript>`;
+
+	return { systemPrompt, userMessage };
+}
+
 /** Maximum number of attempts for overloaded (529) errors before giving up. */
 const MAX_ATTEMPTS = 3;
 /** Base delay in milliseconds for exponential backoff between retry attempts. */
@@ -82,6 +131,18 @@ const RETRY_BASE_DELAY_MS = 1000;
 /** Returns true when `err` is an Anthropic 529 "overloaded" error. */
 function isOverloadedError(err: unknown): boolean {
 	return err instanceof Error && (err as any).status === 529;
+}
+
+/**
+ * Claude could not be reached at all (no connection, DNS, refused, TLS):
+ * distinct from an API error so a host can fall back to the local cleanup
+ * (VERBA-15) only when offline, never on a 401/429/5xx.
+ */
+export class CleanupConnectionError extends Error {
+	constructor(detail: string, options?: { cause?: unknown }) {
+		super(`Post-processing failed: Claude is not reachable (${detail})`, options);
+		this.name = 'CleanupConnectionError';
+	}
 }
 
 /** Throws a named `AbortError` if `signal` has been aborted. */
@@ -287,36 +348,9 @@ export class CleanupService implements ProcessingStage {
 		context: PipelineContext | undefined,
 		input: string,
 	): Promise<{ client: Anthropic; systemPrompt: string; userMessage: string }> {
-		// Re-validate at the interpolation site (defense in depth): even though
-		// `outputLanguage` is branded upstream, this is the sink where the value
-		// enters the prompt, so the guard stays here regardless of the type.
-		const outputLang = context?.outputLanguage;
-		const langCode = context?.detectedLanguage;
-		const languageHint = isLanguageCode(outputLang)
-			? `\nAlways write the output in the language identified by ISO code "${outputLang}", regardless of the transcript's language.\n`
-			: isLanguageCode(langCode)
-				? `\nThe transcript language is: ${langCode}. Respond in the same language.\n`
-				: '';
-		const glossaryInstruction = this.glossary.length > 0
-			? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${this.glossary.join(', ')}.`
-			: '';
-		const expansionInstruction = this.expansions.length > 0
-			? `\nExpandiere folgende Abkuerzungen im Text (ersetze die Kurzform durch die Langform): ${this.expansions.map(e => `"${sanitize(e.abbreviation)}" → "${sanitize(e.expansion)}"`).join(', ')}.`
-			: '';
-		const systemPrompt = context?.templatePrompt
-			? TEMPLATE_FRAMING + languageHint + glossaryInstruction + expansionInstruction + '\n' + context.templatePrompt
-			: CLEANUP_SYSTEM_PROMPT + languageHint + glossaryInstruction + expansionInstruction;
+		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, this.glossary, this.expansions);
 		const apiKey = await this.getApiKey();
 		const client = this.getClient(apiKey);
-
-		const contextBlock = context?.contextSnippets?.length
-			? `<context>\n${context.contextSnippets.join('\n\n')}\n</context>\n\n`
-			: '';
-		const selectionBlock = context?.selectedText
-			? `<selection>\n${context.selectedText}\n</selection>\n\n`
-			: '';
-		const userMessage = `${contextBlock}${selectionBlock}<transcript>\n${input}\n</transcript>`;
-
 		return { client, systemPrompt, userMessage };
 	}
 
@@ -348,6 +382,9 @@ export class CleanupService implements ProcessingStage {
 			throwWithStatus('Anthropic API is currently overloaded. Please try again in a few seconds.');
 		}
 		const detail = err instanceof Error ? err.message : String(err);
+		if (err instanceof APIConnectionError) {
+			throw new CleanupConnectionError(detail, { cause: err });
+		}
 		return throwWithStatus(`Post-processing failed: ${detail}`);
 	}
 

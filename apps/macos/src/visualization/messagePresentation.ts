@@ -26,6 +26,10 @@ export const HUD_MESSAGES = {
 	cancelled: { labelKey: 'hud.cancelled', severity: 'warn', icon: '✕' },
 	submitSkipped: { labelKey: 'hud.submitSkipped', severity: 'warn', icon: '↵' },
 	offlineFallback: { labelKey: 'hud.offlineFallback', severity: 'warn', icon: '⇣' },
+	// VERBA-15: only the simplified local cleanup ran.
+	localCleanup: { labelKey: 'hud.localCleanup', severity: 'warn', icon: '◐' },
+	cleanupOfflineFallback: { labelKey: 'hud.cleanupOfflineFallback', severity: 'warn', icon: '⇣' },
+	offlineAllLocal: { labelKey: 'hud.offlineAllLocal', severity: 'warn', icon: '⇣' },
 } as const satisfies Record<string, HudMessage>;
 
 /** Accent color for a severity: warn = amber, error = red. */

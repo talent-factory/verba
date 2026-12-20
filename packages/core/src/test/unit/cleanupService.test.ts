@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 
-import { CleanupService, stripOuterCodeFence } from '../../cleanupService';
+import { APIConnectionError, APIConnectionTimeoutError } from '@anthropic-ai/sdk';
+import { CleanupConnectionError, CleanupService, stripOuterCodeFence } from '../../cleanupService';
 import { CLAUDE_COST_MODEL } from '../../costs';
 import { PipelineContext } from '../../pipeline';
 import type { LanguageCode } from '../../config';
@@ -356,7 +357,50 @@ suite('CleanupService', () => {
 			);
 		});
 
-		test('clears stored key, resets client, and throws on 401 error', async () => {
+		test('maps an unreachable Claude to CleanupConnectionError (VERBA-15 offline fallback)', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		fakeClient.messages.create.rejects(new APIConnectionError({ message: 'Connection error.' }));
+		await assert.rejects(
+			() => service.process('test'),
+			(err: unknown) => err instanceof CleanupConnectionError && /not reachable/.test((err as Error).message),
+		);
+	});
+
+	test('keeps the SDK error as cause, and counts an SDK connection timeout as unreachable too', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		const timeout = new APIConnectionTimeoutError();
+		fakeClient.messages.create.rejects(timeout);
+		await assert.rejects(
+			() => service.process('test'),
+			(err: unknown) => err instanceof CleanupConnectionError && (err as Error).cause === timeout,
+		);
+	});
+
+	test('an abort wins over a connection error (no offline fallback after a timeout)', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		const ac = new AbortController();
+		fakeClient.messages.create.callsFake(async () => {
+			ac.abort();
+			throw new APIConnectionError({ message: 'Connection error.' });
+		});
+		await assert.rejects(
+			() => service.process('test', undefined, ac.signal),
+			(err: unknown) => (err as Error).name === 'AbortError' && !(err instanceof CleanupConnectionError),
+		);
+	});
+
+	test('keeps an API error with status distinct from a connection error', async () => {
+		secretStorage.get.resolves('sk-ant-test');
+		const serverError = new Error('boom');
+		(serverError as any).status = 500;
+		fakeClient.messages.create.rejects(serverError);
+		await assert.rejects(
+			() => service.process('test'),
+			(err: unknown) => !(err instanceof CleanupConnectionError) && /Post-processing failed: boom/.test((err as Error).message),
+		);
+	});
+
+	test('clears stored key, resets client, and throws on 401 error', async () => {
 			secretStorage.get.resolves('sk-ant-bad-key');
 			const authError = new Error('Invalid API key');
 			(authError as any).status = 401;

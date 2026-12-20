@@ -286,6 +286,43 @@ pub fn read_config_value(dotted: &str, default: &str) -> String {
     value_at(&root, dotted, default)
 }
 
+/// A string setting as written: missing (no key, or the file absent/malformed),
+/// a string, or present but no string — also when a parent on the way is no
+/// object (`"cleanup": "local"`). Lets the tray tell "not set" from "invalid".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StringSetting {
+    Missing,
+    Str(String),
+    Invalid,
+}
+
+fn string_setting_at(root: &serde_json::Value, dotted: &str) -> StringSetting {
+    let mut cur = root;
+    for part in dotted.split('.') {
+        if !cur.is_object() {
+            return StringSetting::Invalid;
+        }
+        match cur.get(part) {
+            Some(v) => cur = v,
+            None => return StringSetting::Missing,
+        }
+    }
+    match cur.as_str() {
+        Some(s) => StringSetting::Str(s.to_string()),
+        None => StringSetting::Invalid,
+    }
+}
+
+/// [`StringSetting`] at `dotted` in the config file; a missing or malformed
+/// file counts as `Missing`, like [`read_config_value`].
+pub fn read_config_setting(dotted: &str) -> StringSetting {
+    let root: serde_json::Value = config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    string_setting_at(&root, dotted)
+}
+
 /// Returns the bool at `dotted` in `root`, or `default` if the key is missing
 /// or not a JSON bool. Pure, like [`value_at`].
 fn bool_at(root: &serde_json::Value, dotted: &str, default: bool) -> bool {
@@ -724,6 +761,26 @@ mod tests {
         let mut v = serde_json::json!({ "language": "auto", "glossary": ["x"] });
         set_json_key(&mut v, "language", serde_json::json!("de"));
         assert_eq!(v, serde_json::json!({ "language": "de", "glossary": ["x"] }));
+    }
+
+    #[test]
+    fn string_setting_tells_missing_from_invalid() {
+        let s = |v: serde_json::Value| string_setting_at(&v, "cleanup.provider");
+        assert_eq!(s(serde_json::json!({})), StringSetting::Missing);
+        assert_eq!(s(serde_json::json!({ "cleanup": {} })), StringSetting::Missing);
+        assert_eq!(
+            s(serde_json::json!({ "cleanup": { "provider": "local" } })),
+            StringSetting::Str("local".into())
+        );
+        let invalid = [
+            serde_json::json!({ "cleanup": { "provider": ["local"] } }),
+            serde_json::json!({ "cleanup": { "provider": null } }),
+            serde_json::json!({ "cleanup": "local" }),
+            serde_json::json!({ "cleanup": null }),
+        ];
+        for v in invalid {
+            assert_eq!(s(v.clone()), StringSetting::Invalid, "{v}");
+        }
     }
 
     #[test]

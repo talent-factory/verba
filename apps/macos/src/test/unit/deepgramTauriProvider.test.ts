@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
+import { NoSpeechError } from '@verba/core';
 
 import { DeepgramTauriProvider } from '../../deepgramTauriProvider';
 
@@ -39,6 +40,33 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[0], 'deepgram_transcribe');
 		assert.strictEqual(invoke.firstCall.args[1].apiKey, 'stored-key');
 		assert.strictEqual(invoke.firstCall.args[1].audioPath, '/tmp/rec.wav');
+	});
+
+	suite('billed audio (VERBA-51)', () => {
+		test('a successful request records its audio seconds once', async () => {
+			invoke.resolves({ text: 'hi', audioDurationSec: 12.5 });
+			await provider.transcribe('/tmp/rec.wav');
+			assert.strictEqual(provider.takeBilledAudioSec(), 12.5);
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined, 'taking clears it');
+		});
+
+		test('an empty transcript (NoSpeechError) was billed too', async () => {
+			invoke.resolves({ text: '', audioDurationSec: 3 });
+			await assert.rejects(provider.transcribe('/tmp/rec.wav'), NoSpeechError);
+			assert.strictEqual(provider.takeBilledAudioSec(), 3);
+		});
+
+		test('a failed request is not billed', async () => {
+			invoke.rejects(new Error('Transcription failed (500): boom'));
+			await assert.rejects(provider.transcribe('/tmp/rec.wav'));
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined);
+		});
+
+		test('a missing duration records nothing', async () => {
+			invoke.resolves({ text: 'hi' });
+			await provider.transcribe('/tmp/rec.wav');
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined);
+		});
 	});
 
 	test('prepareApiKey resolves the key once and the next transcribe reuses it', async () => {

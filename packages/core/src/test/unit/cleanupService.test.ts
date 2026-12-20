@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 
 import { CleanupService, stripOuterCodeFence } from '../../cleanupService';
+import { CLAUDE_COST_MODEL } from '../../costs';
 import { PipelineContext } from '../../pipeline';
 import type { LanguageCode } from '../../config';
 
@@ -201,6 +202,8 @@ suite('CleanupService', () => {
 			assert.ok(fakeClient.messages.create.calledOnce);
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
 			assert.strictEqual(callArgs.model, 'claude-haiku-4-5-20251001');
+			// The cost tracker prices this model (VERBA-51): both must change together.
+			assert.strictEqual(callArgs.model, CLAUDE_COST_MODEL);
 			assert.ok(callArgs.max_tokens > 0);
 			assert.ok(callArgs.messages[0].content.includes('<transcript>'));
 			assert.ok(callArgs.messages[0].content.includes('Ähm, das ist halt ein Test, eigentlich.'));
@@ -1244,6 +1247,8 @@ suite('CleanupService', () => {
 
 			const callArgs = fakeClient.messages.stream.firstCall.args[0];
 			assert.strictEqual(callArgs.model, 'claude-haiku-4-5-20251001');
+			// The cost tracker prices this model (VERBA-51): both must change together.
+			assert.strictEqual(callArgs.model, CLAUDE_COST_MODEL);
 			assert.ok(callArgs.system.includes('Convert to commit message.'));
 			assert.ok(callArgs.messages[0].content.includes('<context>'));
 			assert.ok(callArgs.messages[0].content.includes('<transcript>'));

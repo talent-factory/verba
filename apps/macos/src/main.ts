@@ -7,9 +7,11 @@ import type { PttRelease } from './controller';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
+/** How often the cost snapshot is recomputed without a dictation (VERBA-51). */
+const COST_REFRESH_MS = 10 * 60 * 1000;
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord } = await createDictationController();
+	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs } = await createDictationController();
 	// Opens the tray menu from the keyboard (VERBA-46, `shortcuts.openMenu`):
 	// a modifier-only combination is detected by the Rust event tap, a classic
 	// shortcut is registered here. Independent of the dictation hotkey below.
@@ -33,6 +35,13 @@ async function main(): Promise<void> {
 	// wake the main event loop so pending IPC responses reach this hidden WebView
 	// during the dictation flow; handling the event itself does nothing.
 	void listen('verba:heartbeat', () => {});
+	// Cost overview (VERBA-51): the `costs` window asks through Rust; this
+	// WebView owns the records (see costTracking.ts).
+	void listen('costs:reset-requested', () => { void costs.reset(); });
+	void listen('costs:refresh-requested', () => { void costs.publish(); });
+	// Recompute now and then, so the tray's month total turns over at the start
+	// of a month without a dictation (Rust rebuilds the menu only on a change).
+	setInterval(() => { void costs.publish(); }, COST_REFRESH_MS);
 	await controller.init();
 
 	// Right-⌘ / right-⌥ (push-to-talk, toggle or both — the controller applies

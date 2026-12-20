@@ -281,7 +281,7 @@ fn watch_until_closed(app: AppHandle) {
 /// if the user switched apps or moved on to another Verba window, that wins.
 fn hand_back(app: &AppHandle, target: Option<i32>) {
     let Some(pid) = target else { return };
-    if crate::focus::frontmost_app_pid().is_some() || other_window_visible(app) {
+    if crate::focus::frontmost_app_pid().is_some() || crate::focus::other_verba_window_visible(app, &[]) {
         return;
     }
     if !crate::focus::restore_focus_blocking(pid) {
@@ -289,11 +289,10 @@ fn hand_back(app: &AppHandle, target: Option<i32>) {
     }
 }
 
-/// Whether a Verba window other than the non-activating HUD is visible.
-fn other_window_visible(app: &AppHandle) -> bool {
-    app.webview_windows()
-        .iter()
-        .any(|(label, w)| label != "hud" && w.is_visible().unwrap_or(false))
+/// Whether the About panel is open (a window the user may be reading): a
+/// closing Verba window then leaves focus where it is.
+pub(crate) fn panel_open() -> bool {
+    state().panel.is_some()
 }
 
 #[cfg(test)]

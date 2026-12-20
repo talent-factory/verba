@@ -6,10 +6,12 @@ mod audio;
 mod build_stamp;
 mod cancel;
 mod config;
+mod costs;
 mod deliver;
 mod detect;
 mod env;
 mod focus;
+mod fsutil;
 mod grepai;
 mod heartbeat;
 /// Public: the read-only `HistoryReader` is the contract for external readers
@@ -103,12 +105,24 @@ pub fn run() {
                     tauri::async_runtime::spawn(history_cmd::close_window(app));
                 }
             }
+            // Same for the cost overview window (VERBA-51).
+            if window.label() == costs::WINDOW {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(costs::close_window(app));
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             audio::start_capture,
             audio::stop_capture,
             cancel::cancel_request,
             config::read_config,
+            costs::costs_publish,
+            costs::costs_snapshot,
+            costs::costs_reset,
+            costs::costs_close,
             deliver::herdr_send,
             env::env_var,
             focus::frontmost_app_pid,

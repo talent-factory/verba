@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Verba – Kostenübersicht</title>
+<style>
+:root { color-scheme: light dark; font: 13px -apple-system, system-ui, sans-serif; }
+body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+header { padding: 10px; border-bottom: 1px solid rgba(127,127,127,.3); display: flex; gap: 6px; align-items: center; }
+header .scope { padding: 4px 14px; border: 1px solid rgba(127,127,127,.5); border-radius: 5px; background: transparent; color: inherit; }
+header .scope.active { background: rgba(10,132,255,.85); color: white; border-color: transparent; }
+#scope-hint { margin-left: 8px; font-size: 12px; opacity: .7; }
+main { flex: 1; overflow-y: auto; padding: 10px; }
+.empty { padding: 32px; text-align: center; opacity: .7; }
+.provider { margin-bottom: 14px; }
+.provider h2 { font-size: 11px; text-transform: uppercase; opacity: .6; margin: 0 0 6px; }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.card { border: 1px solid rgba(127,127,127,.3); border-radius: 6px; padding: 10px; }
+.card .model { font-weight: 600; word-break: break-all; }
+.card .category { font-size: 12px; opacity: .7; margin-bottom: 6px; }
+.card .usage { font-size: 12px; }
+.card .cost { font-weight: 600; font-size: 14px; margin-top: 6px; }
+#total { font-size: 15px; font-weight: 600; text-align: right; padding: 8px 10px; border-top: 1px solid rgba(127,127,127,.3); }
+#note { font-size: 11px; opacity: .65; padding: 0 10px 6px; margin: 0; }
+footer { padding: 6px 10px; border-top: 1px solid rgba(127,127,127,.3); display: flex; gap: 6px; align-items: center; }
+#status { flex: 1; margin: 0; font-size: 12px; opacity: .8; }
+#confirm { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; }
+#confirm[hidden] { display: none; }
+#confirm .box { background: Canvas; color: CanvasText; padding: 16px; border-radius: 8px; max-width: 360px; }
+</style>
+</head>
+<body>
+<header>
+<button id="scope-session" class="scope"></button>
+<button id="scope-month" class="scope"></button>
+<span id="scope-hint"></span>
+</header>
+<main id="content"></main>
+<div id="total"></div>
+<p id="note"></p>
+<footer>
+<p id="status"></p>
+<button id="reset"></button>
+</footer>
+<div id="confirm" hidden>
+<div class="box">
+<p id="confirm-text"></p>
+<button id="confirm-yes"></button>
+<button id="confirm-no"></button>
+</div>
+</div>
+<script type="module" src="/src/costs/costsView.ts"></script>
+</body>
+</html>

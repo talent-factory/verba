@@ -154,7 +154,8 @@ jobs:
           cert="$RUNNER_TEMP/certificate.p12"
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          # Locks itself after 2 h (the job timeout); deleted right after the build anyway.
+          security set-keychain-settings -lut 7200 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security import "$cert" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
           rm -f "$cert"
@@ -191,6 +192,13 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: just macos-build
 
+      # The DMG is signed inside `just macos-build`; nothing after it needs the
+      # Developer ID key. Delete the keychain (this also drops it from the search
+      # list) so later steps never run with an unlocked signing identity.
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/verba-signing.keychain-db" 2>/dev/null || true
+
       - name: Notarize and staple the DMG
         env:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -218,6 +226,8 @@ jobs:
             fi
             exit 1
           fi
+          # Last use of the API key: remove it before the remaining steps run.
+          rm -f "$APPLE_API_KEY_PATH"
           xcrun stapler staple "$dmg"
           echo "DMG=$dmg" >> "$GITHUB_ENV"
 

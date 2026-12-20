@@ -52,7 +52,9 @@ Keep the `.p12` and its password out of the repository. Delete the local `.p12` 
 | `APPLE_API_KEY` | Key ID from step 2 |
 | `APPLE_API_PRIVATE_KEY` | Full text of `AuthKey_<Key ID>.p8`, including the `BEGIN`/`END` lines |
 
-The workflow imports the certificate into a temporary keychain that is deleted at the end of the job, writes the API key to the runner's temp directory and removes it afterwards. No secret is ever passed on a command line or printed.
+The workflow imports the certificate into a temporary keychain and deletes it right after the build, writes the API key to the runner's temp directory and removes it after the DMG is notarized. Secrets are never printed. The two passwords are passed to `security` as command-line arguments while the keychain is set up, so they are briefly visible in the runner's process list; the runner is a fresh, single-job GitHub VM, so nothing else of ours sees them.
+
+**Accepted risk:** `just macos-build` signs and notarizes the app in the same command that compiles it. While it runs, the signing keychain is unlocked and in the search list, and the API key file exists. Every crate's `build.rs`, every npm script and Vite run during that step could therefore sign or notarize its own binaries with Verba's Developer ID. Keep dependency updates reviewed (lockfiles, `npm audit`, Dependabot) and revoke the certificate and the API key at once if a compromised dependency ever reaches a release build.
 
 ### 4. First run
 

@@ -229,8 +229,21 @@ macos-build: compile-core
 	# build has none and is not notarized.
 	need_timestamp=false
 	case "$signer" in "Developer ID Application:"*) need_timestamp=true ;; esac
-	while IFS= read -r -d '' f; do
-	  file -b "$f" | grep -q 'Mach-O' || continue
+	# The file list is collected first: a failing `find` inside `< <(…)` would
+	# go unnoticed and the loop would check nothing.
+	if ! bundle_files="$(find "$app" -type f -print0 | tr '\0' '\n')"; then
+	  echo "error: could not list the files of $app." >&2
+	  exit 1
+	fi
+	macho_count=0
+	while IFS= read -r f; do
+	  # No `file | grep -q` pipe: under pipefail a SIGPIPE would skip the file.
+	  if ! kind="$(file -b "$f")"; then
+	    echo "error: \`file\` failed on $f." >&2
+	    exit 1
+	  fi
+	  [[ "$kind" == *Mach-O* ]] || continue
+	  macho_count=$((macho_count + 1))
 	  if ! info="$(codesign -dvv "$f" 2>&1)"; then
 	    echo "error: codesign could not read the signature of $f:" >&2
 	    echo "$info" >&2
@@ -244,7 +257,12 @@ macos-build: compile-core
 	    echo "error: $f has no secure timestamp; notarization would reject it." >&2
 	    exit 1
 	  fi
-	done < <(find "$app" -type f -print0)
+	done <<< "$bundle_files"
+	# At least the app binary and the bundled node.
+	if [ "$macho_count" -lt 2 ]; then
+	  echo "error: found only $macho_count Mach-O file(s) in $app; expected the app binary and verba-mcp-node." >&2
+	  exit 1
+	fi
 	echo "Verified: $app signed by \"$signer\" with the audio-input entitlement; bundled verba-mcp node signed with allow-jit only; every Mach-O has Hardened Runtime (and, for Developer ID, a secure timestamp)."
 
 # Type-check the macOS frontend against @verba/core

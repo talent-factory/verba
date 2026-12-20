@@ -33,12 +33,15 @@ jobs:
   prepare:
     name: Check version and create draft release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Tag must match the app version
         id: version
@@ -68,8 +71,13 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists already (re-run); the build jobs replace its files."
+          if draft="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null)"; then
+            # A re-run may replace the files of a draft, never those of a published release.
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $TAG is already published; its DMGs are not replaced. Bump the version for a new release."
+              exit 1
+            fi
+            echo "Draft release $TAG exists already (re-run); the build jobs replace its files."
           else
             gh release create "$TAG" --draft --verify-tag \
               --title "Verba for macOS $VERSION" \
@@ -88,13 +96,37 @@ jobs:
           - runner: macos-15-intel
             arch: x64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: write
     env:
       # About panel: "Signed and notarized by Apple." instead of the source-build note.
       VERBA_DISTRIBUTION: release
     steps:
+      # No token in .git/config while npm lifecycle scripts run next to the
+      # signing certificate; the upload step passes its own GH_TOKEN.
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Required secrets are set
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          # Without the APPLE_API_* values Tauri only warns and skips notarization.
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is not set (see docs/macos/release.md)."
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - uses: actions/setup-node@v5
         with:
@@ -172,14 +204,18 @@ jobs:
             ls -l apps/macos/src-tauri/target/release/bundle/dmg/ || true
             exit 1
           fi
+          # `|| true`: on a rejection notarytool may exit non-zero, and the log
+          # below is the only diagnosis there is.
           result="$(xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
-            --issuer "$APPLE_API_ISSUER" --wait --output-format json)"
+            --issuer "$APPLE_API_ISSUER" --wait --output-format json)" || true
           echo "$result"
-          status="$(jq -r .status <<< "$result")"
+          status="$(jq -r '.status // empty' <<< "$result" 2>/dev/null || true)"
           if [ "$status" != "Accepted" ]; then
-            id="$(jq -r .id <<< "$result")"
-            echo "::error::Notarization of the DMG ended with status $status."
-            xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
+            id="$(jq -r '.id // empty' <<< "$result" 2>/dev/null || true)"
+            echo "::error::Notarization of the DMG ended with status '${status:-none}'."
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
+            fi
             exit 1
           fi
           xcrun stapler staple "$dmg"
@@ -206,4 +242,4 @@ jobs:
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/verba-signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/certificate.p12"

@@ -49,7 +49,9 @@ function render(): void {
 		}
 		if (row.restartNeeded) {
 			const restart = el('button', 'primary', t('welcome.restart')) as HTMLButtonElement;
-			restart.addEventListener('click', () => { void invoke('welcome_restart'); });
+			restart.addEventListener('click', () => {
+				invoke('welcome_restart').catch((err) => console.warn('[Verba] welcome: restart failed:', err));
+			});
 			actions.append(restart);
 		}
 		if (actions.childElementCount > 0) { box.append(actions); }
@@ -70,7 +72,7 @@ async function refresh(): Promise<void> {
 }
 
 function close(): void {
-	void invoke('welcome_close');
+	invoke('welcome_close').catch((err) => console.warn('[Verba] welcome: close failed:', err));
 }
 
 document.addEventListener('keydown', (e) => {

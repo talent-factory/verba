@@ -694,7 +694,9 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         Some(MenuAction::CancelModelDownload) => crate::models::cancel_download(),
         Some(MenuAction::OpenUpdate) => crate::updates::open_release_page(app),
-        Some(MenuAction::OpenWelcome) => crate::welcome::open_window(app),
+        Some(MenuAction::OpenWelcome) => {
+            crate::welcome::open_window(app);
+        }
         Some(MenuAction::ToggleSaveAudio) => {
             let next = !read_config_bool(SAVE_AUDIO_KEY, false);
             write_or_notify(app, SAVE_AUDIO_KEY, serde_json::Value::Bool(next));
@@ -1117,6 +1119,8 @@ mod tests {
 
     #[test]
     fn returns_none_for_unknown_or_malformed_ids() {
+        assert_eq!(parse_menu_id(crate::updates::MENU_ID), Some(MenuAction::OpenUpdate));
+        assert_eq!(parse_menu_id(crate::welcome::MENU_ID), Some(MenuAction::OpenWelcome));
         assert_eq!(parse_menu_id("bogus"), None);
         // `set:` with no value separator is malformed and ignored.
         assert_eq!(parse_menu_id("set:novalue"), None);

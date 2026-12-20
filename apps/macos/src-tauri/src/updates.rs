@@ -16,7 +16,7 @@
 //! app version, nothing else. Any failure (offline, rate limit, bad JSON) is
 //! logged once per check and ignored.
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use tauri::AppHandle;
@@ -26,12 +26,16 @@ pub const MENU_ID: &str = "update:open";
 /// Config key that switches the check off.
 pub const CONFIG_KEY: &str = "updates.check";
 
-const RELEASES_URL: &str = "https://api.github.com/repos/talent-factory/verba/releases?per_page=50";
+const RELEASES_URL: &str = "https://api.github.com/repos/talent-factory/verba/releases?per_page=100";
 /// Only pages under this prefix are ever opened (the API's `html_url`).
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/talent-factory/verba/releases/";
 const TAG_PREFIX: &str = "macos-v";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// The thread wakes this often and compares wall-clock time: a plain 24 h
+/// sleep does not advance while the Mac sleeps, so a laptop that sleeps every
+/// night would check only every few days.
+const WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// One entry of GitHub's release list (only the fields used here).
@@ -63,10 +67,18 @@ pub fn available() -> Option<Available> {
 
 /// `major.minor.patch` (no pre-release or build suffix) → tuple.
 fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
+    // Digits only: `u64::from_str` would also take a leading `+`.
+    let number = |p: Option<&str>| -> Option<u64> {
+        let p = p?;
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse().ok()
+    };
     let mut parts = s.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
+    let major = number(parts.next())?;
+    let minor = number(parts.next())?;
+    let patch = number(parts.next())?;
     if parts.next().is_some() {
         return None;
     }
@@ -112,7 +124,15 @@ async fn fetch_releases() -> Result<Vec<Release>, String> {
         .map_err(|e| e.to_string())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("HTTP {status}"));
+        // A 403/429 is usually GitHub's rate limit (60 requests/h per IP).
+        let header = |name: &str| {
+            response.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("?").to_string()
+        };
+        return Err(format!(
+            "HTTP {status} (rate limit remaining {}, reset {})",
+            header("x-ratelimit-remaining"),
+            header("x-ratelimit-reset")
+        ));
     }
     response.json::<Vec<Release>>().await.map_err(|e| e.to_string())
 }
@@ -131,6 +151,11 @@ fn check_once(app: &AppHandle) {
             return;
         }
     };
+    if !releases.iter().any(|r| r.tag_name.starts_with(TAG_PREFIX)) {
+        // Either no macOS release yet, or more than a page of other releases
+        // since the last one; the notice cannot appear then.
+        eprintln!("[Verba] update check: no {TAG_PREFIX}* release among the {} newest releases", releases.len());
+    }
     let found = newest_update(&releases, crate::about::VERSION);
     let notify = {
         let mut notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,15 +183,32 @@ fn set_available(app: &AppHandle, found: Option<Available>) {
     }
 }
 
+/// Whether a check is due: never ran, a day has passed, or the clock went
+/// backwards (then a check is cheaper than waiting for the old time again).
+fn check_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    match last {
+        None => true,
+        Some(last) => now.duration_since(last).map_or(true, |elapsed| elapsed >= CHECK_INTERVAL),
+    }
+}
+
 /// Starts the background check (first after a short delay, then daily).
 pub fn start(app: AppHandle) {
     std::thread::Builder::new()
         .name("verba-update-check".into())
         .spawn(move || {
             std::thread::sleep(FIRST_CHECK_DELAY);
+            let mut last: Option<SystemTime> = None;
             loop {
-                check_once(&app);
-                std::thread::sleep(CHECK_INTERVAL);
+                let now = SystemTime::now();
+                if check_due(last, now) {
+                    last = Some(now);
+                    // A panic (e.g. in the menu rebuild) must not end the checks for the session.
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_once(&app))).is_err() {
+                        eprintln!("[Verba] update check panicked; trying again at the next check");
+                    }
+                }
+                std::thread::sleep(WAKE_INTERVAL);
             }
         })
         .map(|_| ())
@@ -204,6 +246,9 @@ mod tests {
         assert_eq!(parse_version("1.2.3.4"), None);
         assert_eq!(parse_version("1.2.3-rc.1"), None);
         assert_eq!(parse_version("v1.2.3"), None);
+        assert_eq!(parse_version("+1.2.3"), None);
+        assert_eq!(parse_version("1.+2.3"), None);
+        assert_eq!(parse_version("1..3"), None);
         assert_eq!(parse_version(""), None);
     }
 
@@ -263,6 +308,15 @@ mod tests {
         assert!(!should_notify(&a, &Some("1.1.0".into())));
         assert!(should_notify(&a, &Some("1.0.5".into())));
         assert!(!should_notify(&None, &None));
+    }
+
+    #[test]
+    fn a_check_is_due_after_a_day_of_wall_clock_time() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(check_due(None, t0), "first check");
+        assert!(!check_due(Some(t0), t0 + Duration::from_secs(3600)));
+        assert!(check_due(Some(t0), t0 + CHECK_INTERVAL), "a day later, also after sleep");
+        assert!(check_due(Some(t0), t0 - Duration::from_secs(60)), "clock went backwards");
     }
 
     #[test]

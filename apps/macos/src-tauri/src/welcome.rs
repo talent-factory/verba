@@ -3,8 +3,11 @@
 //! and again from the tray.
 //!
 //! Shown automatically only when the marker file `welcome-shown` is missing in
-//! the app data dir; the marker is written when the window is shown, so a
-//! crash or quit while it is open does not bring it back on every launch.
+//! the app data dir; the marker is written once the window is shown (not when
+//! it could not be created), so a crash or quit while it is open does not
+//! bring it back on every launch. Users of an earlier build have no marker and
+//! see it once after updating — intended, the permissions change with the
+//! signature anyway.
 //!
 //! The window never triggers a system prompt (VERBA-36 rule): it shows the
 //! passive grant status from `permissions::check()` and offers deep links to
@@ -78,8 +81,7 @@ fn write_marker(path: &Path) {
 /// Called once at startup: opens the window on the first launch.
 pub fn show_on_first_launch(app: &AppHandle) {
     let marker = marker_path(app);
-    if first_launch(marker.as_deref()) {
-        open_window(app);
+    if first_launch(marker.as_deref()) && open_window(app) {
         if let Some(path) = marker {
             write_marker(&path);
         }
@@ -92,8 +94,9 @@ fn next_target(current: Option<i32>, frontmost: Option<i32>) -> Option<i32> {
     frontmost.or(current)
 }
 
-/// Opens (creating on first use) and focuses the window.
-pub(crate) fn open_window(app: &AppHandle) {
+/// Opens (creating on first use) and focuses the window. Returns whether it
+/// is on screen.
+pub(crate) fn open_window(app: &AppHandle) -> bool {
     let frontmost = crate::focus::frontmost_app_pid();
     {
         let mut target = TARGET.lock().unwrap_or_else(|e| e.into_inner());
@@ -113,21 +116,27 @@ pub(crate) fn open_window(app: &AppHandle) {
             Ok(w) => w,
             Err(e) => {
                 eprintln!("[Verba] welcome: could not create window: {e}");
-                return;
+                return false;
             }
         },
     };
     let _ = window.set_title(&title);
     let _ = window.center();
-    let _ = window.show();
-    let _ = window.set_focus();
+    if let Err(e) = window.show() {
+        eprintln!("[Verba] welcome: could not show window: {e}");
+        return false;
+    }
+    if let Err(e) = window.set_focus() {
+        eprintln!("[Verba] welcome: could not focus window: {e}");
+    }
     let _ = app.emit_to(WINDOW, EVENT_OPENED, ());
+    true
 }
 
 /// Hands focus back (see module docs), then hides the window.
 pub(crate) async fn close_window(app: AppHandle) {
     let target = TARGET.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let other = crate::focus::other_verba_window_focused(&app, &[WINDOW]) || crate::about::panel_open();
         let in_front = crate::focus::frontmost_app_pid();
         if let (Some(pid), None, false) = (target, in_front, other) {
@@ -142,6 +151,9 @@ pub(crate) async fn close_window(app: AppHandle) {
         }
     })
     .await;
+    if let Err(e) = result {
+        eprintln!("[Verba] welcome: closing the window failed: {e}");
+    }
 }
 
 /// Current grants (passive checks only, never a system prompt).

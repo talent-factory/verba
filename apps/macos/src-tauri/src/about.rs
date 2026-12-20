@@ -718,6 +718,13 @@ mod tests {
     }
 
     #[test]
+    fn the_release_workflow_builds_the_release_distribution() {
+        // Without it the notarized DMG would call itself a source build.
+        let workflow = include_str!("../../../../.github/workflows/macos-release.yml");
+        assert!(workflow.contains("VERBA_DISTRIBUTION: release"));
+    }
+
+    #[test]
     fn only_the_release_build_claims_notarization() {
         assert_eq!(build_note_key("release"), "about.buildNoteRelease");
         assert_eq!(build_note_key("source"), "about.buildNote");

@@ -15,6 +15,8 @@ This page is for maintainers. Users install from the DMG as described in [Instal
     - checks Gatekeeper acceptance (`spctl`, `stapler validate`) and uploads each DMG with its `.sha256` file to the draft release.
 4. Review the draft on GitHub, add release notes and publish it. Only published releases count for the in-app update notice.
 
+A re-run of the workflow for the same tag replaces the files of a **draft** release; once the release is published, the workflow refuses to touch it — bump the version instead. Missing secrets stop the build job right at the start, naming each one.
+
 The About panel of these builds says "Signed and notarized by Apple." (the workflow sets `VERBA_DISTRIBUTION=release`); every other build keeps the "built from source" note.
 
 The in-app update notice looks only at published releases whose tag starts with `macos-v` (drafts, prereleases and the VS Code extension's releases are ignored), so the tag prefix matters.

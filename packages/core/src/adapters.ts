@@ -23,6 +23,33 @@ export interface SecretStore {
 }
 
 /**
+ * Deletes a rejected API key (401) — but only if the store still holds the key
+ * the failed request was sent with. Another writer (a key window, "Manage API
+ * Keys") may have replaced it while the request was in flight; deleting then
+ * would remove the new, valid key. If the store cannot be read, the key is
+ * deleted as before (a rejected key must not survive); delete errors propagate.
+ *
+ * @returns `true` if the key was deleted, `false` if it had changed meanwhile.
+ */
+export async function deleteApiKeyIfUnchanged(
+	store: SecretStore,
+	storageKey: string,
+	usedKey: string,
+): Promise<boolean> {
+	let current: string | undefined;
+	try {
+		current = await store.get(storageKey);
+	} catch {
+		current = usedKey;
+	}
+	if (current !== usedKey) {
+		return false;
+	}
+	await store.delete(storageKey);
+	return true;
+}
+
+/**
  * Surfaces short, user-facing messages without coupling the core to a specific
  * UI toolkit. In VS Code this maps to `vscode.window.show*Message`; on other
  * hosts to a toast/notification. All methods are best-effort and must never

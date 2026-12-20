@@ -24,6 +24,8 @@ Your Deepgram and Anthropic API keys are **not** stored in `config.json`. They l
 
 For the bundled `Verba.app`, store them in the Keychain: launch the app and dictate once — when no key is found, Verba prompts for the Deepgram key (transcription) and then the Anthropic key (cleanup), and saves each to the Keychain. This persists across restarts and is the recommended, secure path.
 
+To check, replace or delete a stored key later, use the tray entry **API-Keys verwalten…** — see [API keys](usage.md#api-keys).
+
 !!! warning "`Verba.app` does not read `~/.zshrc`"
     A `.app` launched from Finder / Spotlight / Dock is started by `launchd`, not a shell, so it never sources `~/.zshrc` (or `~/.zprofile`). Environment-variable keys — `VERBA_ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY` and `VERBA_DEEPGRAM_API_KEY` / `DEEPGRAM_API_KEY` — therefore only resolve when Verba is launched **from a terminal** (e.g. `just macos-dev`). This is standard macOS behaviour, not a Verba bug — so a `.app` that "ignores" your shell keys is expected; use the Keychain instead.
 

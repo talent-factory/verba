@@ -83,13 +83,14 @@ suite('CleanupService', () => {
 	let secretStorage: ReturnType<typeof createFakeSecretStorage>;
 	let fakeClient: ReturnType<typeof createFakeAnthropicClient>;
 	let promptApiKeyStub: sinon.SinonStub;
+	let createClientStub: sinon.SinonStub;
 
 	setup(() => {
 		secretStorage = createFakeSecretStorage();
 		fakeClient = createFakeAnthropicClient();
 		service = new CleanupService(secretStorage as any);
 		// Inject the fake client to avoid real API calls
-		(service as any)._client = fakeClient;
+		createClientStub = sinon.stub(service as any, 'createClient').returns(fakeClient);
 		// Stub the prompt method to control API key flow
 		promptApiKeyStub = sinon.stub(service as any, 'promptForApiKey');
 	});
@@ -125,6 +126,17 @@ suite('CleanupService', () => {
 			const client = (withOptions as any).getClient('resolved-key');
 
 			assert.strictEqual(client.apiKey, 'resolved-key');
+		});
+
+		test('the client is reused for the same key and rebuilt for a changed key', () => {
+			const svc = new CleanupService(secretStorage as any);
+
+			const first = (svc as any).getClient('old-key');
+			assert.strictEqual((svc as any).getClient('old-key'), first, 'same key: cached client');
+
+			const second = (svc as any).getClient('new-key');
+			assert.notStrictEqual(second, first);
+			assert.strictEqual(second.apiKey, 'new-key');
 		});
 	});
 
@@ -288,7 +300,7 @@ suite('CleanupService', () => {
 		test('calls notifier.warn when falling back to raw input on empty response', async () => {
 			const notifier = { warn: sinon.stub() };
 			const notifiedService = new CleanupService(secretStorage as any, notifier);
-			(notifiedService as any)._client = fakeClient;
+			sinon.stub(notifiedService as any, 'createClient').returns(fakeClient);
 			secretStorage.get.resolves('sk-ant-test-key');
 			fakeClient.messages.create.resolves({
 				content: [{ type: 'text', text: '' }],
@@ -414,7 +426,23 @@ suite('CleanupService', () => {
 			assert.strictEqual((service as any)._client, null, 'client should be cleared after 401');
 		});
 
-		test('recovers after 401 by prompting for new key on next call', async () => {
+		test('a 401 does not delete a key that was replaced while the request ran (VERBA-64)', async () => {
+		// The request was sent with the old key; the key window stored a new one
+		// before the 401 arrived — the new key must survive.
+		secretStorage.get.onFirstCall().resolves('sk-ant-old-key');
+		secretStorage.get.resolves('sk-ant-new-key');
+		const authError = new Error('Invalid API key');
+		(authError as any).status = 401;
+		fakeClient.messages.create.rejects(authError);
+
+		await assert.rejects(
+			() => service.process('test'),
+			(err: Error) => /new key has been saved since/.test(err.message) && (err as any).status === 401
+		);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('recovers after 401 by prompting for new key on next call', async () => {
 			// First call: stored key → 401 → key deleted, client nulled
 			secretStorage.get.resolves('sk-ant-bad-key');
 			const authError = new Error('Invalid API key');
@@ -434,7 +462,7 @@ suite('CleanupService', () => {
 			newFakeClient.messages.create.resolves({
 				content: [{ type: 'text', text: 'recovered text' }],
 			});
-			(service as any)._client = newFakeClient;
+			createClientStub.returns(newFakeClient);
 
 			const result = await service.process('recovery test');
 

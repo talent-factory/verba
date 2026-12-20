@@ -57,6 +57,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Kosten: Session $x · Monat $y** | Info line (not clickable): estimated API costs since Verba started and in the current calendar month, updated after every dictation — see [Costs](#costs) |
 | **Kostenübersicht…** | Opens the cost overview: one card per model, a Session/Monat switch, the total and "Zurücksetzen…" |
+| **API-Keys verwalten…** | Shows the Deepgram and Anthropic keys masked, and lets you replace or delete them — see [API keys](#api-keys) |
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
 | **Über Verba…** | Shows the macOS About panel: version and build stamp, e.g. "Version 1.0.0 (b44819c, 2026-12-20)", a note that the app was built from source and is not notarized by Apple, and a link to the repository. Close it with the red button or ⌘W; focus then goes back to the app you were working in (see below) |
@@ -138,6 +139,17 @@ Verba records what each dictation costs with your own API keys: Deepgram by the 
 - **Zurücksetzen…** deletes all recorded costs (this session and all months) after a confirmation.
 - Close the window with Esc or the red button; the app you were working in gets focus back (unless another Verba window has keyboard focus or the About panel is open; a Verba window merely left open behind other apps does not count). Nothing is pasted from this window.
 - The records are stored for six months in `~/Library/Application Support/ch.talent-factory.verba/store.json`. If that file is ever corrupt, Verba moves it aside to `store.json.corrupt-<timestamp>`, notifies you and starts a fresh record instead of silently discarding it.
+
+## API keys
+
+**API-Keys verwalten…** in the tray opens a window with one card per key — Deepgram (transcription) and Anthropic (cleanup):
+
+- **Status:** whether a key is stored in the Keychain, shown masked (first and last four characters; a short key only as `••••`), or that the Keychain could not be read. The full key is never shown, and Verba never logs it.
+- **Environment override:** if `VERBA_DEEPGRAM_API_KEY` / `DEEPGRAM_API_KEY` (or the Anthropic counterparts) is set — only when Verba was started from a terminal — the card says so: that value wins, and a Keychain change takes effect only without the variable.
+- **Replace:** paste a new key and press **Speichern** (or Enter). It goes straight to the Keychain and the field is cleared; the next dictation uses it.
+- **Delete:** **Löschen…** removes the key from the Keychain after a confirmation; the next dictation asks for it again.
+- A running `verba-mcp` (`mcp.autoStart`) reads the keys once at launch: it picks up a change only after Verba restarts.
+- Close the window with Esc or the red button; the app you were working in gets focus back, as with the cost overview.
 
 ## The HUD
 

@@ -20,6 +20,7 @@ pub mod history;
 mod history_cmd;
 mod http;
 mod i18n;
+mod keys;
 mod hud;
 mod mcp_host;
 mod menu;
@@ -117,6 +118,14 @@ pub fn run() {
                     tauri::async_runtime::spawn(costs::close_window(app));
                 }
             }
+            // Same for the API key window (VERBA-64).
+            if window.label() == keys::WINDOW {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(keys::close_window(app));
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             i18n::ui_language,
@@ -134,6 +143,10 @@ pub fn run() {
             focus::restore_focus,
             grepai::grepai_search,
             heartbeat::set_dictation_active,
+            keys::keys_status,
+            keys::keys_set,
+            keys::keys_delete,
+            keys::keys_close,
             history_cmd::frontmost_app_info,
             history_cmd::history_insert,
             history_cmd::history_search,

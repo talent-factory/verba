@@ -143,6 +143,8 @@ pub fn ui_language(app: tauri::AppHandle) -> &'static str {
         use tauri::Emitter;
         let _ = app.emit("config:changed", ());
     }
+    // (A menu rebuild that notices the change first emits `config:changed`
+    // itself, see `menu::build_settings_menu`.)
     current().code()
 }
 

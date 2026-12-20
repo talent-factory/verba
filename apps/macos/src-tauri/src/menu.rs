@@ -182,9 +182,14 @@ fn submenu(app: &AppHandle, title: &str, items: &[CheckMenuItem<Wry>]) -> Result
 
 /// Builds the full tray menu, with checkmarks reflecting the current config.
 pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
-    // Every rebuild (startup, tray write, reload, permission poll) re-reads
-    // `uiLanguage`, so a change applies to the menu at once (VERBA-50).
-    crate::i18n::refresh();
+    // Every rebuild (startup, tray write, reload, permission/config poll, cost
+    // publish) re-reads `uiLanguage`, so a change applies to the menu at once
+    // (VERBA-50). Whichever rebuild notices it also tells the WebViews, so
+    // tooltip, HUD, notifications and windows follow (else they'd keep the old
+    // language: later rebuilds and `ui_language` see no change any more).
+    if crate::i18n::refresh() {
+        let _ = app.emit("config:changed", ());
+    }
     let t = check_items(app, "transcription.language", "multi", TRANSCRIPTION_LANGS)?;
     let c = check_items(app, "language", "auto", CLEANUP_LANGS)?;
     let p = check_items(app, "transcription.provider", "deepgram", PROVIDERS)?;

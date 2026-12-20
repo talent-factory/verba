@@ -58,7 +58,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Konfiguration öffnen…** | Opens `~/.config/verba/config.json` in your default editor (creating it if it doesn't exist) |
 | **Konfiguration neu laden** | Reloads the config file and re-applies it live, without restarting the app |
 | **Über Verba…** | Shows the macOS About panel: version and build stamp, e.g. "Version 1.0.0 (b44819c, 2026-12-20)", a note that the app was built from source and is not notarized by Apple, and a link to the repository. Close it with the red button or ⌘W; focus then goes back to the app you were working in (see below) |
-| **Quit Verba** | Quits the app |
+| **Verba beenden** | Quits the app |
 
 **Version and build stamp.** The stamp is the short Git commit the app was built from and the build date (UTC). `+dirty` after the commit means the build contained uncommitted changes to tracked files; `unknown` means it was built without Git (e.g. from a source tarball). `just macos-build` recomputes the stamp on every build; a `just macos-dev` binary only updates it on a new commit or `git add`, so its date and `+dirty` can be stale. To set it explicitly, build with `VERBA_BUILD_COMMIT` / `VERBA_BUILD_DATE` in the environment. The same line is printed to stderr at startup (`[Verba] Verba 1.0.0 (…)`). Quote it when reporting a bug.
 

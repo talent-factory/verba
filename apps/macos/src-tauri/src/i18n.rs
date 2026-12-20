@@ -185,7 +185,12 @@ mod tests {
         // Scans the Rust sources for `tr("…")` / `tr_with("…"`
         // so a typo in a key can't ship as a raw key in the tray.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let re_calls = ["tr(\"", "tr_with(\""];
+        // `tr(`/`tr_with(` calls plus every literal with a table prefix, which
+        // also covers keys picked by `match`/`if` and `Label::Key(…)`. (`history.` and `store.`
+        // are left to the calls: they also name config keys and files, e.g. `store.json`.)
+        let re_calls = [
+            "tr(\"", "tr_with(\"", "\"menu.", "\"perm.", "\"refusal.", "\"window.",
+        ];
         let mut checked = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -200,10 +205,12 @@ mod tests {
                     if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
-                    let rest = &src[i + call.len()..];
+                    // A prefix pattern keeps its prefix as part of the key.
+                    let start = if call.starts_with('"') { i + 1 } else { i + call.len() };
+                    let rest = &src[start..];
                     let key = &rest[..rest.find('"').unwrap()];
                     // Only literal keys (`menu.quit`); comments like `tr("…")` are skipped.
-                    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
+                    if key.is_empty() || key.ends_with('.') || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
                         continue;
                     }
                     assert!(de().contains_key(key), "{}: unknown text key {key:?}", path.display());

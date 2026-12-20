@@ -89,7 +89,15 @@ function render(): void {
 	for (const s of keys) { content.append(card(s)); }
 }
 
-async function load(): Promise<void> {
+let loading: Promise<void> | null = null;
+
+/** Single-flight: `keys:opened` and the first focus may both ask at once. */
+function load(): Promise<void> {
+	loading ??= loadOnce().finally(() => { loading = null; });
+	return loading;
+}
+
+async function loadOnce(): Promise<void> {
 	try {
 		const value = await invoke<unknown>('keys_status');
 		if (isKeyStatusList(value)) {
@@ -166,6 +174,14 @@ void listen('config:changed', () => {
 	});
 });
 
+// The window is created hidden at app start: no Keychain read until the user
+// opens it (`keys:opened`), otherwise every launch could trigger Keychain
+// prompts. Fallback for an open that beat this script's listener: load on the
+// first focus if nothing was loaded yet.
+window.addEventListener('focus', () => {
+	if (keys === null && loadError === null) { void load(); }
+});
+
 applyStaticTexts();
 render();
-void syncUiLanguage(invoke).then(() => { applyStaticTexts(); return load(); });
+void syncUiLanguage(invoke).then(() => { applyStaticTexts(); render(); });

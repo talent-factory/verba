@@ -8,7 +8,7 @@
  * app, or a mobile host.
  */
 
-import { SecretStore, AudioBytesReader } from './adapters';
+import { SecretStore, AudioBytesReader, deleteApiKeyIfUnchanged } from './adapters';
 import { TranscriptionBackend, TranscriptionResult, validateTranscript } from './transcription';
 
 /** Keychain/secret-store key the Deepgram API key is persisted under. */
@@ -21,6 +21,10 @@ export const API_KEY_STORAGE_KEY = 'verba.deepgramApiKey';
  */
 export const INVALID_DEEPGRAM_API_KEY_MESSAGE =
 	'Invalid Deepgram API key. It has been removed — you will be prompted again on next use.';
+
+/** A 401 for a key that was replaced while the request ran: the new key is kept. */
+export const REPLACED_DEEPGRAM_API_KEY_MESSAGE =
+	'The Deepgram API key used for this dictation was rejected. A new key has been saved since — please try again.';
 
 // Lazy-load @deepgram/sdk so the module can be imported in environments that
 // resolve the SDK differently (and to mirror the pattern used elsewhere).
@@ -170,8 +174,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 		} catch (err: unknown) {
 			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403)) {
 				this._client = null;
-				await this.secretStorage.delete(API_KEY_STORAGE_KEY);
-				throw new Error(INVALID_DEEPGRAM_API_KEY_MESSAGE);
+				const deleted = await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey);
+				throw new Error(deleted ? INVALID_DEEPGRAM_API_KEY_MESSAGE : REPLACED_DEEPGRAM_API_KEY_MESSAGE);
 			}
 			const detail = err instanceof Error ? err.message : String(err);
 			throw new Error(`Transcription failed: ${detail}`);

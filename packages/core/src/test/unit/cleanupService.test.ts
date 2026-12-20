@@ -382,7 +382,23 @@ suite('CleanupService', () => {
 			assert.strictEqual((service as any)._client, null, 'client should be cleared after 401');
 		});
 
-		test('recovers after 401 by prompting for new key on next call', async () => {
+		test('a 401 does not delete a key that was replaced while the request ran (VERBA-64)', async () => {
+		// The request was sent with the old key; the key window stored a new one
+		// before the 401 arrived — the new key must survive.
+		secretStorage.get.onFirstCall().resolves('sk-ant-old-key');
+		secretStorage.get.resolves('sk-ant-new-key');
+		const authError = new Error('Invalid API key');
+		(authError as any).status = 401;
+		fakeClient.messages.create.rejects(authError);
+
+		await assert.rejects(
+			() => service.process('test'),
+			(err: Error) => /new key has been saved since/.test(err.message) && (err as any).status === 401
+		);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('recovers after 401 by prompting for new key on next call', async () => {
 			// First call: stored key → 401 → key deleted, client nulled
 			secretStorage.get.resolves('sk-ant-bad-key');
 			const authError = new Error('Invalid API key');

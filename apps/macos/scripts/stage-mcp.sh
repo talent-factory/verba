@@ -27,7 +27,10 @@ identity="${2:-}"
 # (24 "Krypton", maintenance until 2028-04). Raise it when 24 reaches end of life
 # and keep in step: `engines` in packages/mcp/package.json (and its copy in
 # package-lock.json), docs/mcp-server.md, docs/macos/installation.md, the
-# macos-build comment in justfile.
+# macos-build comment in justfile, and MIN_NODE_MAJOR in
+# apps/macos/src-tauri/src/mcp_host.rs (the app's own start check, still 20).
+# Only the major is checked, not the patch level: keep the build machine's Node
+# on the latest release of its line.
 # Up to Node 26 only even majors became LTS; odd ones (25) ended after about
 # eight months. From Node 27 on every major becomes LTS (nodejs.org, "Evolving
 # the Node.js Release Schedule"), so the odd-line check stops at 27.
@@ -57,6 +60,13 @@ if ! file -b "$src" | grep -q 'Mach-O'; then
   exit 1
 fi
 version="$("$src" --version)"
+# Releases only: an alpha, rc or nightly (v27.0.0-alpha.1) has no security
+# support and would otherwise pass as its major.
+if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: $src is Node $version, not a release version; the bundled verba-mcp needs an LTS Node >= $min_major." >&2
+  echo "       Install one, or set VERBA_MCP_NODE to its binary (with mise: VERBA_MCP_NODE=\"\$(mise where node@$min_major)/bin/node\")." >&2
+  exit 1
+fi
 major="${version#v}"
 major="${major%%.*}"
 if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$min_major" ]; then

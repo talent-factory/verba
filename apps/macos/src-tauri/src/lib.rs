@@ -1,5 +1,9 @@
+mod about;
 mod activation;
 mod audio;
+// Used by build.rs (via #[path]); compiled here only for its tests.
+#[cfg(test)]
+mod build_stamp;
 mod cancel;
 mod config;
 mod deliver;
@@ -142,6 +146,7 @@ pub fn run() {
             tray::set_tray_state,
         ])
         .setup(|app| {
+            eprintln!("[Verba] {}", about::current_version_line());
             // Menu-bar-only app: no Dock icon (macOS "accessory" activation).
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

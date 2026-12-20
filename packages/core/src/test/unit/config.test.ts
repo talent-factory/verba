@@ -124,7 +124,14 @@ suite('resolveConfig', () => {
 		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, '7');
 		assert.strictEqual(resolve({ cleanup: { provider: ' local ' } }).cleanupProvider, 'local');
 		assert.strictEqual(resolve({ cleanup: {} }).cleanupProvider, 'claude');
-		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, 'qwen3:4b-instruct');
+		// The flat form or a non-object section is no `claude` either.
+		for (const cleanup of ['local', null, ['local'], 7]) {
+			assert.strictEqual(cleanupProviderKind(resolve({ cleanup }).cleanupProvider), undefined, JSON.stringify(cleanup));
+		}
+		// An invalid model name is kept (the error names it), only a missing one is the default.
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupLocalModel, 'qwen3:4b-instruct');
+		assert.strictEqual(resolve({ cleanup: { localModel: ['llama3.2'] } }).cleanupLocalModel, '["llama3.2"]');
+		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, '""');
 	});
 
 	test('coerces wrong-typed fields to defaults', () => {

@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::config::{
-    config_path, config_write_blocked, ensure_config_exists_at, read_config_bool, read_config_value,
-    read_template_choices, write_config_key, WriteRefusal,
+    config_path, config_write_blocked, ensure_config_exists_at, read_config_bool,
+    read_config_setting, read_config_value, read_template_choices, write_config_key,
+    StringSetting, WriteRefusal,
 };
 use crate::i18n::{tr, tr_with};
 use crate::permissions::{self, NoticeItem, PermissionState};
@@ -169,7 +170,8 @@ const DEFAULT_CLEANUP_LOCAL_MODEL: &str = "qwen3:4b-instruct";
 /// the model is chosen in config.json). While the local cleanup is selected
 /// the title itself says it is the simplified one — the persistent hint.
 fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
-    let items = check_items(app, CLEANUP_PROVIDER_KEY, "claude", CLEANUP_PROVIDERS)?;
+    let current = cleanup_provider_shown(&read_config_setting(CLEANUP_PROVIDER_KEY));
+    let items = check_items_for(app, CLEANUP_PROVIDER_KEY, &current, CLEANUP_PROVIDERS)?;
     let model = read_config_value(CLEANUP_LOCAL_MODEL_KEY, DEFAULT_CLEANUP_LOCAL_MODEL);
     let sep = PredefinedMenuItem::separator(app)?;
     let info = MenuItem::with_id(
@@ -182,13 +184,25 @@ fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Erro
     let mut refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
     refs.push(&sep);
     refs.push(&info);
-    // Trimmed like core does, so the tray agrees with the frontend on " local ".
-    let title = if read_config_value(CLEANUP_PROVIDER_KEY, "claude").trim() == "local" {
-        tr("menu.cleanupProviderLocalActive")
-    } else {
-        tr("menu.cleanupProvider")
+    let title = match current.as_str() {
+        "local" => tr("menu.cleanupProviderLocalActive"),
+        "claude" => tr("menu.cleanupProvider"),
+        // Refused by the frontend (cleanup skipped): no checkmark, say why.
+        _ => tr("menu.cleanupProviderInvalid"),
     };
     Submenu::with_items(app, title, true, &refs)
+}
+
+/// The cleanup provider as the frontend resolves it (core `resolveConfig`):
+/// missing = `claude`, a string trimmed, anything else invalid (`""`, which
+/// matches no entry). A malformed file reads as missing here, while the
+/// frontend keeps its last choice; the config warning entry covers that case.
+fn cleanup_provider_shown(setting: &StringSetting) -> String {
+    match setting {
+        StringSetting::Missing => "claude".to_string(),
+        StringSetting::Str(s) => s.trim().to_string(),
+        StringSetting::Invalid => String::new(),
+    }
 }
 
 /// `transcription.localModel` in `@verba/core`'s config schema (VERBA-17).
@@ -271,7 +285,16 @@ fn check_items(
     default: &str,
     opts: &[(Label, &str, bool)],
 ) -> Result<Vec<CheckMenuItem<Wry>>, tauri::Error> {
-    let current = read_config_value(key, default);
+    check_items_for(app, key, &read_config_value(key, default), opts)
+}
+
+/// Like [`check_items`], with the current value given (none matches → no checkmark).
+fn check_items_for(
+    app: &AppHandle,
+    key: &str,
+    current: &str,
+    opts: &[(Label, &str, bool)],
+) -> Result<Vec<CheckMenuItem<Wry>>, tauri::Error> {
     opts.iter()
         .map(|(label, value, enabled)| {
             CheckMenuItem::with_id(
@@ -682,6 +705,16 @@ mod tests {
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_OPEN), Some(MenuAction::OpenCosts));
         // The disabled info line never triggers an action.
         assert_eq!(parse_menu_id(crate::costs::MENU_ID_INFO), None);
+    }
+
+    #[test]
+    fn the_tray_shows_the_cleanup_provider_like_the_frontend_resolves_it() {
+        assert_eq!(cleanup_provider_shown(&StringSetting::Missing), "claude");
+        assert_eq!(cleanup_provider_shown(&StringSetting::Str(" local ".into())), "local");
+        assert_eq!(cleanup_provider_shown(&StringSetting::Str("lokal".into())), "lokal");
+        // Invalid matches no entry: no checkmark on Claude for a value the frontend refuses.
+        let shown = cleanup_provider_shown(&StringSetting::Invalid);
+        assert!(CLEANUP_PROVIDERS.iter().all(|(_, v, _)| *v != shown));
     }
 
     #[test]

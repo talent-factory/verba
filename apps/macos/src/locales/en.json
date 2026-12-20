@@ -225,6 +225,7 @@
   "error.cleanupOfflineLocalFailed": "Claude is unreachable ({error}), and the local cleanup failed too: {local}",
   "menu.cleanupProvider": "Cleanup",
   "menu.cleanupProviderLocalActive": "Cleanup: local (simplified)",
+  "menu.cleanupProviderInvalid": "Cleanup: ⚠ invalid in config.json (skipped)",
   "menu.cleanupLocal": "Local – Ollama (simplified)",
   "menu.cleanupLocalModel": "Model: {model} (in config.json: cleanup.localModel)",
   "tray.localCleanupHint": "Only the simplified local cleanup is active"

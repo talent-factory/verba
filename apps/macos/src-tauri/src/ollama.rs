@@ -185,6 +185,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_running_but_silent_ollama_is_slow_not_unreachable() {
+        // Accepts the connection, never answers: Ollama loading a cold model.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _hold = std::thread::spawn(move || {
+            let conn = listener.accept();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(Duration::from_millis(200))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let err = client
+            .get(format!("http://{addr}/api/tags"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!is_unreachable(&err), "{err}");
+        let msg = send_error(&err, Endpoint::Tags);
+        assert!(!msg.starts_with(OLLAMA_UNREACHABLE), "{msg}");
+        assert!(msg.contains("did not answer"), "{msg}");
+    }
+
+    #[tokio::test]
     async fn a_closed_port_counts_as_unreachable() {
         // Port 9 (discard) is closed on a normal Mac; the connect is refused.
         let client = reqwest::Client::builder()

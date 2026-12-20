@@ -134,13 +134,15 @@ suite('transcribeAudio', () => {
 		assert.match(r.warnings.join(), /cleanup failed.*answered the dictation/);
 	});
 
-	test('a non-string cleanup.provider is refused, never Claude (VERBA-15)', async () => {
-		const claude = cleanup();
-		const r = await transcribeAudio({ file: '/a.wav' }, {
-			config: cfg({ cleanup: { provider: ['local'] } }), glossary: [], transcriber: transcriber(), cleanup: claude,
-		});
-		assert.strictEqual(r.cleaned, false);
-		assert.strictEqual(claude.calls, 0);
+	test('a non-string cleanup.provider or a flat "cleanup": "local" is refused, never Claude (VERBA-15)', async () => {
+		for (const section of [{ provider: ['local'] }, 'local', null]) {
+			const claude = cleanup();
+			const r = await transcribeAudio({ file: '/a.wav' }, {
+				config: cfg({ cleanup: section }), glossary: [], transcriber: transcriber(), cleanup: claude,
+			});
+			assert.strictEqual(r.cleaned, false, JSON.stringify(section));
+			assert.strictEqual(claude.calls, 0, JSON.stringify(section));
+		}
 	});
 
 	test('a local or unknown cleanup provider without a local cleanup skips the cleanup, nothing to Claude (VERBA-15)', async () => {

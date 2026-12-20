@@ -395,9 +395,27 @@ function resolveActivation(provider: ConfigProvider): ActivationConfig {
  * `""`), so the host refuses it with `cleanupProviderKind` instead of sending
  * the transcript of a user who meant `local` to the cloud (VERBA-15).
  */
-function resolveCleanupProvider(raw: unknown): string {
+function resolveCleanupProvider(rawSection: unknown, raw: unknown): string {
+	// `"cleanup": "local"` (flat form) or `"cleanup": null`: the section is
+	// present but no object, so `cleanup.provider` reads as absent — it must
+	// not become Claude either.
+	if (rawSection !== undefined && !isPlainObject(rawSection)) { return JSON.stringify(rawSection); }
 	if (raw === undefined) { return 'claude'; }
 	return typeof raw === 'string' ? raw.trim() : JSON.stringify(raw);
+}
+
+/**
+ * `cleanup.localModel`: the default only when absent. A present value that is
+ * no usable string stays as its JSON text, so the error names what the user
+ * wrote instead of silently running (or asking to pull) another model.
+ */
+function resolveCleanupLocalModel(raw: unknown): string {
+	if (raw === undefined) { return DEFAULT_LOCAL_CLEANUP_MODEL; }
+	return nonEmptyString(raw) ? raw.trim() : JSON.stringify(raw);
+}
+
+function isPlainObject(v: unknown): boolean {
+	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
@@ -405,8 +423,9 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 	const rawTranscriptionLanguage = provider.get<unknown>('transcription.language', 'multi');
 	const rawProvider = provider.get<unknown>('transcription.provider', 'deepgram');
 	const rawLocalModel = provider.get<unknown>('transcription.localModel', 'base');
+	const rawCleanup = provider.get<unknown>('cleanup', undefined);
 	const rawCleanupProvider = provider.get<unknown>('cleanup.provider', undefined);
-	const rawCleanupLocalModel = provider.get<unknown>('cleanup.localModel', DEFAULT_LOCAL_CLEANUP_MODEL);
+	const rawCleanupLocalModel = provider.get<unknown>('cleanup.localModel', undefined);
 	const rawGlossary = provider.get<unknown>('glossary', []);
 	const rawExpansions = provider.get<unknown>('expansions', []);
 	const rawTemplates = provider.get<unknown>('templates', []);
@@ -424,8 +443,8 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 		transcriptionLanguage: nonEmptyString(rawTranscriptionLanguage) ? rawTranscriptionLanguage : 'multi',
 		provider: nonEmptyString(rawProvider) ? rawProvider : 'deepgram',
 		localModel: nonEmptyString(rawLocalModel) ? rawLocalModel : 'base',
-		cleanupProvider: resolveCleanupProvider(rawCleanupProvider),
-		cleanupLocalModel: nonEmptyString(rawCleanupLocalModel) ? rawCleanupLocalModel.trim() : DEFAULT_LOCAL_CLEANUP_MODEL,
+		cleanupProvider: resolveCleanupProvider(rawCleanup, rawCleanupProvider),
+		cleanupLocalModel: resolveCleanupLocalModel(rawCleanupLocalModel),
 		glossary: resolveStringArray(rawGlossary),
 		expansions: resolveExpansionArray(rawExpansions),
 		templates,

@@ -225,6 +225,7 @@
   "error.cleanupOfflineLocalFailed": "Claude ist nicht erreichbar ({error}), und die lokale Bereinigung ist ebenfalls fehlgeschlagen: {local}",
   "menu.cleanupProvider": "Bereinigung",
   "menu.cleanupProviderLocalActive": "Bereinigung: lokal (vereinfacht)",
+  "menu.cleanupProviderInvalid": "Bereinigung: ⚠ ungültig in config.json (übersprungen)",
   "menu.cleanupLocal": "Lokal – Ollama (vereinfacht)",
   "menu.cleanupLocalModel": "Modell: {model} (in config.json: cleanup.localModel)",
   "tray.localCleanupHint": "Nur vereinfachte lokale Bereinigung aktiv"

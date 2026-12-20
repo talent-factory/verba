@@ -382,7 +382,7 @@
     "test:core": "npm --workspace @verba/core run test:unit",
     "test:mcp": "npm run compile:core && npm --workspace @verba/mcp run test:unit",
     "test:unit": "npm run compile && mocha && npm run test:core && npm run test:mcp",
-    "test:integration": "npm run compile && node out/test/runIntegrationTests.js",
+    "test:integration": "npm run compile && npm run bundle && node out/test/runIntegrationTests.js",
     "test": "npm run compile && npm run test:unit && npm run test:integration",
     "test:coverage": "npm run compile && c8 mocha"
   },
@@ -392,7 +392,7 @@
     "@types/sinon": "^21.0.0",
     "@types/vscode": "^1.85.0",
     "@verba/core": "*",
-    "@vscode/test-electron": "^2.5.2",
+    "@vscode/test-electron": "^4.0.0",
     "c8": "^12.0.0",
     "esbuild": "^0.28.2",
     "mocha": "^12.0.3",

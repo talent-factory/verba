@@ -322,7 +322,7 @@
             "ko",
             "zh"
           ],
-          "description": "Language for post-processing. 'auto' uses Deepgram's detected language to hint Claude about the transcript language."
+          "description": "Main language for post-processing. 'auto' uses Deepgram's detected language to hint Claude about the transcript language. A hint only: sentences spoken in another language are not translated; for a fixed output language set 'outputLanguage' on the template."
         },
         "verba.transcription.provider": {
           "type": "string",

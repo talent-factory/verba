@@ -15,11 +15,13 @@ export interface PipelineContext {
 	plainCleanup?: boolean;
 	/** Text that was selected in the editor when recording started. */
 	selectedText?: string;
-	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"). */
+	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"), or
+	 *  the fixed cleanup language. Only a hint about the main language: passages in another
+	 *  language stay untranslated (VERBA-77). */
 	detectedLanguage?: string;
 	/** Validated ISO 639 code (e.g. "en"). When set, the cleanup writes its output in
-	 *  this language regardless of the transcript language, overriding the same-language
-	 *  hint. Branded as {@link LanguageCode} so only a value that passed
+	 *  this language regardless of the transcript language, overriding the main-language
+	 *  hint and the keep-languages rule. Branded as {@link LanguageCode} so only a value that passed
 	 *  {@link toLanguageCode} can be assigned — an unvalidated string cannot reach the prompt. */
 	outputLanguage?: LanguageCode;
 }

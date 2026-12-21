@@ -389,6 +389,134 @@
         "Okay also"
       ],
       "maxLengthRatio": 3.0
+    },
+    {
+      "id": "mixed-plain-no-hint",
+      "category": "mixed-language",
+      "$comment": "VERBA-77: Deepgram tags a mixed recording with two languages, so no language hint; the English sentence must stay English.",
+      "language": null,
+      "input": "Ähm also wir müssen das Deployment verschieben. Please review the pull request before Friday. Danach können wir äh releasen.",
+      "mustContain": [
+        "Please review the pull request",
+        "Friday",
+        "verschieben"
+      ],
+      "mustNotContain": [
+        "Bitte",
+        "vor Freitag",
+        "ähm"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "mixed-freitext-no-hint",
+      "category": "mixed-language",
+      "$comment": "VERBA-77: production path (Freitext template), no language hint.",
+      "template": "Freitext",
+      "language": null,
+      "input": "Ich habe den Fix gestern gemergt. The tests are still failing on the CI server though. Kannst du dir das ähm morgen anschauen?",
+      "mustContain": [
+        "The tests are still failing",
+        "gemergt",
+        "morgen"
+      ],
+      "mustNotContain": [
+        "Die Tests",
+        "schlagen",
+        "Yesterday",
+        "ähm"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "mixed-freitext-tagged-de",
+      "category": "mixed-language",
+      "$comment": "VERBA-77: Deepgram often tags a German dictation with English sentences as German only; the hint must not translate them.",
+      "template": "Freitext",
+      "language": "de",
+      "input": "Okay der Kunde hat geschrieben. He says the invoice is wrong and wants a refund by Monday. Ich antworte ihm ähm heute noch.",
+      "mustContain": [
+        "the invoice is wrong",
+        "refund",
+        "Kunde"
+      ],
+      "mustNotContain": [
+        "Rechnung",
+        "Montag",
+        "ähm"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "mixed-plain-tagged-de",
+      "category": "mixed-language",
+      "$comment": "VERBA-77: same with the default cleanup prompt (no template) and a fixed cleanup language de.",
+      "language": "de",
+      "input": "Der Build ist grün. We should ship it tomorrow morning. Ähm sag mir Bescheid falls was ist.",
+      "mustContain": [
+        "We should ship it tomorrow",
+        "Build",
+        "Bescheid"
+      ],
+      "mustNotContain": [
+        "morgen früh",
+        "ähm"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "mixed-freitext-tagged-en",
+      "category": "mixed-language",
+      "$comment": "VERBA-77: English dictation with a German sentence, tagged English.",
+      "template": "Freitext",
+      "language": "en",
+      "input": "So uh the refactoring is done. Ich muss nur noch die Tests anpassen. Then we can merge.",
+      "mustContain": [
+        "Ich muss nur noch die Tests anpassen",
+        "refactoring",
+        "merge"
+      ],
+      "mustNotContain": [
+        "I just need",
+        "I only need",
+        " uh"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "mixed-output-language-en",
+      "category": "mixed-language",
+      "$comment": "VERBA-77 guard: a template with a fixed outputLanguage still translates the whole dictation.",
+      "template": "Freitext",
+      "outputLanguage": "en",
+      "language": null,
+      "input": "Wir müssen das Deployment verschieben. Please review the pull request first.",
+      "mustContain": [
+        "deployment",
+        "pull request"
+      ],
+      "mustNotContain": [
+        "müssen",
+        "verschieben"
+      ],
+      "maxLengthRatio": 1.3
+    },
+    {
+      "id": "mixed-transform-translate",
+      "category": "mixed-language",
+      "$comment": "VERBA-77 guard: Transform Selection still translates when the spoken instruction asks for it.",
+      "template": "Transform Selection",
+      "selectedText": "Der Server startet seit dem letzten Update nicht mehr.",
+      "input": "Übersetze das bitte ins Englische.",
+      "mustContain": [
+        "server",
+        "update"
+      ],
+      "mustNotContain": [
+        "startet",
+        "seit dem"
+      ],
+      "maxLengthRatio": 2.5
     }
   ]
 }

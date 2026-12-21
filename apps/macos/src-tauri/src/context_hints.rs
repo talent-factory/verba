@@ -137,7 +137,7 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// Substrings that mark a secret name wherever they occur.
-const SECRET_SUBSTRINGS: &[&str] = &["passw", "secret", "credential", "apikey", "bearer"];
+const SECRET_SUBSTRINGS: &[&str] = &["passw", "passphr", "secret", "credential", "apikey", "bearer", "cookie"];
 
 /// Suffixes that mark a secret name glued together without a separator
 /// (`GITHUBTOKEN`, `PRIVATEKEY`, `AUTHToken`).
@@ -300,13 +300,14 @@ fn safe_words(text: &str) -> Vec<&str> {
 /// Dotfiles that hold credentials.
 const SECRET_DOTFILES: &[&str] = &[".envrc", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".dockercfg", ".htpasswd"];
 /// Extensions of key, certificate and keystore files.
-const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"];
+const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx", "gpg", "asc"];
 /// File-name stems of SSH private keys (prefix: `id_rsa`, `id_rsa.old`).
 const SSH_KEY_STEMS: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 
 /// Whether a file name (lower case) looks like it holds secrets: `.env`,
 /// `.env.*` / `.env-*` / `.env_*`, `*.env`, a credentials dotfile, a key/certificate file, an SSH
-/// private key, or a file named `credentials`, `secrets` or `client_secret*`.
+/// private key, or a file named `credentials`, `secret(s)`, `client_secret*`
+/// or `service-account*` (the list is not complete; the word filter stays).
 fn is_secret_file_name(name: &str) -> bool {
     if [".env.", ".env-", ".env_"].iter().any(|p| name.starts_with(p)) || name.ends_with(".env") || SECRET_DOTFILES.contains(&name) {
         return true;
@@ -316,8 +317,8 @@ fn is_secret_file_name(name: &str) -> bool {
     }
     let stem = name.trim_start_matches('.').split('.').next().unwrap_or("");
     SSH_KEY_STEMS.iter().any(|k| stem.starts_with(k))
-        || matches!(stem, "credentials" | "secrets")
-        || stem.starts_with("client_secret")
+        || matches!(stem, "credentials" | "secrets" | "secret")
+        || ["client_secret", "service-account", "service_account"].iter().any(|p| stem.starts_with(p))
 }
 
 /// Whether a window title or document path names a file that looks like it
@@ -335,19 +336,26 @@ pub(crate) fn looks_like_secret_file(title_or_path: &str) -> bool {
 }
 
 /// Why nothing may be read from a window, before any of its text is read:
-/// a secure text field has focus (wins), or its title or document names a
-/// secret-looking file (VERBA-73). `None`: the text may be read.
+/// a secure text field has focus (wins), its title or document names a
+/// secret-looking file, or neither could be read (no window, an AX timeout,
+/// an untitled window), so the check cannot be made (VERBA-73, fail-closed).
+/// `None`: the text may be read.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Withheld {
     Secure,
     SecretFile,
+    Unlabeled,
 }
 
 pub(crate) fn withheld(secure_focus: bool, title: Option<&str>, document: Option<&str>) -> Option<Withheld> {
     if secure_focus {
         return Some(Withheld::Secure);
     }
-    title.into_iter().chain(document).any(looks_like_secret_file).then_some(Withheld::SecretFile)
+    let labels: Vec<&str> = title.into_iter().chain(document).filter(|s| !s.trim().is_empty()).collect();
+    if labels.is_empty() {
+        return Some(Withheld::Unlabeled);
+    }
+    labels.into_iter().any(looks_like_secret_file).then_some(Withheld::SecretFile)
 }
 
 /// Identifiers in free text (window content), most frequent first. Words
@@ -409,14 +417,18 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
         .collect()
 }
 
-/// The last `max` characters of `text` (at a char boundary).
+/// The last `max` characters of `text` (at a char boundary). When it cuts,
+/// the cut-off first word is dropped too: a partial word could have lost the
+/// secret name in front of its value (`…WORD=value` of `DB_PASSWORD=value`),
+/// and the word filter only sees whole words.
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
         return text;
     }
     let skip = len - max;
-    text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..])
+    let cut = text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..]);
+    cut.find(char::is_whitespace).map_or("", |i| &cut[i..])
 }
 
 /// Source files worth reading for declarations.
@@ -653,9 +665,13 @@ mod ax {
         Text(String),
         /// A secure text field has focus: nothing may be read.
         Secure,
-        /// The window's title or document names a file that looks like it
-        /// holds secrets (`.env`, a key file): nothing is read (VERBA-73).
+        /// The window's title or document, or the title/description of an
+        /// element in it (a tab, a split editor), names a file that looks like
+        /// it holds secrets (`.env`, a key file): nothing is read (VERBA-73).
         SecretFile,
+        /// Neither title nor document could be read: the secret-file check
+        /// cannot be made, so nothing is read (fail-closed).
+        Unlabeled,
     }
 
     /// The text of the focused element and of the focused window of `pid`.
@@ -682,16 +698,19 @@ mod ax {
             string(w, "AXTitle")
         });
         let document = window.as_ref().and_then(|w| string(w, "AXDocument"));
-        if withheld(false, title.as_deref(), document.as_deref()).is_some() {
-            return WindowText::SecretFile;
+        match withheld(false, title.as_deref(), document.as_deref()) {
+            Some(Withheld::SecretFile) => return WindowText::SecretFile,
+            Some(_) => return WindowText::Unlabeled,
+            None => {}
         }
         let mut text = String::new();
         if let Some(value) = focused.as_ref().and_then(|f| string(f, "AXValue")) {
             text.push_str(tail(&value, MAX_TEXT_CHARS));
             text.push('\n');
         }
+        // Checked above: a window with a title or document exists.
         let Some(window) = window else {
-            return WindowText::Text(text);
+            return WindowText::Unlabeled;
         };
         if let Some(title) = title {
             text.push_str(&title);
@@ -709,6 +728,12 @@ mod ax {
             let role = string(&el, "AXRole").unwrap_or_default();
             if role == "AXSecureTextField" || is_secure(&el) {
                 continue;
+            }
+            // A tab or split editor of another file (VS Code with its
+            // accessibility support on shows every editor group).
+            let labels = [string(&el, "AXTitle"), string(&el, "AXDescription")];
+            if labels.iter().flatten().any(|l| looks_like_secret_file(l)) {
+                return WindowText::SecretFile;
             }
             if is_text_role(&role) {
                 if let Some(value) = string(&el, "AXValue") {
@@ -752,6 +777,7 @@ fn collect(editor_apps: &[String], terminal_apps: &[String]) -> (Vec<String>, St
             // nothing from any source (no title or path in the log).
             ax::WindowText::Secure => return (Vec::new(), "skipped: secure text field focused".into()),
             ax::WindowText::SecretFile => return (Vec::new(), "skipped: window shows a secret-looking file".into()),
+            ax::WindowText::Unlabeled => return (Vec::new(), "skipped: window title unreadable".into()),
         }
     } else {
         (Vec::new(), "window skipped (no Accessibility permission)".into())
@@ -892,7 +918,9 @@ mod tests {
         assert_eq!(withheld(false, Some("app — Zed"), Some("file:///Users/me/proj/.env")), Some(Withheld::SecretFile));
         assert_eq!(withheld(false, Some(".env.local — verba — Visual Studio Code"), None), Some(Withheld::SecretFile));
         assert_eq!(withheld(false, Some("main.rs — verba"), Some("file:///Users/me/proj/main.rs")), None);
-        assert_eq!(withheld(false, None, None), None);
+        assert_eq!(withheld(false, None, None), Some(Withheld::Unlabeled), "no title to check: fail-closed");
+        assert_eq!(withheld(false, Some("  "), None), Some(Withheld::Unlabeled));
+        assert_eq!(withheld(false, None, Some("file:///Users/me/proj/main.rs")), None);
     }
 
     #[test]
@@ -915,6 +943,9 @@ mod tests {
             "cat ~/.pgpass",
             "store.p12",
             "release.keystore",
+            "secret.yaml — deploy — Zed",
+            "service-account-prod.json",
+            "backup.gpg",
             // Editors and terminals put `:line` after the name.
             "nvim .env:12",
             "~/proj/.env:5 - hx",
@@ -945,6 +976,8 @@ mod tests {
     #[test]
     fn secrets_in_urls_and_after_flags_are_dropped() {
         for text in [
+            "export KEYSTORE_PASSPHRASE=hunterTwo user_name fooBar",
+            "SESSION_COOKIE hunterTwo user_name fooBar",
             "DATABASE_URL=postgres://admin:hunterTwo@db:5432/app user_name fooBar",
             "open https://host/cb?token=hunterTwo user_name fooBar",
             "curl https://host/x?a=1&api_key=hunterTwo user_name fooBar",
@@ -1028,8 +1061,11 @@ mod tests {
     #[test]
     fn tail_keeps_the_end_at_a_char_boundary() {
         assert_eq!(tail("abc", 5), "abc");
-        assert_eq!(tail("äöüxyz", 3), "xyz");
-        assert_eq!(tail("xäö", 2), "äö");
+        assert_eq!(tail("äöü xyz", 4), " xyz", "cuts at a char boundary, then at the next word");
+        assert_eq!(tail("xäö", 2), "", "a cut-off single word is dropped");
+        // A cut inside `DB_PASSWORD=hunter_two` must not leave `WORD=hunter_two`.
+        assert_eq!(tail("a DB_PASSWORD=hunter_two b", 15), " b");
+        assert_eq!(tail("abc def", 4), " def");
     }
 
     #[test]

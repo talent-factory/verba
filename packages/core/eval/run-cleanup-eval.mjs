@@ -30,7 +30,7 @@ function requestFor(c) {
 	if (c.template && !tpl) throw new Error(`unknown template ${c.template}`);
 	// Production hosts pass the detected (or fixed cleanup) language; mirror that
 	// (case id prefix `en-` = English, everything else German). `"language": null`
-	// = no detected language, as for a recording Deepgram tags with two languages.
+	// = no language hint; hosts pass none for a recording that mixes languages.
 	const detectedLanguage = 'language' in c ? (c.language ?? undefined) : (c.id.startsWith('en-') ? 'en' : 'de');
 	// `plainCleanup` as `cleanupContextFor` marks the bundled "Freitext" template.
 	const plainCleanup = c.template === PLAIN_CLEANUP_TEMPLATE_NAME || undefined;

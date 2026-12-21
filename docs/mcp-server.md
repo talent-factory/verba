@@ -14,7 +14,7 @@ dictation in the hosts.
 
 | Tool | What it does |
 |------|--------------|
-| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (e.g. `de`, `es-419`, or `multi`/`auto` to detect it; for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage` (the language Deepgram found; absent when the recording mixes languages or none was reported), `warnings`. |
+| `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (e.g. `de`, `es-419`, or `multi`/`auto` to detect it; for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage` (the language Deepgram found; for a recording that mixes languages the one with the most words; absent when none was reported), `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
 | `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (global first, important terms of either source before both). |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
@@ -202,7 +202,7 @@ text:          # Quicksync
   The server does not track costs.
 - **Mixed languages:** with `multi`, a recording that switches languages
   (e.g. English, then German) keeps both parts in `rawTranscript`, and
-  `detectedLanguage` is left out. For this Verba pins Deepgram's earlier
+  `detectedLanguage` names the language with the most words. For this Verba pins Deepgram's earlier
   10-language multilingual model (`version=2026-01-27.9107`: `en`, `es`, `fr`, `de`, `hi`, `ru`, `pt`, `ja`, `it`, `nl`), because the
   newer 55-language model dropped one part in tests. For a language outside
   those 10, pass it as a fixed `language` (e.g. `"pl"`). The cleanup may

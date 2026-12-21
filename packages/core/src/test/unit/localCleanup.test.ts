@@ -292,6 +292,14 @@ suite('buildLocalCleanupMessages (VERBA-80)', () => {
 		assert.ok(!buildLocalCleanupMessages('Bonjour', bundled).some(m => m.role === 'assistant'));
 	});
 
+	test('a mixed recording gets the examples only if its main language is German or English (VERBA-79)', () => {
+		const hasExamples = (mixedMainLanguage: string) =>
+			buildLocalCleanupMessages('x', { mixedMainLanguage }).some(m => m.role === 'assistant');
+		assert.strictEqual(hasExamples('de'), true);
+		assert.strictEqual(hasExamples('fr'), false);
+		assert.deepStrictEqual(buildCleanupPrompt('x', { mixedMainLanguage: 'fr' }, [], []), buildCleanupPrompt('x', {}, [], []), 'never in the prompt');
+	});
+
 	test('a plain cleanup with a glossary adds the misheard-term hint to the system prompt only', () => {
 		const context = { detectedLanguage: 'en' as LanguageCode };
 		const prompt = buildCleanupPrompt('the cooper netties cluster', context, ['Kubernetes'], []);

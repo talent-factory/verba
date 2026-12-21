@@ -7,6 +7,7 @@ import {
 	type Template,
 	isLanguageCode,
 	type TranscriptionBackend,
+	cleanupLanguageContext,
 } from '@verba/core';
 
 import { promises as fs } from 'node:fs';
@@ -79,8 +80,8 @@ const LANGUAGE = /^(multi|auto|[a-z]{2,3}(-[A-Za-z0-9]{1,8})*)$/;
 
 /**
  * Language hint for the cleanup prompt: the agent's `language` when core
- * accepts it as a code (else its primary subtag), Deepgram's detected language
- * for `multi`/`auto`. Core drops anything that is not `isLanguageCode`.
+ * accepts it as a code (else its primary subtag), for
+ * `multi`/`auto` the detected language (none for a mixed recording). Core drops anything that is not `isLanguageCode`.
  */
 export function cleanupLanguage(requested: string, detected: string | undefined): string | undefined {
 	if (requested === 'multi' || requested === 'auto') {
@@ -170,6 +171,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	deps.transcriber.setLanguage(language);
 	let raw: string;
 	let detectedLanguage: string | undefined;
+	let languageContext: ReturnType<typeof cleanupLanguageContext>;
 	const timeoutMs = deps.transcribeTimeoutMs ?? transcribeTimeoutFor(await fileSize(req.file));
 	try {
 		const result = await withTimeout(
@@ -179,6 +181,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 		);
 		raw = result.text;
 		detectedLanguage = result.detectedLanguage;
+		languageContext = cleanupLanguageContext(result);
 	} catch (err) {
 		if (err instanceof NoSpeechError) {
 			throw new Error('no speech detected in the audio file');
@@ -213,12 +216,12 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	const cleanup = cleanupKind === 'local' && deps.localCleanup ? deps.localCleanup : deps.cleanup;
 	cleanup.setGlossary(deps.glossary);
 	cleanup.setExpansions(config.expansions);
-	const context = cleanupContextFor(config, detectedLanguage ? { detectedLanguage } : undefined, template);
+	const context = cleanupContextFor(config, languageContext, template);
 	if (req.language) {
 		// A fixed `language` in config.json stands for the user's own dictation
 		// language and replaces the detected one in the cleanup prompt. A language
 		// the agent names for this file is more specific.
-		const hint = cleanupLanguage(req.language, detectedLanguage);
+		const hint = cleanupLanguage(req.language, languageContext.detectedLanguage);
 		if (hint) {
 			context.detectedLanguage = hint;
 		} else {

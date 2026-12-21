@@ -19,6 +19,10 @@ export interface PipelineContext {
 	 *  the fixed cleanup language. Only a hint about the main language: passages in another
 	 *  language stay untranslated (VERBA-77). */
 	detectedLanguage?: string;
+	/** The language with the most words of a recording that mixes languages; `detectedLanguage`
+	 *  is then unset (`cleanupLanguageContext`, VERBA-79). Not part of the prompt: it only keeps
+	 *  the local cleanup's German/English examples away from other languages. */
+	mixedMainLanguage?: string;
 	/** Validated ISO 639 code (e.g. "en"). When set, the cleanup writes its output in
 	 *  this language regardless of the transcript language, overriding the main-language
 	 *  hint and the keep-languages rule. Branded as {@link LanguageCode} so only a value that passed

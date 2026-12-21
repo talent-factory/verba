@@ -42,6 +42,12 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[1].audioPath, '/tmp/rec.wav');
 	});
 
+	test('passes on that the recording mixes languages (VERBA-79)', async () => {
+		invoke.resolves({ text: 'hello Welt', detectedLanguage: 'en', mixedLanguages: true });
+
+		assert.deepStrictEqual(await provider.transcribe('/tmp/rec.wav'), { text: 'hello Welt', detectedLanguage: 'en', mixedLanguages: true });
+	});
+
 	suite('billed audio (VERBA-51)', () => {
 		test('a successful request records its audio seconds once', async () => {
 			invoke.resolves({ text: 'hi', audioDurationSec: 12.5 });

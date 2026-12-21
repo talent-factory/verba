@@ -61,6 +61,24 @@ suite('transcribeAudio', () => {
 		assert.deepStrictEqual(seen, ['de', 'en', 'fr']);
 	});
 
+	test('a mixed recording reports the majority language but gives the cleanup no hint (VERBA-79)', async () => {
+		const seen: (string | undefined)[] = [];
+		const c: Cleanup = {
+			setGlossary() {},
+			setExpansions() {},
+			async process(input: string, ctx?: { detectedLanguage?: string }) { seen.push(ctx?.detectedLanguage); return input; },
+		};
+		const mixed: Transcriber = {
+			...transcriber(),
+			async transcribe() { return { text: 't', detectedLanguage: 'de', mixedLanguages: true }; },
+		};
+		const r = await transcribeAudio({ file: '/a.wav' }, { config: cfg(), glossary: [], transcriber: mixed, cleanup: c });
+		await transcribeAudio({ file: '/a.wav', language: 'multi' }, { config: cfg(), glossary: [], transcriber: mixed, cleanup: c });
+
+		assert.strictEqual(r.detectedLanguage, 'de');
+		assert.deepStrictEqual(seen, [undefined, undefined]);
+	});
+
 	test('cleanupLanguage keeps detection for multi/auto and only passes codes core accepts', () => {
 		assert.strictEqual(cleanupLanguage('auto', 'en'), 'en');
 		assert.strictEqual(cleanupLanguage('multi', undefined), undefined);

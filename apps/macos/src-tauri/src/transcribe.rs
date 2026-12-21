@@ -51,6 +51,9 @@ pub struct TranscriptionResult {
     text: String,
     #[serde(rename = "detectedLanguage", skip_serializing_if = "Option::is_none")]
     detected_language: Option<String>,
+    /// The recording mixes languages; the cleanup then gets no language hint (VERBA-79).
+    #[serde(rename = "mixedLanguages", skip_serializing_if = "std::ops::Not::not")]
+    mixed_languages: bool,
     /// Length of the sent recording in seconds, read from its WAV header — what
     /// Deepgram bills (VERBA-51 cost tracking). Set only for a successful
     /// (billed) response; `None` if the header is unusable.
@@ -484,45 +487,69 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         .unwrap_or("")
         .to_string();
 
-    let detected_language = channel.and_then(detected_language_of);
+    let languages = channel.map(language_word_counts).unwrap_or_default();
 
     TranscriptionResult {
         text,
-        detected_language,
+        detected_language: majority_language(&languages),
+        mixed_languages: languages.len() > 1,
         audio_duration_sec: None,
     }
 }
 
-/// The language of a result channel (VERBA-74), or `None` when the recording
-/// mixes languages; mirrors core's `detectedLanguageOf`. With `language=multi`
-/// Deepgram sends no `detected_language` but `alternatives[0].languages` and
-/// `words[].language`, either of which may be absent. The languages come from
-/// `languages`, else from the word tags: exactly one → that language; several
-/// → `None` (a single-language cleanup hint made Claude translate the other
-/// part); none → `detected_language`, else `None`.
-fn detected_language_of(channel: &serde_json::Value) -> Option<String> {
+/// Words per language of one result channel; with [`majority_language`] it
+/// mirrors core's `detectedLanguageOf`, and more than one entry means core's
+/// `mixesLanguages` (VERBA-79). With `language=multi` Deepgram sends no
+/// `detected_language` but `alternatives[0].languages` and `words[].language`,
+/// either of which may be absent (VERBA-74).
+///
+/// The entries are in order of precedence on a tie: first the languages as
+/// Deepgram lists them, then as spoken. Exactly one listed language gets the
+/// whole transcript, whatever the word tags say. Without usable word tags the
+/// first listed language (Deepgram sorts the list by word count), else
+/// `detected_language`, gets it. Empty = no language known.
+pub(crate) fn language_word_counts(channel: &serde_json::Value) -> Vec<(String, usize)> {
     let non_empty = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let alternative = channel.get("alternatives").and_then(|a| a.get(0));
-    let collect = |key: &str, pick: &dyn Fn(&serde_json::Value) -> Option<String>| -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        let items = alternative.and_then(|a| a.get(key)).and_then(|v| v.as_array());
-        for language in items.into_iter().flatten().filter_map(pick) {
-            if !found.contains(&language) {
-                found.push(language);
-            }
-        }
-        found
+    let alternative = &channel["alternatives"][0];
+    // `words` first: a transcript without spaces (Japanese) would count as one word.
+    let transcript_words = match alternative["words"].as_array() {
+        Some(words) if !words.is_empty() => words.len(),
+        _ => alternative["transcript"].as_str().map_or(0, |t| t.split_whitespace().count()),
     };
 
-    let mut found = collect("languages", &non_empty);
-    if found.is_empty() {
-        found = collect("words", &|w| w.get("language").and_then(non_empty));
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for language in alternative["languages"].as_array().into_iter().flatten().filter_map(non_empty) {
+        add_language_words(&mut counts, language, 0);
     }
-    match found.len() {
-        1 => found.pop(),
-        0 => channel.get("detected_language").and_then(non_empty),
-        _ => None,
+    if counts.len() != 1 {
+        let words = alternative["words"].as_array().into_iter().flatten();
+        for language in words.filter_map(|w| w.get("language").and_then(non_empty)) {
+            add_language_words(&mut counts, language, 1);
+        }
     }
+    if counts.is_empty() {
+        counts.extend(non_empty(&channel["detected_language"]).map(|l| (l, 0)));
+    }
+    if counts.iter().all(|(_, n)| *n == 0) {
+        if let Some(first) = counts.first_mut() {
+            first.1 = transcript_words;
+        }
+    }
+    counts
+}
+
+/// Adds `words` to the entry of `language`, appending it when it is new.
+pub(crate) fn add_language_words(counts: &mut Vec<(String, usize)>, language: String, words: usize) {
+    match counts.iter_mut().find(|(l, _)| *l == language) {
+        Some((_, n)) => *n += words,
+        None => counts.push((language, words)),
+    }
+}
+
+/// The language with the most words; on a tie the earlier entry.
+pub(crate) fn majority_language(counts: &[(String, usize)]) -> Option<String> {
+    let most = counts.iter().map(|(_, n)| *n).max()?;
+    counts.iter().find(|(_, n)| *n == most).map(|(l, _)| l.clone())
 }
 
 #[cfg(test)]
@@ -831,6 +858,7 @@ mod tests {
             TranscriptionResult {
                 text: "hello world".to_string(),
                 detected_language: Some("en".to_string()),
+                mixed_languages: false,
                 audio_duration_sec: None,
             }
         );
@@ -891,26 +919,42 @@ mod tests {
 
     #[test]
     fn the_duration_is_serialized_for_the_frontend() {
-        let r = TranscriptionResult { text: "x".into(), detected_language: None, audio_duration_sec: Some(2.0) };
+        let r = TranscriptionResult { text: "x".into(), detected_language: None, mixed_languages: false, audio_duration_sec: Some(2.0) };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
     }
 
     #[test]
-    fn detected_language_of_mirrors_core_detected_language_of() {
-        // Same cases as core's `detectedLanguageOf` suite (VERBA-74); keep in step by hand.
+    fn language_word_counts_mirror_core_detected_language_of() {
+        let detected_language_of = |channel: &serde_json::Value| majority_language(&language_word_counts(channel));
+        // Same cases as core's `detectedLanguageOf` suite plus the ties of `majorityLanguage`; keep in step by hand.
         let single = json!({ "alternatives": [{ "languages": ["de"] }], "detected_language": "fr" });
         assert_eq!(detected_language_of(&single), Some("de".to_string()));
 
-        let mixed = json!({ "alternatives": [{ "languages": ["en", "de"] }] });
-        assert_eq!(detected_language_of(&mixed), None);
+        let mixed = json!({ "alternatives": [{
+            "languages": ["en", "de"], "words": [{ "language": "en" }, { "language": "de" }, { "language": "de" }]
+        }] });
+        assert_eq!(detected_language_of(&mixed), Some("de".to_string()));
+
+        let mixed_no_words = json!({ "alternatives": [{ "languages": ["en", "de"] }], "detected_language": "fr" });
+        assert_eq!(detected_language_of(&mixed_no_words), Some("en".to_string()));
+
+        let tie = json!({ "alternatives": [{
+            "languages": ["de", "en"], "words": [{ "language": "en" }, { "language": "de" }]
+        }] });
+        assert_eq!(detected_language_of(&tie), Some("de".to_string()));
+
+        let tie_no_list = json!({ "alternatives": [{ "words": [{ "language": "en" }, { "language": "de" }] }] });
+        assert_eq!(detected_language_of(&tie_no_list), Some("en".to_string()));
 
         let words_single = json!({ "alternatives": [{ "words": [
             { "language": "en" }, { "language": "en" }, { "word": "x" }
         ] }] });
         assert_eq!(detected_language_of(&words_single), Some("en".to_string()));
 
-        let words_mixed = json!({ "alternatives": [{ "words": [{ "language": "de" }, { "language": "en" }] }] });
-        assert_eq!(detected_language_of(&words_mixed), None);
+        let words_mixed = json!({ "alternatives": [{ "words": [
+            { "language": "de" }, { "language": "en" }, { "language": "en" }
+        ] }] });
+        assert_eq!(detected_language_of(&words_mixed), Some("en".to_string()));
 
         let legacy = json!({ "alternatives": [{ "languages": [] }], "detected_language": "de" });
         assert_eq!(detected_language_of(&legacy), Some("de".to_string()));
@@ -922,6 +966,12 @@ mod tests {
             "languages": ["de"], "words": [{ "language": "en" }, { "language": "de" }]
         }] });
         assert_eq!(detected_language_of(&languages_win), Some("de".to_string()));
+        assert_eq!(language_word_counts(&languages_win).len(), 1, "stray word tags do not make it mixed");
+
+        let listed_twice = json!({ "alternatives": [{
+            "languages": ["de", "de"], "words": [{ "language": "en" }, { "language": "en" }]
+        }] });
+        assert_eq!(language_word_counts(&listed_twice), vec![("de".to_string(), 2)]);
 
         let malformed = json!({ "alternatives": [{ "languages": "en", "words": "x" }] });
         assert_eq!(detected_language_of(&malformed), None);
@@ -934,6 +984,19 @@ mod tests {
             "results": { "channels": [{ "alternatives": [{ "transcript": "hallo", "languages": ["de"] }] }] }
         });
         assert_eq!(parse_transcription(&body).detected_language, Some("de".to_string()));
+        assert!(!parse_transcription(&body).mixed_languages);
+    }
+
+    #[test]
+    fn parse_transcription_flags_a_mixed_recording() {
+        let body = json!({ "results": { "channels": [{ "alternatives": [{
+            "transcript": "ship it danach Doku bitte",
+            "languages": ["en", "de"],
+            "words": [{ "language": "en" }, { "language": "de" }, { "language": "de" }]
+        }] }] } });
+        let result = serde_json::to_value(parse_transcription(&body)).unwrap();
+        assert_eq!(result["detectedLanguage"], "de");
+        assert_eq!(result["mixedLanguages"], true);
     }
 
     #[test]

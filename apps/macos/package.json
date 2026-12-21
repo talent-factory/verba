@@ -1,6 +1,6 @@
 {
   "name": "@verba/macos",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Verba for macOS \u2014 system-wide dictation menu-bar app (Tauri)",
   "private": true,
   "license": "MIT",

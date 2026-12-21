@@ -18,6 +18,8 @@
 				white-space: nowrap;
 			}
 			#icon { font-size: 15px; }
+			/* A long live preview (VERBA-71) is cut by previewTail; this only guards the pill's width. */
+			#label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 			#dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 			@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 		</style>

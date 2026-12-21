@@ -2,6 +2,7 @@ import { deliver, type DeliveryPorts } from './delivery';
 import type { CleanupMeta, ControllerDeps, CostPort, InvokeFn } from './controller';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
+import { PreviewThrottle, previewTail } from './visualization/livePreview';
 import { t } from './i18n';
 
 /** Same value as `DEEPGRAM_UNAUTHORIZED` in `streaming.rs` / `transcribe.rs` (a Rust test checks it). */
@@ -13,6 +14,16 @@ export interface UtteranceEvent {
 	index: number;
 	text: string;
 	detectedLanguage?: string;
+}
+
+/**
+ * `continuous:preview` from `streaming.rs` (VERBA-71): the utterance `index`
+ * as heard so far. Empty `text` = take the preview down (Secure Input).
+ */
+export interface PreviewEvent {
+	sessionId: number;
+	index: number;
+	text: string;
 }
 
 /** `continuous:ended` from `streaming.rs`, also the reply of stop/cancel. */
@@ -32,6 +43,10 @@ export interface ContinuousUi {
 	showContinuous(): void;
 	/** A short HUD message; afterwards the HUD returns to the session or hides. */
 	flash(message: HudMessage): void;
+	/** Only the HUD: the utterance in progress (already shortened), VERBA-71. */
+	showPreview(text: string): void;
+	/** Only the HUD: back from a preview to the running session (not over a message). */
+	clearPreview(): void;
 	/** HUD hidden, tray idle. */
 	setIdle(): void;
 	showAccessibilityOnboarding(onOpenSettings: () => Promise<void>): Promise<void>;
@@ -61,6 +76,8 @@ export interface ContinuousDeps {
 	ui: ContinuousUi;
 	/** Run-loop heartbeat (`heartbeat.rs`), on for the whole session. */
 	setDictationActive?(active: boolean): void;
+	/** `continuous.livePreview` (VERBA-71), read per preview so a config change applies live. */
+	livePreview?(): boolean;
 	/** A single-shot dictation is recording or in flight: no session may start. */
 	dictationBusy(): boolean;
 	/** See {@link ControllerDeps.captureKeyPromptTarget}. */
@@ -75,6 +92,8 @@ export interface ContinuousDeps {
 	endTimeoutMs?: number;
 	/** How long to wait for utterance events the summary counts but that have not arrived. */
 	utteranceWaitMs?: number;
+	/** Minimum gap between two HUD previews (VERBA-71). */
+	previewIntervalMs?: number;
 }
 
 type Phase = 'idle' | 'starting' | 'running' | 'ending';
@@ -99,6 +118,9 @@ const DEFAULT_UTTERANCE_WAIT_MS = 2000;
  *   other utterances held back since) goes to the clipboard and the HUD says so.
  * - **Stop** inserts everything said; **Esc** drops only the utterance still in
  *   progress (Rust), utterances already received are still inserted.
+ * - **Live preview** (VERBA-71): while the session runs, the HUD shows the
+ *   utterance in progress (throttled, last words only) until that utterance
+ *   is placed; never while starting or ending, so Esc takes it down too.
  * - **History** gets one entry per utterance (never under Secure Input),
  *   **costs** the Claude tokens per utterance and the streamed seconds once.
  *
@@ -115,6 +137,7 @@ export class ContinuousSession {
 	private early: { utterances: UtteranceEvent[]; ended: SessionSummary[] } = { utterances: [], ended: [] };
 	private endWaiter: ((s: SessionSummary) => void) | null = null;
 	private utteranceWaiters: Array<() => void> = [];
+	private readonly preview: PreviewThrottle<{ run: Run; index: number; text: string }>;
 	private readonly cleanupTimeoutMs: number;
 	private readonly keyPrepTimeoutMs: number;
 	private readonly ioTimeoutMs: number;
@@ -127,6 +150,7 @@ export class ContinuousSession {
 		this.ioTimeoutMs = deps.ioTimeoutMs ?? DEFAULT_IO_TIMEOUT_MS;
 		this.endTimeoutMs = deps.endTimeoutMs ?? DEFAULT_END_TIMEOUT_MS;
 		this.utteranceWaitMs = deps.utteranceWaitMs ?? DEFAULT_UTTERANCE_WAIT_MS;
+		this.preview = new PreviewThrottle((p) => this.showPreview(p.run, p.index, p.text), deps.previewIntervalMs);
 	}
 
 	/** A session is starting, running or ending: the single-shot inputs are ignored. */
@@ -170,6 +194,32 @@ export class ContinuousSession {
 		const waiters = this.utteranceWaiters;
 		this.utteranceWaiters = [];
 		for (const w of waiters) { w(); }
+	}
+
+	/** `continuous:preview`: only while the session runs, and only for an utterance not yet placed. */
+	handlePreview(e: PreviewEvent): void {
+		const run = this.run;
+		if (this.phase !== 'running' || run.id === null || e.sessionId !== run.id || e.index < run.placed) { return; }
+		if (e.text.trim() === '' || !(this.deps.livePreview?.() ?? true)) {
+			this.preview.cancel();
+			this.dropPreview(run, Infinity);
+			return;
+		}
+		this.preview.push({ run, index: e.index, text: e.text });
+	}
+
+	private showPreview(run: Run, index: number, text: string): void {
+		// A throttled value may come due after the session left `running` or the utterance was placed.
+		if (run !== this.run || this.phase !== 'running' || index < run.placed) { return; }
+		run.previewIndex = index;
+		this.deps.ui.showPreview(previewTail(text));
+	}
+
+	/** Takes the shown preview down if it belongs to an utterance up to `upTo`. */
+	private dropPreview(run: Run, upTo: number): void {
+		if (run.previewIndex === null || run.previewIndex > upTo) { return; }
+		run.previewIndex = null;
+		if (run === this.run && this.phase === 'running') { this.deps.ui.clearPreview(); }
 	}
 
 	/** `continuous:ended`: the reply to stop/cancel, or Deepgram/the network ended it. */
@@ -280,6 +330,7 @@ export class ContinuousSession {
 
 	private async end(kind: 'stop' | 'cancel'): Promise<void> {
 		this.phase = 'ending';
+		this.preview.cancel();
 		const ended = new Promise<SessionSummary>((resolve) => { this.endWaiter = resolve; });
 		let summary: SessionSummary | null = null;
 		try {
@@ -307,6 +358,7 @@ export class ContinuousSession {
 	/** Lets the queued utterances finish, books the stream cost, returns to idle. */
 	private async finish(summary: SessionSummary | null, kind: 'stop' | 'cancel' | null): Promise<void> {
 		this.phase = 'ending';
+		this.preview.cancel();
 		this.endWaiter = null;
 		const run = this.run;
 		if (summary) { await this.waitForUtterances(run, summary.utterances); }
@@ -392,6 +444,9 @@ export class ContinuousSession {
 		this.trackClaudeCost(meta);
 		const target = await this.readTarget();
 		const delivery = await this.place(run, text);
+		// The preview of this utterance has served (VERBA-71); a newer one stays.
+		run.placed = Math.max(run.placed, e.index + 1);
+		this.dropPreview(run, e.index);
 		// Secure Input (now or at the paste) often means a password field: no entry.
 		if (delivery !== null && target !== null && !target.secureInput) {
 			await this.record({
@@ -550,12 +605,17 @@ interface Run {
 	held: string[];
 	/** The last write of `held` to the clipboard succeeded. */
 	heldOnClipboard: boolean;
+	/** Utterance index the HUD preview shows (VERBA-71); `null` = none. */
+	previewIndex: number | null;
+	/** Utterances below this index are placed: their previews are stale. */
+	placed: number;
 }
 
 function newRun(): Run {
 	return {
 		id: null, targetPid: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
 		heldWarned: false, queue: Promise.resolve(), received: 0, inserted: 0, held: [], heldOnClipboard: false,
+		previewIndex: null, placed: 0,
 	};
 }
 

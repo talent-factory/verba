@@ -27,6 +27,15 @@ suite('createVisualization', () => {
 		assert.match(hud?.args[1].label, /7/);
 	});
 
+	test('showContinuousPreview shows the text in the recording pill, tray untouched (VERBA-71)', () => {
+		const invoke = sinon.stub().resolves(undefined);
+		createVisualization(invoke).showContinuousPreview('…bis morgen früh');
+
+		assert.strictEqual(invoke.getCalls().some((c) => c.args[0] === 'set_tray_state'), false, 'tray untouched');
+		const hud = invoke.getCalls().find((c) => c.args[0] === 'set_hud_state');
+		assert.deepStrictEqual(hud?.args[1], { state: 'recording', label: '…bis morgen früh', icon: '🎙', accent: '#e5484d' });
+	});
+
 	test('setState for idle still calls set_hud_state (so the HUD hides)', () => {
 		const invoke = sinon.stub().resolves(undefined);
 		createVisualization(invoke).setState('idle');

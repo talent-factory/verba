@@ -19,6 +19,7 @@ export function createVisualization(
 	showContinuous(): void;
 	showHudMessage(message: HudMessage): void;
 	showCleanupProgress(chars: number): void;
+	showContinuousPreview(text: string): void;
 } {
 	// The tray's last state, so a language switch (VERBA-50) can re-send its text.
 	let trayState: DictationState = 'idle';
@@ -72,6 +73,16 @@ export function createVisualization(
 		showCleanupProgress(chars: number): void {
 			const p = presentationFor('processing');
 			void invoke('set_hud_state', { state: 'processing', label: cleanupProgressLabel(chars), icon: p.hudIcon, accent: p.hudAccent })
+				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
+		},
+		/**
+		 * Only the HUD of a running continuous dictation (VERBA-71): the
+		 * utterance in progress as its label; the tray keeps saying the session
+		 * runs. Same non-activating, click-through `set_hud_state` path.
+		 */
+		showContinuousPreview(text: string): void {
+			const p = continuousPresentation();
+			void invoke('set_hud_state', { state: 'recording', label: text, icon: p.hudIcon, accent: p.hudAccent })
 				.catch((err) => console.warn('[Verba] set_hud_state failed:', err));
 		},
 		/** HUD and tray for a running continuous dictation. */

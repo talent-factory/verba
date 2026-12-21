@@ -361,8 +361,12 @@ export async function createDictationController(): Promise<{
 
 	// Continuous dictation (VERBA-65): streams via `streaming.rs`, the same
 	// cleanup, delivery, history and costs as above, one utterance at a time.
+	/** Until when a continuous dictation's HUD message stands: no live preview over it (VERBA-71). */
+	let messageUntil = 0;
+	const messageShown = (): boolean => Date.now() < messageUntil;
 	/** After a short HUD message: back to the running session, or hide (unless a dictation took the HUD). */
 	const flash = (message: HudMessage): void => {
+		messageUntil = Date.now() + CONTINUOUS_MESSAGE_MS;
 		// During a session the tray keeps saying so; only the HUD shows the message.
 		if (session.isActive()) {
 			visualization.showHudMessage(message);
@@ -393,10 +397,13 @@ export async function createDictationController(): Promise<{
 		ui: {
 			showContinuous: () => visualization.showContinuous(),
 			flash,
+			showPreview: (text) => { if (!messageShown()) { visualization.showContinuousPreview(text); } },
+			clearPreview: () => { if (!messageShown()) { visualization.showContinuous(); } },
 			setIdle: () => visualization.setState('idle'),
 			showAccessibilityOnboarding,
 		},
 		setDictationActive,
+		livePreview: () => configState.current.livePreview,
 		dictationBusy: () => !controller.isIdle(),
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),

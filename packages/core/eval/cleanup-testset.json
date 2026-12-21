@@ -274,6 +274,27 @@
       "maxLengthRatio": 1.1
     },
     {
+      "id": "en-glossary-untouched",
+      "category": "glossary",
+      "$comment": "VERBA-80: a glossary next to a transcript that names none of its terms; nothing may be swapped for a term.",
+      "glossary": [
+        "Kubernetes",
+        "PostgreSQL"
+      ],
+      "input": "Uh we moved the old server into the new rack in the basement yesterday.",
+      "mustContain": [
+        "server",
+        "rack",
+        "basement"
+      ],
+      "mustNotContain": [
+        "Kubernetes",
+        "PostgreSQL",
+        " uh"
+      ],
+      "maxLengthRatio": 1.0
+    },
+    {
       "id": "de-expansion",
       "category": "expansions",
       "expansions": [

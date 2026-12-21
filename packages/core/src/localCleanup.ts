@@ -8,7 +8,7 @@ import { DEFAULT_LOCAL_CLEANUP_MODEL, isLanguageCode } from './config';
  * in `packages/core/eval/` (19/24 vs. Claude's 24/24), so hosts must say in
  * their UI that only the simplified local cleanup is active. VERBA-80 adds
  * worked examples for a plain cleanup ({@link buildLocalCleanupMessages}), so a
- * mixed German/English dictation stays mixed: 27/31 vs. 21/31 with the shared
+ * mixed German/English dictation stays mixed: 28/32 vs. 21/31 with the shared
  * prompt alone.
  */
 
@@ -93,17 +93,18 @@ export interface OllamaChatRequest {
  * Worked examples for the local model (VERBA-80): a small model ignores the
  * shared "Do not translate" rule and turns a German/English dictation into one
  * language, whatever the wording of the rule. Shown as earlier chat turns, a
- * mixed transcript cleaned without translating is what it copies. Deliberately
- * unlike the eval cases (`packages/core/eval/`), so the measurement stays honest.
+ * mixed transcript cleaned without translating is what it copies. Keep topics,
+ * openers and phrases unlike the eval cases (`packages/core/eval/`), so the
+ * measurement stays honest.
  */
 const LOCAL_MIXED_LANGUAGE_EXAMPLES: readonly { transcript: string; cleaned: string }[] = [
 	{
-		transcript: 'Ähm also das Meeting ist um drei. Can you send me the slides äh before that? Danke dir.',
-		cleaned: 'Das Meeting ist um drei. Can you send me the slides before that? Danke dir.',
+		transcript: 'Wir fliegen äh am Samstag nach Lissabon. The hotel is right next to the beach. Packst du die Sonnencreme ein?',
+		cleaned: 'Wir fliegen am Samstag nach Lissabon. The hotel is right next to the beach. Packst du die Sonnencreme ein?',
 	},
 	{
-		transcript: 'So uh the hotfix is live now. Jetzt müssen wir halt nur noch die Doku anpassen.',
-		cleaned: 'The hotfix is live now. Jetzt müssen wir nur noch die Doku anpassen.',
+		transcript: 'My sister like loves that bakery. Die Croissants dort sind wirklich gut. You know, we should go there on Sunday.',
+		cleaned: 'My sister loves that bakery. Die Croissants dort sind wirklich gut. We should go there on Sunday.',
 	},
 ];
 
@@ -136,7 +137,7 @@ export function buildLocalCleanupMessages(
 		];
 	}
 	const glossaryHint = glossary.length > 0
-		? `\nA word that sounds like one of these terms was misheard: write the term instead. ${glossary.join(', ')}.`
+		? `\nIf a word was clearly misheard for one of these terms, write the term instead; leave all other words unchanged: ${glossary.join(', ')}.`
 		: '';
 	return [
 		{ role: 'system', content: systemPrompt + glossaryHint },

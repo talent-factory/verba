@@ -252,6 +252,24 @@ suite('buildLocalCleanupMessages (VERBA-80)', () => {
 		assert.match(last.content, /do not translate/i);
 	});
 
+	test('every example answer keeps both languages of its transcript (the examples must not teach translating)', () => {
+		const messages = buildLocalCleanupMessages('Hallo', undefined);
+		const examples = messages.slice(1, -1);
+		const german = /\b(der|die|das|wir|du|ist|sind|nach|dort)\b/i;
+		const english = /\b(the|is|we|my|you|that|there)\b/i;
+		for (let i = 0; i < examples.length; i += 2) {
+			const [transcript, answer] = [examples[i].content, examples[i + 1].content];
+			assert.ok(german.test(transcript) && english.test(transcript), `example ${i / 2} is not mixed: ${transcript}`);
+			const kept = answer.split(/(?<=[.?!])\s+/);
+			assert.ok(kept.some(x => german.test(x) && !english.test(x)) && kept.some(x => english.test(x) && !german.test(x)), `example ${i / 2} lost a language: ${answer}`);
+			for (const sentence of kept) { assert.ok(transcript.includes(sentence.replace(/[.?!]$/, '').split(' ').slice(-3).join(' ')), `"${sentence}" is not from its transcript`); }
+		}
+	});
+
+	test('no context at all is a plain cleanup (examples are sent)', () => {
+		assert.ok(buildLocalCleanupMessages('Hallo', undefined).some(m => m.role === 'assistant'));
+	});
+
 	test('the Freitext template counts as plain cleanup, also with a custom prompt', () => {
 		const config = resolveConfig(new ObjectConfigProvider({ templates: [{ name: 'Freitext', prompt: 'Mein eigener Cleanup.' }] }));
 		const context = cleanupContextFor(config);

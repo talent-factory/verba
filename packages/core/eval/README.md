@@ -1,6 +1,6 @@
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 31 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 32 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -36,5 +36,7 @@ messages `LocalCleanupService` sends — core's shared prompt plus, for a plain
 cleanup (no template or *Freitext*, no `outputLanguage`, no selection),
 mixed-language example turns, a clean-only reminder and a misheard-glossary
 hint. Claude keeps `buildCleanupPrompt` alone. A `Freitext` case sets
-`plainCleanup` as `cleanupContextFor` does. Result: `qwen3:4b-instruct` 27/31
-(all 7 mixed cases), Claude 31/31.
+`plainCleanup` as `cleanupContextFor` does. A new case `en-glossary-untouched`
+(32 in all) checks that a glossary next to a transcript without its terms
+changes nothing. Keep the examples in `localCleanup.ts` unlike the testset.
+Result: `qwen3:4b-instruct` 28/32 (6 of 7 mixed cases), Claude 32/32.

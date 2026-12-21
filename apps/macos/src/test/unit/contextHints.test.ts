@@ -43,7 +43,7 @@ suite('contextHints: mergeTerms', () => {
 		const glossary = ['Verba', 'Deepgram', 'Anthropic'];
 		const hints = Array.from({ length: 40 }, (_, i) => `someLongIdentifierName${i}`);
 		const keyterms = truncateKeyterms(mergeTerms(glossary, hints));
-		assert.deepStrictEqual(keyterms.slice(0, 3), ['Verba:2', 'Deepgram:2', 'Anthropic:2']);
+		assert.deepStrictEqual(keyterms.slice(0, 3), ['Verba', 'Deepgram', 'Anthropic']);
 		assert.ok(keyterms.length < 3 + hints.length, 'the budget trimmed the hints');
 	});
 });

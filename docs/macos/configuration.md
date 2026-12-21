@@ -45,6 +45,7 @@ To check, replace or delete a stored key later, use the tray entry **API-Keys ve
 | `language` | String | `"auto"` | Language used by Claude for post-processing/cleanup. |
 | `transcription.language` | String | `"multi"` | Language passed to Deepgram for transcription (`"multi"` for multilingual code-switching, or a specific code like `"de"`). |
 | `transcription.provider` | String | `"deepgram"` | Transcription provider: `"deepgram"` (cloud, Deepgram Nova-3) or `"local"` (whisper.cpp inside the app, offline — see [Offline transcription](usage.md#offline-transcription-whispercpp)). Any other value counts as `"deepgram"`. Tray: **Provider**. Read per dictation. |
+| `transcription.contextHints` | Boolean | `true` | Context hints: when a dictation starts in a configured editor (`editorApps`) or terminal (`terminalApps`), Verba collects code identifiers (`camelCase`, `PascalCase`, `snake_case`, `SCREAMING_CASE`) from the focused window — and, in a herdr agent pane, names declared in the pane repo's working set — and passes up to 40 of them to Deepgram (or whisper.cpp) after the `glossary`, for that recording only. See [Context hints](usage.md#context-hints-identifiers-from-the-screen). `false`, or any value other than `true`/`false`, switches them off; so does a malformed `config.json`. Read per dictation. macOS only. |
 | `transcription.localModel` | String | `"base"` | Whisper model for `"local"`: `"tiny"`, `"base"`, `"small"`, `"medium"` or `"large-v3-turbo"` (same names and default as the VS Code extension). Downloaded from the tray (**Lokales Modell**) into `~/Library/Application Support/ch.talent-factory.verba/models/`. An unknown name fails the dictation with a message. |
 | `cleanup.provider` | String | `"claude"` | Cleanup provider: `"claude"` (Claude Haiku via your Anthropic key) or `"local"` (Ollama on `127.0.0.1:11434`, simplified — see [Local cleanup](usage.md#local-cleanup-ollama)). Any other value — also an empty string, a number, `null`, or a `cleanup` that is no object such as `"cleanup": "local"` — skips the cleanup (raw transcript, nothing sent) and the tray entry reads **Bereinigung: ⚠ ungültig in config.json**; only a missing key means `"claude"`. Tray: **Bereinigung**. Read per dictation. |
 | `cleanup.localModel` | String | `"qwen3:4b-instruct"` | Ollama model for `"local"` (and for the offline fallback); must be pulled with `ollama pull <name>`. A model that is not installed fails the cleanup with a message naming that command (also right when you select the local cleanup). Ollama cloud models (tags ending in `-cloud`) are refused, since they would send the text off the Mac. Only a missing key means the default; an invalid value (not a non-empty string) is kept as written, so the error names it. |
@@ -98,7 +99,8 @@ The 9 bundled defaults are: **Freitext**, **Commit Message**, **JavaDoc**, **Mar
   "transcription": {
     "language": "multi",
     "provider": "deepgram",
-    "localModel": "base"
+    "localModel": "base",
+    "contextHints": true
   },
   "glossary": [{ "term": "Verba", "important": true }, "Kubernetes", "PostgreSQL"],
   "expansions": [

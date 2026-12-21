@@ -128,18 +128,24 @@ pub fn whisper_language(language: &str) -> Option<String> {
 }
 
 /// The glossary as whisper's initial prompt — whisper's way to bias spelling,
-/// like Deepgram's keyterms. `None` without terms.
+/// like Deepgram's keyterms. `None` without terms. `glossary` is in priority
+/// order (glossary, then VERBA-68 context hints): the first terms that fit in
+/// [`MAX_PROMPT_CHARS`] are kept and written in reverse order, since
+/// whisper.cpp keeps only the *last* tokens of a long prompt (half its text
+/// context) — so it drops the least important terms, never the glossary.
 pub fn initial_prompt(glossary: &[String]) -> Option<String> {
-    let mut prompt = String::new();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut len = 0;
     for term in glossary.iter().map(|t| t.trim()).filter(|t| !t.is_empty() && !t.contains('\0')) {
-        let sep = if prompt.is_empty() { "" } else { ", " };
-        if prompt.chars().count() + sep.len() + term.chars().count() > MAX_PROMPT_CHARS {
+        let sep = if kept.is_empty() { 0 } else { 2 };
+        if len + sep + term.chars().count() > MAX_PROMPT_CHARS {
             break;
         }
-        prompt.push_str(sep);
-        prompt.push_str(term);
+        len += sep + term.chars().count();
+        kept.push(term);
     }
-    (!prompt.is_empty()).then_some(prompt)
+    kept.reverse();
+    (!kept.is_empty()).then(|| kept.join(", "))
 }
 
 /// Joins whisper's segments into one transcript. whisper.cpp has already
@@ -462,10 +468,13 @@ mod tests {
         assert_eq!(initial_prompt(&[" ".to_string()]), None);
         assert_eq!(
             initial_prompt(&["Verba".to_string(), " Tauri ".to_string(), "bad\0".to_string()]),
-            Some("Verba, Tauri".to_string())
+            Some("Tauri, Verba".to_string()),
+            "most important term last: whisper.cpp cuts a long prompt from the front"
         );
         let long: Vec<String> = (0..500).map(|i| format!("Term{i}")).collect();
-        assert!(initial_prompt(&long).unwrap().chars().count() <= MAX_PROMPT_CHARS);
+        let prompt = initial_prompt(&long).unwrap();
+        assert!(prompt.chars().count() <= MAX_PROMPT_CHARS);
+        assert!(prompt.ends_with(", Term0"), "the first terms are kept, at the end");
     }
 
     #[test]

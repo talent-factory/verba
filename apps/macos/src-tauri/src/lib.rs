@@ -6,6 +6,7 @@ mod audio;
 mod build_stamp;
 mod cancel;
 mod config;
+mod context_hints;
 mod costs;
 mod deliver;
 mod detect;
@@ -186,6 +187,7 @@ pub fn run() {
             paste::paste_text,
             paste::press_enter,
             detect::detect_surface,
+            context_hints::context_hints,
             secret::secret_get,
             secret::secret_set,
             secret::secret_delete,

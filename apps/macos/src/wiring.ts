@@ -12,6 +12,7 @@ import { TranscriptionSwitch } from './transcriptionSwitch';
 import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
+import { mergeTerms } from './contextHints';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -309,12 +310,24 @@ export async function createDictationController(): Promise<{
 		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
 			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
-			transcribe: (audioPath, signal) => transcription.transcribe(audioPath, configState.current.glossary, signal),
+			// VERBA-68: this dictation's context terms after the glossary.
+			transcribe: (audioPath, signal, contextHints) =>
+				transcription.transcribe(audioPath, mergeTerms(configState.current.glossary, contextHints ?? []), signal),
 			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
 		},
 		cleanup: cleanupPort,
+		// Context hints (VERBA-68): identifiers from the focused editor/terminal
+		// window or herdr pane repo, collected while recording. Off via
+		// `transcription.contextHints: false`; read per dictation.
+		contextHints: {
+			capture: async () => {
+				const cfg = configState.current;
+				if (!cfg.contextHints) { return []; }
+				return invoke<string[]>('context_hints', { editorApps: cfg.editorApps, terminalApps: cfg.terminalApps });
+			},
+		},
 		notifier,
 		store,
 		costs,

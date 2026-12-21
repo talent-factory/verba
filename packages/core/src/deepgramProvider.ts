@@ -91,6 +91,9 @@ export function isVersionRejection(error: unknown): boolean {
 	if (err?.status !== 400 && err?.status !== 403 && err?.status !== 404) {
 		return false;
 	}
+	if (isKeytermLimitError(error)) {
+		return false;
+	}
 	return typeof err.message === 'string' && /model|version/i.test(err.message);
 }
 
@@ -109,39 +112,68 @@ export type ApiKeyPrompt = () => Promise<string | undefined>;
 export const DEEPGRAM_KEYTERM_TOKEN_LIMIT = 500;
 
 /**
- * The budget `truncateKeyterms` fills: below the hard limit, because the
- * per-term estimate is fitted to measurements, not to Deepgram's (unpublished)
- * tokenizer.
+ * The budget `truncateKeyterms` and `fallbackKeyterms` fill: below the hard
+ * limit, because both estimates are fitted to measurements, not to Deepgram's
+ * (unpublished) tokenizer.
  */
 export const KEYTERM_TOKEN_BUDGET = 480;
 
 /**
- * Upper estimate of the tokens one keyterm costs against
- * {@link DEEPGRAM_KEYTERM_TOKEN_LIMIT}.
+ * Estimate of the tokens one keyterm costs against
+ * {@link DEEPGRAM_KEYTERM_TOKEN_LIMIT}, fitted to real glossaries (VERBA-82):
+ * 5 tokens per term, 0.4 per ASCII letter or digit, 1 per other UTF-8 byte.
  *
- * Deepgram does not publish its tokenizer, so the formula is fitted to
- * measurements against the live pre-recorded API (Nova-3, VERBA-76,
- * 2026-12-21), by finding the largest list of distinct terms that still
- * returns 200:
+ * Deepgram does not publish its tokenizer. Measured against the live
+ * pre-recorded API (Nova-3, `language=multi`, 2026-12-21; largest prefix of
+ * distinct terms that still returns 200), this estimate on a budget of 480
+ * sends (sent / measured maximum):
+ *
+ * - this repository's `.verba-glossary.json`: 40 / 49 (shuffled 41 / 50);
+ * - camelCase identifiers from the TypeScript sources: 45 / 51, 42 / 52;
+ * - snake_case identifiers from the Rust sources: 35 / 44;
+ * - English dictionary words: 53 / 66; German UI words: 52 / 72;
+ * - multi-word documentation headings: 31 / 42;
+ * - 102 common acronyms (`AWS`, `JWT`, `K8s`, …): 69 / 78.
+ *
+ * Real words and identifiers cost about 0.2–0.35 tokens per character. A
+ * random string costs up to 0.8 (see {@link estimateKeytermTokensConservative}),
+ * which this estimate cannot tell from an identifier: such a list may exceed
+ * the limit. Deepgram then rejects the request ({@link isKeytermLimitError})
+ * and every Deepgram path sends it once more with {@link fallbackKeyterms}.
+ * Never loosen this further without re-measuring: every rejection uploads the
+ * audio twice.
+ */
+export function estimateKeytermTokens(term: string): number {
+	const { alphanumeric, otherBytes } = countKeytermChars(term);
+	return 5 + Math.ceil(alphanumeric * 0.4) + otherBytes;
+}
+
+/**
+ * Upper estimate of the tokens one keyterm costs, at or above every measured
+ * case (VERBA-76): 5 tokens per term, 0.8 per ASCII letter or digit, 1 per
+ * other UTF-8 byte. Used for the retry list ({@link fallbackKeyterms}), so a
+ * list built with it is not expected to be rejected.
+ *
+ * Measured against the live pre-recorded API (Nova-3, VERBA-76, 2026-12-21),
+ * by finding the largest list of distinct terms that still returns 200:
  *
  * - every term has a fixed cost of about 4–5 tokens before its text
  *   (3-letter terms: at most 75 fit, 5-letter: 62, 10-letter: 44);
  * - random ASCII letters cost about 0.73 tokens per character (20-letter: 27
  *   fit, 40-letter: 15), uppercase no more (10: 47, 40: 17,
- *   `SCREAMING_SNAKE` of 40: 16), digits less (10: 55, 40: 23); real words and code identifiers cost far less (the
- *   repository's own glossary: 49 terms fit, ~0.35 per character);
+ *   `SCREAMING_SNAKE` of 40: 16), digits less (10: 55, 40: 23);
  * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
  *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7
  *   letters: 44, like 10 ASCII letters);
  * - `language=multi` costs the most: the same 10-letter list fits 44 times
  *   with `multi`, 58–61 times with `de`/`en`. Deepgram dedupes repeated terms.
- *
- * Hence 5 tokens per term, 0.8 per ASCII letter or digit, 1 per other UTF-8
- * byte — at or above every measured case. A per-character estimate cannot tell
- * a code identifier from a random string, so it overestimates real glossaries;
- * underestimating would turn the request into a 400.
  */
-export function estimateKeytermTokens(term: string): number {
+export function estimateKeytermTokensConservative(term: string): number {
+	const { alphanumeric, otherBytes } = countKeytermChars(term);
+	return 5 + Math.ceil(alphanumeric * 0.8) + otherBytes;
+}
+
+function countKeytermChars(term: string): { alphanumeric: number; otherBytes: number } {
 	let alphanumeric = 0;
 	let otherBytes = 0;
 	for (const char of term) {
@@ -151,7 +183,7 @@ export function estimateKeytermTokens(term: string): number {
 			otherBytes += utf8Length(char);
 		}
 	}
-	return 5 + Math.ceil(alphanumeric * 0.8) + otherBytes;
+	return { alphanumeric, otherBytes };
 }
 
 /** UTF-8 byte length of one code point (TextEncoder-free, so it runs everywhere core runs). */
@@ -179,25 +211,77 @@ function utf8Length(char: string): number {
  * maintaining a hand-copied duplicate that can silently drift.
  */
 export function truncateKeyterms(glossary: string[]): string[] {
+	const { keyterms, tokenCount } = fillKeytermBudget(glossary, estimateKeytermTokens);
+	if (keyterms.length < glossary.length) {
+		console.log(
+			`[Verba] Glossary truncated: ${keyterms.length}/${glossary.length} terms sent as keyterms (${tokenCount} estimated tokens, budget ${KEYTERM_TOKEN_BUDGET})`
+		);
+	}
+	return keyterms;
+}
+
+/**
+ * The shorter list to send once after Deepgram rejected `keyterms` (the
+ * result of {@link truncateKeyterms}) as over its limit (VERBA-82): the
+ * prefix of `keyterms` that fits {@link KEYTERM_TOKEN_BUDGET} by
+ * {@link estimateKeytermTokensConservative}. If that keeps every term — the
+ * conservative estimate was wrong too — the first half instead, so the retry
+ * always sends fewer terms (for a single term: none, so the dictation still
+ * goes through, only without keyterms).
+ */
+export function fallbackKeyterms(keyterms: string[]): string[] {
+	const conservative = fillKeytermBudget(keyterms, estimateKeytermTokensConservative).keyterms;
+	return conservative.length < keyterms.length
+		? conservative
+		: keyterms.slice(0, Math.floor(keyterms.length / 2));
+}
+
+/** The longest prefix of `terms` whose estimated tokens fit {@link KEYTERM_TOKEN_BUDGET}. */
+function fillKeytermBudget(
+	terms: string[],
+	estimate: (term: string) => number
+): { keyterms: string[]; tokenCount: number } {
 	const keyterms: string[] = [];
 	let tokenCount = 0;
-
-	for (const term of glossary) {
-		const estimated = estimateKeytermTokens(term);
+	for (const term of terms) {
+		const estimated = estimate(term);
 		if (tokenCount + estimated > KEYTERM_TOKEN_BUDGET) {
 			break;
 		}
 		keyterms.push(term);
 		tokenCount += estimated;
 	}
+	return { keyterms, tokenCount };
+}
 
-	if (keyterms.length < glossary.length) {
-		console.log(
-			`[Verba] Glossary truncated: ${keyterms.length}/${glossary.length} terms sent as keyterms (${tokenCount} estimated tokens, budget ${KEYTERM_TOKEN_BUDGET})`
-		);
-	}
+/**
+ * Text of Deepgram's error for a keyterm list over
+ * {@link DEEPGRAM_KEYTERM_TOKEN_LIMIT} ("Bad Request: Keyterm limit exceeded.
+ * The maximum number of tokens across all keyterms is 500.", live 2026-12-21:
+ * in `err_msg` of the pre-recorded 400 and of the streaming handshake's 400,
+ * and in its `dg-error` header). Matched case-insensitively. Mirrored by
+ * `KEYTERM_LIMIT_MARKER` in the macOS app's `transcribe.rs` (test-checked).
+ */
+export const DEEPGRAM_KEYTERM_LIMIT_MARKER = 'keyterm limit exceeded';
 
-	return keyterms;
+/**
+ * Shown when Deepgram rejected the keyterms even after the retry with
+ * {@link fallbackKeyterms} (VERBA-82): says what the user can change.
+ */
+export const KEYTERM_LIMIT_MESSAGE =
+	'Deepgram rejected the glossary as over its keyterm limit (Keyterm limit exceeded), even after shortening the list. Remove or shorten glossary terms: long, random-looking terms and punctuation cost the most.';
+
+/**
+ * Whether a Deepgram error means the keyterm list was over the limit
+ * (VERBA-82): status 400 and {@link DEEPGRAM_KEYTERM_LIMIT_MARKER} in the
+ * message. The SDK's `DeepgramApiError` carries the response body as its
+ * message (no URL, so a glossary term cannot fake it).
+ */
+export function isKeytermLimitError(error: unknown): boolean {
+	const err = error as { status?: unknown; message?: unknown } | null | undefined;
+	return err?.status === 400
+		&& typeof err.message === 'string'
+		&& err.message.toLowerCase().includes(DEEPGRAM_KEYTERM_LIMIT_MARKER);
 }
 
 /**
@@ -269,6 +353,11 @@ export class DeepgramProvider implements TranscriptionBackend {
 	private _language: string = 'auto';
 	/** Set once Deepgram refused the version pin (VERBA-78): later `multi` requests go out unpinned. */
 	private _pinRefused = false;
+	/**
+	 * The last keyterm list Deepgram rejected as over its limit (VERBA-82),
+	 * joined by newlines: the same list is then sent as its fallback at once.
+	 */
+	private _rejectedKeyterms: string | undefined;
 	private readonly secretStorage: SecretStore;
 	private readonly readAudioFile: AudioBytesReader;
 	private readonly promptForApiKey: ApiKeyPrompt;
@@ -298,26 +387,20 @@ export class DeepgramProvider implements TranscriptionBackend {
 		// No `detect_language` with `multi`: detection overrides `language` and
 		// collapses a code-switching recording to one language (VERBA-74).
 		const language = this._language === 'auto' ? 'multi' : this._language;
-		const options: Record<string, unknown> = {
-			model: 'nova-3',
-			language,
-			smart_format: true,
-			...(language === 'multi' && !this._pinRefused ? { version: DEEPGRAM_MULTI_BATCH_VERSION } : {}),
-		};
-
-		if (glossary?.length) {
-			options.keyterm = truncateKeyterms(glossary);
-		}
+		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
 
 		let response: any;
 		try {
-			response = await this.requestWithVersionFallback(client, audioBuffer, options);
+			response = await this.requestWithKeytermFallback(client, audioBuffer, language, keyterms);
 		} catch (err: unknown) {
 			// A 403 refusing the model (the retry, or a fixed language) is not a bad key (VERBA-78).
 			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403) && !isVersionRejection(err)) {
 				this._client = null;
 				const deleted = await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey);
 				throw new Error(deleted ? INVALID_DEEPGRAM_API_KEY_MESSAGE : REPLACED_DEEPGRAM_API_KEY_MESSAGE);
+			}
+			if (isKeytermLimitError(err)) {
+				throw new Error(`Transcription failed: ${KEYTERM_LIMIT_MESSAGE}`);
 			}
 			const detail = err instanceof Error ? err.message : String(err);
 			throw new Error(`Transcription failed: ${detail}`);
@@ -326,7 +409,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 		// Deepgram SDK returns { result, error } union — check for error response
 		if (response?.error) {
 			const errMsg = response.error?.message || JSON.stringify(response.error);
-			throw new Error(`Transcription failed: ${errMsg}`);
+			throw new Error(`Transcription failed: ${isKeytermLimitError(response.error) ? KEYTERM_LIMIT_MESSAGE : errMsg}`);
 		}
 
 		if (!response?.result) {
@@ -343,11 +426,71 @@ export class DeepgramProvider implements TranscriptionBackend {
 	}
 
 	/**
+	 * Request options for one attempt. The version pin is read per attempt, so
+	 * a retry after a refused pin goes out unpinned.
+	 */
+	private options(language: string, keyterms: string[]): Record<string, unknown> {
+		return {
+			model: 'nova-3',
+			language,
+			smart_format: true,
+			...(language === 'multi' && !this._pinRefused ? { version: DEEPGRAM_MULTI_BATCH_VERSION } : {}),
+			...(keyterms.length ? { keyterm: keyterms } : {}),
+		};
+	}
+
+	/**
+	 * Sends the request with `keyterms`; if Deepgram rejects them as over its
+	 * limit ({@link isKeytermLimitError}), sends it once more with
+	 * {@link fallbackKeyterms} (VERBA-82). A rejected list is remembered, so
+	 * later dictations with the same glossary send the fallback at once instead
+	 * of uploading the audio twice. Each attempt may also take the version
+	 * retry (VERBA-78), but that one happens once per provider, so a
+	 * transcription makes at most three requests. Only the last request's
+	 * response is returned, so the cost is counted at most once.
+	 */
+	private async requestWithKeytermFallback(
+		client: any,
+		audio: Uint8Array,
+		language: string,
+		keyterms: string[]
+	): Promise<any> {
+		const signature = keyterms.join('\n');
+		const knownToFail = keyterms.length > 0 && this._rejectedKeyterms === signature;
+		const send = (terms: string[]) => this.requestWithVersionFallback(client, audio, this.options(language, terms));
+		if (keyterms.length === 0 || knownToFail) {
+			return send(knownToFail ? fallbackKeyterms(keyterms) : keyterms);
+		}
+
+		let rejection: unknown;
+		try {
+			const response = await send(keyterms);
+			if (!isKeytermLimitError(response?.error)) {
+				return response;
+			}
+			rejection = response.error;
+		} catch (err: unknown) {
+			if (!isKeytermLimitError(err)) {
+				throw err;
+			}
+			rejection = err;
+		}
+
+		const retry = fallbackKeyterms(keyterms);
+		console.warn(
+			`[Verba] Deepgram rejected ${keyterms.length} keyterms as over its limit (${String((rejection as { message?: unknown }).message).substring(0, 200)}); retrying once with ${retry.length}`
+		);
+		this._rejectedKeyterms = signature;
+		return send(retry);
+	}
+
+	/**
 	 * Sends the request; if it carried the version pin and Deepgram refused
 	 * that version ({@link isVersionRejection}), sends it once more without
 	 * `version` (the behaviour before VERBA-74). The SDK reports API errors in
-	 * the `{ error }` union and may also throw, so both are checked. A refused
-	 * request is not billed, so the retry costs nothing extra.
+	 * the `{ error }` union and may also throw, so both are checked. Only the
+	 * response of the request that is kept is returned, so its cost is counted
+	 * once.
 	 */
 	private async requestWithVersionFallback(
 		client: any,

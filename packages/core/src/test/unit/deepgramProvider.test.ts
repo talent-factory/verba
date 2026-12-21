@@ -13,7 +13,51 @@ import {
 	DEEPGRAM_MULTI_BATCH_VERSION,
 	API_KEY_STORAGE_KEY,
 	isVersionRejection,
+	isKeytermLimitError,
+	fallbackKeyterms,
+	estimateKeytermTokensConservative,
+	DEEPGRAM_KEYTERM_LIMIT_MARKER,
+	KEYTERM_LIMIT_MESSAGE,
 } from '../../deepgramProvider';
+
+// Measured against the live API (Nova-3, language=multi, VERBA-82): the
+// first 49 terms of this repository's .verba-glossary.json (in this order)
+// were accepted, the first 50 were not.
+const REPO_GLOSSARY_PREFIX = [
+	'acquireVsCodeApi', 'ActionQuickPickItem', 'activate', 'AggregatedModel', 'aggregateRecords', 'anthropic-ai/sdk',
+	'API Keys', 'applyExpansions', 'applyGlossary', 'applyTranscriptionProvider', 'Architecture', 'Branching',
+	'Bring Your Own Key', 'Bring-Your-Own-Key', 'buildActionItems', 'buildCostOverviewHtml', 'buildHistoryItems', 'buildModelCard',
+	'buildUsageDetails', 'chunkFileContent', 'Claude Code Integration', 'Claude Code Prompt', 'cleanupFile', 'CleanupService',
+	'clearLastDictation', 'Completed', 'computeEndPosition', 'computeInsertedRanges', 'Configuration', 'Configuration files',
+	'ContextProvider', 'continue', 'Continuous Transcription', 'ContinuousRecorder', 'Contributing', 'Conventions',
+	'cosineSimilarity', 'CostOverviewPanel', 'CostTracker', 'Course Correction', 'Cross-Platform Audio Recording', 'Custom Templates',
+	'deactivate', 'deepgram/sdk', 'detectWindowsAudioDevice', 'detectWindowsAudioDevicePowerShell', 'Developer-Specific Prompt Templates', 'Development',
+	'Dictation in Editor and Terminal', 'DictationPipeline', 'DictationRecord', 'EditorDictationRecord', 'EmbeddingService', 'esbuild',
+	'escapeHtml', 'executeUndo', 'Expansion', 'Features', 'FfmpegRecorder', 'filterTerms',
+];
+const REPO_GLOSSARY_MEASURED_MAX = 49;
+
+// 102 common acronyms; the first 78 were accepted (VERBA-82).
+const ACRONYMS = [
+	'AWS', 'JWT', 'K8s', 'API', 'SDK', 'CLI',
+	'REST', 'JSON', 'YAML', 'HTTP', 'HTTPS', 'OAuth',
+	'SSO', 'SAML', 'LDAP', 'DNS', 'TCP', 'UDP',
+	'CI', 'CD', 'PR', 'MR', 'VPC', 'IAM',
+	'S3', 'EC2', 'RDS', 'GCP', 'GKE', 'AKS',
+	'SQL', 'NoSQL', 'ORM', 'CRUD', 'TLS', 'SSL',
+	'SSH', 'VPN', 'CDN', 'CSS', 'HTML', 'DOM',
+	'XML', 'gRPC', 'GraphQL', 'WASM', 'JVM', 'JDK',
+	'JRE', 'NPM', 'PNPM', 'Vite', 'ESM', 'CJS',
+	'TTL', 'LRU', 'FIFO', 'GPU', 'CPU', 'RAM',
+	'SSD', 'NVMe', 'USB', 'BLE', 'NFC', 'IoT',
+	'MQTT', 'AMQP', 'SMTP', 'IMAP', 'POP3', 'FTP',
+	'SFTP', 'SCP', 'RBAC', 'ABAC', 'MFA', 'TOTP',
+	'OTP', 'PKI', 'CSR', 'CRL', 'OCSP', 'HSM',
+	'KMS', 'SIEM', 'SOC', 'NOC', 'SLA', 'SLO',
+	'SLI', 'KPI', 'OKR', 'MVP', 'POC', 'UAT',
+	'QA', 'E2E', 'TDD', 'BDD', 'DDD', 'CQRS',
+];
+const ACRONYMS_MEASURED_MAX = 78;
 
 // Fake SecretStore matching the SecretStore interface in adapters.ts
 function createFakeSecretStorage(): {
@@ -47,16 +91,16 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('keeps every term when the estimated token budget is exactly met', () => {
-		// Each 6-letter term is estimated at 5 + ceil(6 * 0.8) = 10 tokens.
-		// 48 terms * 10 = 480 === budget; a 49th would make 490.
-		const terms = Array.from({ length: 49 }, (_, i) => letters(i, 6));
+		// Each 6-letter term is estimated at 5 + ceil(6 * 0.4) = 8 tokens.
+		// 60 terms * 8 = 480 === budget; a 61st would make 488.
+		const terms = Array.from({ length: 61 }, (_, i) => letters(i, 6));
 		const result = truncateKeyterms(terms);
-		assert.deepStrictEqual(result, terms.slice(0, 48));
+		assert.deepStrictEqual(result, terms.slice(0, 60));
 	});
 
 	test('the first term that does not fit ends the list, shorter ones after it are not sent', () => {
-		// 47 * 10 = 470 tokens; the 40-letter term (37) does not fit, 'ab' (7) would.
-		const fillers = Array.from({ length: 47 }, (_, i) => letters(i, 6));
+		// 59 * 8 = 472 tokens; the 40-letter term (21) does not fit, 'ab' (6) would.
+		const fillers = Array.from({ length: 59 }, (_, i) => letters(i, 6));
 		const result = truncateKeyterms([...fillers, 'x'.repeat(40), 'ab']);
 		assert.deepStrictEqual(result, fillers);
 	});
@@ -68,14 +112,14 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('keeps a single term exactly at the budget boundary', () => {
-		// 594 letters → 5 + ceil(594 * 0.8) = 5 + 476 = 481 > 480, 593 → 5 + 475 = 480.
-		const term = 'x'.repeat(593);
+		// 1187 letters → 5 + ceil(474.8) = 480, 1188 → 5 + ceil(475.2) = 481.
+		const term = 'x'.repeat(1187);
 		assert.strictEqual(estimateKeytermTokens(term), KEYTERM_TOKEN_BUDGET);
 		assert.deepStrictEqual(truncateKeyterms([term]), [term]);
 	});
 
 	test('drops a single term whose own estimated cost alone exceeds the budget', () => {
-		const term = 'x'.repeat(594);
+		const term = 'x'.repeat(1188);
 		assert.strictEqual(estimateKeytermTokens(term), KEYTERM_TOKEN_BUDGET + 1);
 		assert.deepStrictEqual(truncateKeyterms([term]), []);
 	});
@@ -85,11 +129,27 @@ suite('truncateKeyterms', () => {
 		assert.ok(KEYTERM_TOKEN_BUDGET < DEEPGRAM_KEYTERM_TOKEN_LIMIT);
 	});
 
+	test('sends far more of a real glossary than the conservative estimate, below what Deepgram accepted (VERBA-82)', () => {
+		const result = truncateKeyterms(REPO_GLOSSARY_PREFIX);
+		const conservative = fallbackKeyterms(result);
+		assert.ok(result.length < REPO_GLOSSARY_MEASURED_MAX, `${result.length} terms sent, ${REPO_GLOSSARY_MEASURED_MAX} measured to pass`);
+		assert.ok(result.length >= 40, `${result.length} terms sent, expected at least 40`);
+		assert.ok(conservative.length <= 26, `${conservative.length} terms in the conservative list`);
+	});
+
+	test('stays below what Deepgram accepted for real acronyms (VERBA-82)', () => {
+		const result = truncateKeyterms(ACRONYMS);
+		assert.ok(result.length < ACRONYMS_MEASURED_MAX, `${result.length} terms sent, ${ACRONYMS_MEASURED_MAX} measured to pass`);
+	});
+});
+
+suite('fallbackKeyterms (VERBA-82)', () => {
 	// Measured maxima against the live API (Nova-3, language=multi, VERBA-76):
-	// the most distinct terms of each shape that Deepgram still accepted.
-	// The truncated list must stay below what was measured to pass. The terms
-	// only match the measured shapes in length and character class, which is
-	// all the estimate looks at; they check the estimate, not Deepgram's tokenizer.
+	// the most distinct terms of each shape that Deepgram still accepted. The
+	// loose estimate may send more of these random shapes (Deepgram then rejects
+	// the list); the retry list must stay below what was measured to pass. The
+	// terms only match the measured shapes in length and character class, which
+	// is all the estimates look at; they check the estimates, not Deepgram's tokenizer.
 	const measured: { name: string; make: (i: number) => string; max: number }[] = [
 		{ name: '3 letters', make: (i) => letters(i, 3), max: 75 },
 		{ name: '5 letters', make: (i) => letters(i, 5), max: 62 },
@@ -107,42 +167,103 @@ suite('truncateKeyterms', () => {
 		{ name: 'umlauts (7 letters + 3 umlauts)', make: (i) => `äöü${letters(i, 7)}`, max: 44 },
 	];
 	for (const { name, make, max } of measured) {
-		test(`never sends more terms than Deepgram accepted: ${name}`, () => {
+		test(`the retry never sends more terms than Deepgram accepted: ${name}`, () => {
 			const terms = Array.from({ length: 200 }, (_, i) => make(i));
-			const result = truncateKeyterms(terms);
+			const primary = truncateKeyterms(terms);
+			const result = fallbackKeyterms(primary);
 			assert.strictEqual(new Set(result).size, result.length, 'terms must be distinct (Deepgram dedupes)');
 			assert.ok(result.length > 0);
+			assert.ok(result.length < primary.length, 'the retry must send fewer terms');
 			assert.ok(result.length < max, `${result.length} terms sent, ${max} measured to pass`);
 		});
 	}
 
-	test('a glossary of 100 short acronyms no longer exceeds the limit (VERBA-76)', () => {
-		// The old estimate (ceil(length / 3), budget 200) sent all of these; Deepgram
-		// answered 400 "Keyterm limit exceeded" and the whole dictation failed.
+	test('a glossary of 100 short acronyms stays below the limit on the retry (VERBA-76)', () => {
+		// The VERBA-76 estimate (ceil(length / 3), budget 200) sent all of these;
+		// Deepgram answered 400 "Keyterm limit exceeded".
 		const acronyms = Array.from({ length: 100 }, (_, i) => letters(i, 3).toUpperCase());
-		const result = truncateKeyterms(acronyms);
+		const result = fallbackKeyterms(truncateKeyterms(acronyms));
 		assert.ok(result.length < 75, `${result.length} terms sent, at most 75 three-letter terms fit`);
+	});
+
+	test('is a prefix of the list, so the most important terms stay', () => {
+		const primary = truncateKeyterms(Array.from({ length: 200 }, (_, i) => letters(i, 10)));
+		const result = fallbackKeyterms(primary);
+		assert.deepStrictEqual(result, primary.slice(0, result.length));
+	});
+
+	test('halves a list the conservative estimate would keep whole', () => {
+		assert.deepStrictEqual(fallbackKeyterms(['a', 'b', 'c', 'd', 'e']), ['a', 'b']);
+		assert.deepStrictEqual(fallbackKeyterms(['Verba']), []);
+		assert.deepStrictEqual(fallbackKeyterms([]), []);
 	});
 });
 
 suite('estimateKeytermTokens', () => {
-	test('5 per term, 0.8 per ASCII letter or digit, rounded up', () => {
+	test('5 per term, 0.4 per ASCII letter or digit, rounded up', () => {
 		assert.strictEqual(estimateKeytermTokens('a'), 6);
-		assert.strictEqual(estimateKeytermTokens('Verba'), 9);
-		assert.strictEqual(estimateKeytermTokens('Kubernetes'), 13);
-		assert.strictEqual(estimateKeytermTokens('1000000000'), 13);
+		assert.strictEqual(estimateKeytermTokens('Verba'), 7);
+		assert.strictEqual(estimateKeytermTokens('Kubernetes'), 9);
+		assert.strictEqual(estimateKeytermTokens('1000000000'), 9);
 	});
 
 	test('punctuation and spaces cost one token per byte', () => {
-		assert.strictEqual(estimateKeytermTokens('Nova-3'), 5 + 4 + 1);
-		assert.strictEqual(estimateKeytermTokens('@verba/core'), 5 + 8 + 2);
-		assert.strictEqual(estimateKeytermTokens('Claude Code'), 5 + 8 + 1);
+		assert.strictEqual(estimateKeytermTokens('Nova-3'), 5 + 2 + 1);
+		assert.strictEqual(estimateKeytermTokens('@verba/core'), 5 + 4 + 2);
+		assert.strictEqual(estimateKeytermTokens('Claude Code'), 5 + 4 + 1);
 	});
 
 	test('non-ASCII text costs one token per UTF-8 byte', () => {
 		assert.strictEqual(estimateKeytermTokens('ä'), 5 + 2);
 		assert.strictEqual(estimateKeytermTokens('漢'), 5 + 3);
 		assert.strictEqual(estimateKeytermTokens('😀'), 5 + 4);
+	});
+});
+
+suite('estimateKeytermTokensConservative', () => {
+	test('5 per term, 0.8 per ASCII letter or digit, rounded up', () => {
+		assert.strictEqual(estimateKeytermTokensConservative('a'), 6);
+		assert.strictEqual(estimateKeytermTokensConservative('Verba'), 9);
+		assert.strictEqual(estimateKeytermTokensConservative('Kubernetes'), 13);
+		assert.strictEqual(estimateKeytermTokensConservative('1000000000'), 13);
+	});
+
+	test('punctuation and non-ASCII text cost one token per byte', () => {
+		assert.strictEqual(estimateKeytermTokensConservative('Nova-3'), 5 + 4 + 1);
+		assert.strictEqual(estimateKeytermTokensConservative('@verba/core'), 5 + 8 + 2);
+		assert.strictEqual(estimateKeytermTokensConservative('😀'), 5 + 4);
+	});
+
+	test('is never below the loose estimate', () => {
+		for (const term of ['a', 'Verba', 'Nova-3', 'äöü', 'x'.repeat(40), ...REPO_GLOSSARY_PREFIX]) {
+			assert.ok(estimateKeytermTokensConservative(term) >= estimateKeytermTokens(term), term);
+		}
+	});
+});
+
+suite('isKeytermLimitError (VERBA-82)', () => {
+	// The SDK's DeepgramApiError for the live 400 (2026-12-21): the body is the message.
+	const LIVE_MESSAGE =
+		'{"err_code":"Bad Request","err_msg":"Bad Request: Keyterm limit exceeded. The maximum number of tokens across all keyterms is 500.","request_id":"r"}';
+
+	test('matches the 400 Deepgram sends for a list over the limit', () => {
+		assert.strictEqual(isKeytermLimitError(Object.assign(new Error(LIVE_MESSAGE), { status: 400 })), true);
+		assert.strictEqual(isKeytermLimitError({ status: 400, message: 'KEYTERM LIMIT EXCEEDED' }), true);
+	});
+
+	test('rejects other statuses, other messages and non-errors', () => {
+		assert.strictEqual(isKeytermLimitError({ status: 413, message: LIVE_MESSAGE }), false);
+		assert.strictEqual(isKeytermLimitError({ status: 400, message: 'corrupt or unsupported data' }), false);
+		assert.strictEqual(isKeytermLimitError({ status: 400 }), false);
+		assert.strictEqual(isKeytermLimitError(new Error(LIVE_MESSAGE)), false);
+		assert.strictEqual(isKeytermLimitError(null), false);
+		assert.strictEqual(isKeytermLimitError(undefined), false);
+	});
+
+	test('is never taken for a refused model version (VERBA-78)', () => {
+		const err = { status: 400, message: `${LIVE_MESSAGE} model version` };
+		assert.strictEqual(isKeytermLimitError(err), true);
+		assert.strictEqual(isVersionRejection(err), false);
 	});
 });
 
@@ -488,6 +609,149 @@ suite('DeepgramProvider.transcribe', () => {
 		transcribeFile.resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
 		await assert.rejects(() => provider.transcribe('audio.wav'), /No such model/);
 		assert.strictEqual(transcribeFile.callCount, 1);
+	});
+
+	// VERBA-82: a keyterm list over Deepgram's limit is sent once more, shorter.
+	const KEYTERM_LIMIT =
+		'{"err_code":"Bad Request","err_msg":"Bad Request: Keyterm limit exceeded. The maximum number of tokens across all keyterms is 500.","request_id":"r"}';
+	/** Random-shaped terms: the loose estimate sends more than the conservative one. */
+	const glossary = Array.from({ length: 80 }, (_, i) => letters(i, 10));
+
+	async function quietly<T>(run: () => Promise<T>): Promise<{ value: T; warn: sinon.SinonStub }> {
+		const warn = sinon.stub(console, 'warn');
+		const log = sinon.stub(console, 'log');
+		try {
+			return { value: await run(), warn };
+		} finally {
+			warn.restore();
+			log.restore();
+		}
+	}
+
+	test('the live keyterm error text carries the marker', () => {
+		assert.ok(KEYTERM_LIMIT.toLowerCase().includes(DEEPGRAM_KEYTERM_LIMIT_MARKER));
+	});
+
+	test('a keyterm list over the limit (error union) is retried once with the fallback list (VERBA-82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.onSecondCall().resolves(okResponse('hallo', 'de'));
+
+		const { value, warn } = await quietly(() => provider.transcribe('audio.wav', glossary));
+
+		assert.strictEqual(value.text, 'hallo');
+		assert.strictEqual(transcribeFile.callCount, 2);
+		const primary = truncateKeyterms(glossary);
+		const [first, second] = [transcribeFile.firstCall.args[1], transcribeFile.secondCall.args[1]];
+		assert.deepStrictEqual(first.keyterm, primary);
+		assert.deepStrictEqual(second.keyterm, fallbackKeyterms(primary));
+		assert.ok(second.keyterm.length < first.keyterm.length);
+		assert.deepStrictEqual({ ...second, keyterm: first.keyterm }, first, 'only the keyterms change');
+		assert.strictEqual(warn.callCount, 1);
+		assert.ok(!String(warn.firstCall.args[0]).includes(glossary[0]), 'log must not name the keyterms');
+	});
+
+	test('a thrown keyterm limit error is retried too and never deletes the key (VERBA-82)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.onFirstCall().rejects(apiError(400, KEYTERM_LIMIT));
+		transcribeFile.onSecondCall().resolves(okResponse('hallo', 'de'));
+
+		const { value } = await quietly(() => provider.transcribe('audio.wav', glossary));
+
+		assert.strictEqual(value.text, 'hallo');
+		assert.strictEqual(transcribeFile.callCount, 2);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('a rejected list is sent as its fallback at once the next time (VERBA-82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.resolves(okResponse('hallo', 'de'));
+
+		await quietly(async () => {
+			await provider.transcribe('audio.wav', glossary);
+			await provider.transcribe('audio.wav', glossary);
+		});
+
+		assert.strictEqual(transcribeFile.callCount, 3);
+		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, fallbackKeyterms(truncateKeyterms(glossary)));
+	});
+
+	test('a changed glossary is sent in full again after a rejection (VERBA-82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.resolves(okResponse('hallo', 'de'));
+		const changed = ['Verba', ...glossary];
+
+		await quietly(async () => {
+			await provider.transcribe('audio.wav', glossary);
+			await provider.transcribe('audio.wav', changed);
+		});
+
+		assert.strictEqual(transcribeFile.callCount, 3);
+		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, truncateKeyterms(changed));
+	});
+
+	test('a rejected fallback list is reported, without a third request (VERBA-82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+
+		await quietly(() => assert.rejects(() => provider.transcribe('audio.wav', glossary), {
+			message: `Transcription failed: ${KEYTERM_LIMIT_MESSAGE}`,
+		}));
+
+		assert.strictEqual(transcribeFile.callCount, 2);
+	});
+
+	test('keyterm retry, then a refused pin: three requests, the last unpinned with the fallback (VERBA-78/82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onCall(0).resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.onCall(1).resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		transcribeFile.onCall(2).resolves(okResponse('hallo', undefined));
+
+		const { value } = await quietly(() => provider.transcribe('audio.wav', glossary));
+
+		assert.strictEqual(value.text, 'hallo');
+		assert.strictEqual(transcribeFile.callCount, 3);
+		const calls = transcribeFile.getCalls().map((c) => c.args[1]);
+		const fallback = fallbackKeyterms(truncateKeyterms(glossary));
+		assert.strictEqual(calls[0].version, DEEPGRAM_MULTI_BATCH_VERSION);
+		assert.strictEqual(calls[1].version, DEEPGRAM_MULTI_BATCH_VERSION);
+		assert.deepStrictEqual(calls[1].keyterm, fallback);
+		assert.ok(!('version' in calls[2]));
+		assert.deepStrictEqual(calls[2].keyterm, fallback);
+	});
+
+	test('a refused pin, then a keyterm retry: three requests, the retry unpinned (VERBA-78/82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onCall(0).resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		transcribeFile.onCall(1).resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.onCall(2).resolves(okResponse('hallo', undefined));
+
+		const { value } = await quietly(() => provider.transcribe('audio.wav', glossary));
+
+		assert.strictEqual(value.text, 'hallo');
+		assert.strictEqual(transcribeFile.callCount, 3);
+		const calls = transcribeFile.getCalls().map((c) => c.args[1]);
+		assert.ok(!('version' in calls[1]));
+		assert.ok(!('version' in calls[2]));
+		assert.deepStrictEqual(calls[2].keyterm, fallbackKeyterms(truncateKeyterms(glossary)));
+	});
+
+	test('a keyterm limit error on a pinned request is not taken for a refused pin (VERBA-82)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, `${KEYTERM_LIMIT} model version`) });
+		transcribeFile.onSecondCall().resolves(okResponse('hallo', undefined));
+
+		await quietly(() => provider.transcribe('audio.wav', glossary));
+
+		assert.strictEqual(transcribeFile.callCount, 2);
+		assert.strictEqual(transcribeFile.secondCall.args[1].version, DEEPGRAM_MULTI_BATCH_VERSION, 'the pin stays');
 	});
 });
 

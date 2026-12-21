@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
-import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
+import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
 // `../src-tauri/src/transcribe.rs` — there is no shared type across the
@@ -138,6 +138,9 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			?? await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
 		this.preparedApiKey = undefined;
 		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
+		// Rust sends `fallbackKeyterms` once if Deepgram rejects `keyterms` as over
+		// its limit, and remembers the rejection itself (VERBA-82).
+		const fallback = keyterms.length ? fallbackKeyterms(keyterms) : null;
 
 		const requestId = crypto.randomUUID();
 		// A dispatched Tauri `invoke` can't be cancelled, so on abort fire
@@ -152,6 +155,7 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 				apiKey,
 				audioPath: source,
 				keyterms,
+				fallbackKeyterms: fallback,
 				language: this.language,
 				requestId,
 			});

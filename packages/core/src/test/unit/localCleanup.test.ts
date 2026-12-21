@@ -270,12 +270,26 @@ suite('buildLocalCleanupMessages (VERBA-80)', () => {
 		assert.ok(buildLocalCleanupMessages('Hallo', undefined).some(m => m.role === 'assistant'));
 	});
 
-	test('the Freitext template counts as plain cleanup, also with a custom prompt', () => {
-		const config = resolveConfig(new ObjectConfigProvider({ templates: [{ name: 'Freitext', prompt: 'Mein eigener Cleanup.' }] }));
+	test('the bundled Freitext template gets the examples', () => {
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})));
+		assert.strictEqual(context.plainCleanup, true);
+		assert.ok(buildLocalCleanupMessages('Hallo', context).some(m => m.role === 'assistant'));
+	});
+
+	test('a custom Freitext prompt gets only the shared prompt (it may ask for a translation the examples would contradict)', () => {
+		const config = resolveConfig(new ObjectConfigProvider({ templates: [{ name: 'Freitext', prompt: 'Translate the dictation into English.' }] }));
 		const context = cleanupContextFor(config);
-		const messages = buildLocalCleanupMessages('Hallo', context);
-		assert.ok(messages.some(m => m.role === 'assistant'));
-		assert.match(messages[0].content, /Mein eigener Cleanup\./);
+		assert.strictEqual(context.plainCleanup, true);
+		assert.deepStrictEqual(buildLocalCleanupMessages('Hallo', context), shared('Hallo', context));
+	});
+
+	test('a main language other than German or English gets only the shared prompt (no de/en examples)', () => {
+		for (const lang of ['fr', 'es', 'it']) {
+			const context = { detectedLanguage: lang as LanguageCode };
+			assert.deepStrictEqual(buildLocalCleanupMessages('Bonjour', context), shared('Bonjour', context), lang);
+		}
+		const bundled = cleanupContextFor(resolveConfig(new ObjectConfigProvider({ language: 'fr' })));
+		assert.ok(!buildLocalCleanupMessages('Bonjour', bundled).some(m => m.role === 'assistant'));
 	});
 
 	test('a plain cleanup with a glossary adds the misheard-term hint to the system prompt only', () => {
@@ -283,7 +297,9 @@ suite('buildLocalCleanupMessages (VERBA-80)', () => {
 		const prompt = buildCleanupPrompt('the cooper netties cluster', context, ['Kubernetes'], []);
 		const messages = buildLocalCleanupMessages('the cooper netties cluster', context, ['Kubernetes']);
 		assert.ok(messages[0].content.startsWith(prompt.systemPrompt));
-		assert.match(messages[0].content.slice(prompt.systemPrompt.length), /misheard.*Kubernetes/);
+		const hint = messages[0].content.slice(prompt.systemPrompt.length);
+		assert.match(hint, /misheard.*terms listed above/);
+		assert.doesNotMatch(hint, /Kubernetes/, 'the term list stays in the shared prompt only (once)');
 		assert.doesNotMatch(buildLocalCleanupMessages('x', context)[0].content, /misheard/);
 	});
 

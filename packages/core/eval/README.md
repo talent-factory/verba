@@ -35,7 +35,7 @@ VERBA-80 (2026-12-21): `ollama:` backends get `buildLocalCleanupMessages`, the
 messages `LocalCleanupService` sends — core's shared prompt plus, for a plain
 cleanup (no template or *Freitext*, no `outputLanguage`, no selection),
 mixed-language example turns, a clean-only reminder and a misheard-glossary
-hint. Claude keeps `buildCleanupPrompt` alone. A `Freitext` case sets
+hint (not for a custom Freitext prompt or a main language other than de/en). Claude keeps `buildCleanupPrompt` alone. A `Freitext` case sets
 `plainCleanup` as `cleanupContextFor` does. A new case `en-glossary-untouched`
 (32 in all) checks that a glossary next to a transcript without its terms
 changes nothing. Keep the examples in `localCleanup.ts` unlike the testset.

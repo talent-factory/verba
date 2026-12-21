@@ -195,6 +195,9 @@ text:          # Quicksync
 - **Cost:** each call bills your Deepgram key per audio minute (Nova-3
   pre-recorded, about $0.0043/min as of 2026-03) plus the Claude cleanup
   tokens (none with `cleanup.provider: "local"`). A one-hour meeting costs roughly $0.26 for the transcription alone.
+- **File size:** files over 100 MB are refused (`audio file too large (max 100 MB)`).
+  One hour of WAV is larger than that even at 16 kHz mono (about 115 MB), so
+  save long recordings as `.m4a`, `.mp3` or `.ogg`.
   The server does not track costs.
 - **Mixed languages:** in a test, a recording that switched from English to
   German returned only the German part with `multi` and only the English part

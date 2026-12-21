@@ -319,8 +319,8 @@ export async function createDictationController(): Promise<{
 		},
 		cleanup: cleanupPort,
 		// Context hints (VERBA-68): identifiers from the focused editor/terminal
-		// window or herdr pane repo, collected while recording. Off via
-		// `transcription.contextHints: false`; read per dictation.
+		// window or herdr pane repo, collected while recording. Opt-in via
+		// `transcription.contextHints: true` (VERBA-73); read per dictation.
 		contextHints: {
 			capture: async () => {
 				const cfg = configState.current;

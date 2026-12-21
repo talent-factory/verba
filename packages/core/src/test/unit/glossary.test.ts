@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 
+import { truncateKeyterms } from '../../deepgramProvider';
 import { mergeGlossary, parseGlossaryEntries, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, toGlossaryTerm } from '../../glossary';
 
 suite('parseGlossaryFile', () => {
@@ -37,24 +38,43 @@ suite('parseGlossaryFile', () => {
 });
 
 suite('mergeGlossary', () => {
-	test('puts project terms first and deduplicates', () => {
-		assert.deepStrictEqual(mergeGlossary(['b', 'a'], ['a', 'c']), ['b', 'a', 'c']);
+	test('puts global terms first and deduplicates (VERBA-75)', () => {
+		assert.deepStrictEqual(mergeGlossary(['b', 'a'], ['a', 'c']), ['a', 'c', 'b']);
 	});
 
 	test('handles empty inputs', () => {
 		assert.deepStrictEqual(mergeGlossary([], []), []);
 		assert.deepStrictEqual(mergeGlossary([], ['x']), ['x']);
+		assert.deepStrictEqual(mergeGlossary(['x'], []), ['x']);
 	});
 
-	test('important global terms come before unimportant project terms (VERBA-70)', () => {
+	test('important project terms come before unimportant global terms (VERBA-70)', () => {
 		assert.deepStrictEqual(
 			mergeGlossary(['p1', { term: 'p2', important: true }], ['g1', { term: 'g2', important: true }]),
-			['p2', 'g2', 'p1', 'g1'],
+			['g2', 'p2', 'g1', 'p1'],
 		);
 	});
 
-	test('a term marked important in either source is important, at its project position', () => {
+	test('a term in both sources keeps its global position', () => {
+		assert.deepStrictEqual(mergeGlossary(['x', 'both'], ['g', 'both']), ['g', 'both', 'x']);
+	});
+
+	test('a term marked important in either source is important', () => {
 		assert.deepStrictEqual(mergeGlossary(['x', 'both'], [{ term: 'both', important: true }]), ['both', 'x']);
+		assert.deepStrictEqual(mergeGlossary([{ term: 'both', important: true }], ['g', 'both']), ['both', 'g']);
+	});
+
+	test('a large generated project glossary does not push global terms out of the keyterm budget (VERBA-75)', () => {
+		const project = Array.from({ length: 204 }, (_, i) => `projectSymbolName${i}`);
+		const keyterms = truncateKeyterms(mergeGlossary(project, ['Deepgram', 'Verba']));
+		assert.ok(keyterms.length < 204, 'the scenario must actually truncate');
+		assert.deepStrictEqual(keyterms.slice(0, 2), ['Deepgram', 'Verba']);
+	});
+
+	test('an important project term still goes before global terms under truncation', () => {
+		const project = [...Array.from({ length: 204 }, (_, i) => `projectSymbolName${i}`), { term: 'MustKeep', important: true }];
+		const keyterms = truncateKeyterms(mergeGlossary(project, ['Deepgram']));
+		assert.deepStrictEqual(keyterms.slice(0, 2), ['MustKeep', 'Deepgram']);
 	});
 });
 

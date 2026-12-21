@@ -30,7 +30,7 @@ An entry is either a plain string or an object that marks the term as important.
 ]
 ```
 
-Important terms are listed first wherever the glossary is used: they are the first keyterms sent to Deepgram, the start of whisper.cpp's initial prompt in offline mode, and the start of the list in Claude's cleanup instruction. When the glossary is longer than Deepgram's keyterm budget or whisper.cpp's prompt limit (600 characters), the terms at the end are dropped, so important terms are kept and unmarked ones go first. Within the same priority, project terms come before global terms; a term listed in both places is important if either marks it.
+Important terms are listed first wherever the glossary is used: they are the first keyterms sent to Deepgram, the start of whisper.cpp's initial prompt in offline mode, and the start of the list in Claude's cleanup instruction. When the glossary is longer than Deepgram's keyterm budget or whisper.cpp's prompt limit (600 characters), the terms at the end are dropped, so important terms are kept and unmarked ones go first. Within the same priority, global terms come before project terms: you maintain the global list by hand, while a project glossary is often generated (see below) and can run to hundreds of code symbols, which would otherwise push your own terms out of Deepgram's budget. A term listed in both places keeps its global position and is important if either marks it. Mark the project terms that must reach Deepgram as important.
 
 Deepgram's Nova-3 `keyterm` parameter has no weights or boost values, so "important" means priority, not a stronger bias for the same term. Verba sends every keyterm as the plain term.
 

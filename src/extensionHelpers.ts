@@ -54,8 +54,8 @@ export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expa
  * The glossary the VS Code host uses: the terms of a `.verba-glossary.json`
  * (`content`, `undefined` when there is none) merged with the global
  * `verba.glossary` entries. Important terms come first, from either source
- * (VERBA-70); within the same priority workspace terms come before global
- * ones. Never throws: unusable content adds a `warning` and only the global
+ * (VERBA-70); within the same priority global terms come before workspace
+ * ones (VERBA-75). Never throws: unusable content adds a `warning` and only the global
  * terms are returned.
  */
 export function resolveWorkspaceGlossary(

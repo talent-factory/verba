@@ -324,7 +324,7 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 
 		// Workspace terms merged with the global entries (with their important
-		// flags, VERBA-70): important terms first, then workspace before global.
+		// flags, VERBA-70): important terms first, then global before workspace (VERBA-75).
 		const { terms, warning } = resolveWorkspaceGlossary(content, resolvedVerbaConfig().glossaryEntries);
 		if (warning) {
 			console.warn(`[Verba] ${warning}, ignoring`);

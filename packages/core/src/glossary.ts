@@ -102,13 +102,19 @@ export function parseGlossaryFile(content: string): ParsedGlossaryFile {
 
 /**
  * Merges project and global terms into one priority-ordered list: important
- * terms first (from either source), and within the same priority project
- * terms before global terms. A term present in both keeps its project
- * position and is important if either source marks it.
+ * terms first (from either source), and within the same priority global terms
+ * before project terms. A term present in both keeps its global position and
+ * is important if either source marks it.
+ *
+ * Global terms go first because the user maintains them by hand, while a
+ * project glossary is often generated (`dictation.generateGlossary`) and runs
+ * to hundreds of code symbols. Deepgram's keyterm budget (`truncateKeyterms`)
+ * cuts from the end, so a large project file must not push the user's own
+ * terms out (VERBA-75). Project terms that must survive are marked important.
  */
 export function mergeGlossary(
 	projectTerms: readonly (string | GlossaryTerm)[],
 	globalTerms: readonly (string | GlossaryTerm)[],
 ): string[] {
-	return prioritizeGlossary([...projectTerms, ...globalTerms]);
+	return prioritizeGlossary([...globalTerms, ...projectTerms]);
 }

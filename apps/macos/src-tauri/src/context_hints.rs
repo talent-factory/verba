@@ -14,8 +14,8 @@
 //!   Verba never switches it on for them: setting `AXManualAccessibility`
 //!   would put VS Code into its screen-reader mode.
 //! - **herdr agent pane** (terminal in front): the pane's repo (`detect.rs`);
-//!   names declared in its working set (changed, untracked and recently
-//!   committed files per `git`). Cached per repo for a short while.
+//!   names declared in its working set (untracked and recently committed
+//!   files per `git`). Cached per repo for a short while.
 //!
 //! Privacy: nothing while Secure Event Input is on or a secure text field has
 //! focus; without the Accessibility grant the window part is skipped
@@ -123,8 +123,29 @@ fn ranked<'a>(candidates: impl Iterator<Item = &'a str>, max: usize) -> Vec<Stri
     out
 }
 
-/// Names whose value next to `=` / `:` is a secret.
-const SECRET_NAMES: &[&str] = &["key", "secret", "token", "passw", "pwd", "auth", "credential", "bearer"];
+/// Last name segments whose value next to `=` / `:` is a secret
+/// (`API_KEY`, `apiKey`, `DB_PASSWORD`, `accessToken`; not `keyterms`).
+const SECRET_NAMES: &[&str] = &[
+    "key", "apikey", "secret", "token", "password", "passwd", "pwd", "pass", "credential",
+    "credentials", "auth", "bearer",
+];
+
+/// Whether the last segment of `name` (split at `_`, `-`, `.` and camel humps)
+/// is a secret name.
+fn is_secret_name(name: &str) -> bool {
+    let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let chars: Vec<char> = name.chars().collect();
+    let mut start = 0;
+    for i in 1..chars.len() {
+        let boundary = !chars[i].is_ascii_alphanumeric()
+            || (chars[i - 1].is_ascii_lowercase() && chars[i].is_ascii_uppercase());
+        if boundary {
+            start = if chars[i].is_ascii_alphanumeric() { i } else { i + 1 };
+        }
+    }
+    let last: String = chars.get(start..).unwrap_or(&[]).iter().collect::<String>().to_ascii_lowercase();
+    SECRET_NAMES.contains(&last.as_str())
+}
 
 /// Whether a whitespace-separated `word` may carry a secret, so none of its
 /// tokens may become a term: a part of it looks random (`sk-ant-…`,
@@ -136,19 +157,65 @@ pub(crate) fn word_is_secretish(word: &str) -> bool {
     }
     match word.find(['=', ':']) {
         Some(at) => {
-            let name = word[..at].to_ascii_lowercase();
             let value = word[at + 1..].trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            !value.is_empty() && SECRET_NAMES.iter().any(|s| name.contains(s))
+            !value.is_empty() && is_secret_name(&word[..at])
         }
         None => false,
     }
 }
 
-/// Identifiers in free text (window content), most frequent first. A word
-/// that may carry a secret contributes nothing (see [`word_is_secretish`]).
+/// Whether `word` names a secret (`password`, `"api_key"`, `TOKEN`), before
+/// any `:` / `=`.
+fn names_a_secret(word: &str) -> bool {
+    is_secret_name(word.split([':', '=']).next().unwrap_or(""))
+}
+
+/// Whether `word` is only separators (`:`, `=`, quotes, commas).
+fn is_separator(word: &str) -> bool {
+    word.chars().all(|c| !c.is_ascii_alphanumeric())
+}
+
+/// The words of `text` that may become terms: drops every word that may
+/// carry a secret (see [`word_is_secretish`]) and, when a secret name is
+/// assigned with spaces (`"password": "hunter_two"`, `API_KEY = value`), the
+/// name and the value word after it as well.
+fn safe_words(text: &str) -> Vec<&str> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i];
+        if names_a_secret(word) {
+            // `name:` / `name =` / `name: value`: skip the name, any separator
+            // words and, if the value was not in this word, the next word.
+            let value_inline = word
+                .find([':', '='])
+                .is_some_and(|at| word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric()));
+            let mut j = i + 1;
+            let mut assigned = word.contains([':', '=']);
+            while j < words.len() && is_separator(words[j]) {
+                assigned |= words[j].contains([':', '=']);
+                j += 1;
+            }
+            if assigned || (j < words.len() && words[j].starts_with([':', '='])) {
+                let value_next = !value_inline && j < words.len();
+                i = if value_next { j + 1 } else { j };
+                continue;
+            }
+        }
+        if !word_is_secretish(word) {
+            out.push(word);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Identifiers in free text (window content), most frequent first. Words
+/// that may carry a secret contribute nothing (see [`safe_words`]).
 pub(crate) fn extract_identifiers(text: &str, max: usize) -> Vec<String> {
-    let words = text.split_whitespace().filter(|w| !word_is_secretish(w));
-    ranked(words.flat_map(tokens).filter(|t| is_identifier_shaped(t)), max)
+    let words = safe_words(text);
+    ranked(words.into_iter().flat_map(tokens).filter(|t| is_identifier_shaped(t)), max)
 }
 
 /// Keywords after which a source file declares a type (Rust, TS/JS, Java,
@@ -249,14 +316,33 @@ fn repo_cache() -> &'static RepoCache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// `git -C <root> <args>` with a time bound; stdout or `None`.
-fn git(root: &str, args: &[&str]) -> Option<String> {
+/// Config overrides for `git` in an untrusted repo (see [`git`]).
+const SAFE_GIT_CONFIG: &[&str] = &[
+    "--no-optional-locks",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.untrackedCache=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.pager=cat",
+    "-c", "diff.external=",
+    "-c", "log.showSignature=false",
+    "-c", "gpg.program=/usr/bin/false",
+    "-c", "gpg.ssh.program=/usr/bin/false",
+    "-c", "gpg.x509.program=/usr/bin/false",
+];
+
+/// `git -C <root> <args>` bounded by `timeout`; stdout, or why not (no path,
+/// no output, so it can be logged).
+fn git_within(root: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
     use std::io::Read;
-    // The pane's repo may be a foreign clone: no fsmonitor hook (a configured
-    // `core.fsmonitor` command would run on `ls-files -m`), no system config,
-    // no index refresh written back.
+    // The pane's repo may be a foreign clone whose `.git/config` names
+    // programs: override every key that makes `ls-files --others` / `log
+    // --name-only` run one (fsmonitor hook, signature check via gpg, hooks,
+    // pager, external diff), no system config, no index refresh written back.
+    // Never pass options that read tracked content (`--modified`, `-p`): a
+    // clean/textconv filter's driver name comes from `.gitattributes`, so it
+    // cannot be overridden here.
     let mut child = std::process::Command::new("git")
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"])
+        .args(SAFE_GIT_CONFIG)
         .arg("-C")
         .arg(root)
         .args(args)
@@ -265,29 +351,36 @@ fn git(root: &str, args: &[&str]) -> Option<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|e| format!("spawn failed: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("no stdout pipe")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = String::new();
         let _ = stdout.read_to_string(&mut buf);
         let _ = tx.send(buf);
     });
-    match rx.recv_timeout(GIT_TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(out) => match child.wait() {
-            Ok(status) if status.success() => Some(out),
-            _ => None,
+            Ok(status) if status.success() => Ok(out),
+            Ok(status) => Err(format!("exited with {status}")),
+            Err(e) => Err(format!("wait failed: {e}")),
         },
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
-            None
+            Err(format!("timed out after {timeout:?}"))
         }
     }
 }
 
-/// Declared names of the repo's working set: changed and untracked files,
-/// then the files of the last ten commits.
+fn git(root: &str, args: &[&str]) -> Result<String, String> {
+    git_within(root, args, GIT_TIMEOUT)
+}
+
+/// Declared names of the repo's working set: untracked files, then the
+/// files of the last ten commits. Cached per repo only when both
+/// `git` calls succeeded, so a slow or failing `git` is retried (and logged)
+/// at the next dictation instead of hiding the repo for the cache's life.
 fn repo_terms(root: &str) -> Vec<String> {
     if let Ok(cache) = repo_cache().lock() {
         if let Some((at, terms)) = cache.get(root) {
@@ -296,13 +389,23 @@ fn repo_terms(root: &str) -> Vec<String> {
             }
         }
     }
-    let outputs: Vec<String> = [
-        git(root, &["ls-files", "--modified", "--others", "--exclude-standard"]),
-        git(root, &["log", "-n", "10", "--name-only", "--format="]),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let results = [
+        // Untracked files only: `--modified` compares tracked content and may
+        // run a clean filter (`filter.<driver>.clean`) named by the repo.
+        ("ls-files", git(root, &["ls-files", "--others", "--exclude-standard"])),
+        ("log", git(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--name-only", "--format="])),
+    ];
+    let mut complete = true;
+    let mut outputs = Vec::new();
+    for (what, result) in results {
+        match result {
+            Ok(out) => outputs.push(out),
+            Err(reason) => {
+                complete = false;
+                eprintln!("[Verba] context hints: git {what} in the pane repo {reason}");
+            }
+        }
+    }
     let base = PathBuf::from(root);
     let mut source = String::new();
     for rel in working_set(&outputs, MAX_REPO_FILES) {
@@ -318,7 +421,9 @@ fn repo_terms(root: &str) -> Vec<String> {
     let terms = declared_names(&source, MAX_REPO_TERMS);
     if let Ok(mut cache) = repo_cache().lock() {
         cache.retain(|_, (at, _)| at.elapsed() < REPO_CACHE_TTL);
-        cache.insert(root.to_string(), (Instant::now(), terms.clone()));
+        if complete {
+            cache.insert(root.to_string(), (Instant::now(), terms.clone()));
+        }
     }
     terms
 }
@@ -424,38 +529,47 @@ mod ax {
 
 // ---- Orchestration ----
 
-/// Collects the context terms for the dictation that is starting. Never
-/// fails: any missing source contributes nothing.
-fn collect(editor_apps: &[String], terminal_apps: &[String]) -> Vec<String> {
+/// The context terms for the dictation that is starting, and a short note
+/// per source for the log (no content). Never fails: a missing source
+/// contributes nothing.
+fn collect(editor_apps: &[String], terminal_apps: &[String]) -> (Vec<String>, String) {
     if crate::paste::secure_event_input_enabled() {
-        return Vec::new();
+        return (Vec::new(), "skipped: secure input".into());
     }
     let Some(front) = crate::detect::frontmost_app() else {
-        return Vec::new();
+        return (Vec::new(), "skipped: no frontmost app".into());
     };
     let is_editor = editor_apps.iter().any(|a| a == &front.bundle_id);
     let is_terminal = terminal_apps.iter().any(|a| a == &front.bundle_id);
     if !is_editor && !is_terminal {
-        return Vec::new();
+        return (Vec::new(), format!("skipped: {} not in editorApps/terminalApps", front.bundle_id));
     }
-    let window = if unsafe { AXIsProcessTrusted() } {
+    let (window, window_note) = if unsafe { AXIsProcessTrusted() } {
         match ax::window_text(front.pid) {
-            Some(text) => extract_identifiers(&text, MAX_TERMS),
+            Some(text) => {
+                let terms = extract_identifiers(&text, MAX_TERMS);
+                let note = format!("window {} ({} chars)", terms.len(), text.chars().count());
+                (terms, note)
+            }
             // A secure text field has focus: nothing from any source.
-            None => return Vec::new(),
+            None => return (Vec::new(), "skipped: secure text field focused".into()),
         }
     } else {
-        Vec::new()
+        (Vec::new(), "window skipped (no Accessibility permission)".into())
     };
-    let repo = if is_terminal {
-        crate::detect::query_herdr()
-            .and_then(|h| h.repo_root)
-            .map(|root| repo_terms(&root))
-            .unwrap_or_default()
+    let (repo, repo_note) = if is_terminal {
+        match crate::detect::query_herdr().and_then(|h| h.repo_root) {
+            Some(root) => {
+                let terms = repo_terms(&root);
+                let note = format!("repo {}", terms.len());
+                (terms, note)
+            }
+            None => (Vec::new(), "repo: no herdr pane".into()),
+        }
     } else {
-        Vec::new()
+        (Vec::new(), "repo: editor".into())
     };
-    combine(window, repo, MAX_TERMS)
+    (combine(window, repo, MAX_TERMS), format!("{window_note}, {repo_note}"))
 }
 
 /// Tauri command: the context terms for this dictation (`[]` on any failure).
@@ -463,14 +577,11 @@ fn collect(editor_apps: &[String], terminal_apps: &[String]) -> Vec<String> {
 #[tauri::command]
 pub async fn context_hints(editor_apps: Vec<String>, terminal_apps: Vec<String>) -> Vec<String> {
     let started = Instant::now();
-    let terms = tauri::async_runtime::spawn_blocking(move || collect(&editor_apps, &terminal_apps))
+    let (terms, note) = tauri::async_runtime::spawn_blocking(move || collect(&editor_apps, &terminal_apps))
         .await
-        .unwrap_or_else(|err| {
-            eprintln!("[Verba] context_hints task panicked: {err}");
-            Vec::new()
-        });
-    // Counts only: the terms are screen content.
-    eprintln!("[Verba] context hints: {} terms in {} ms", terms.len(), started.elapsed().as_millis());
+        .unwrap_or_else(|err| (Vec::new(), format!("task panicked: {err}")));
+    // Counts and reasons only: the terms are screen content.
+    eprintln!("[Verba] context hints: {} terms in {} ms ({note})", terms.len(), started.elapsed().as_millis());
     terms
 }
 
@@ -517,6 +628,32 @@ mod tests {
         assert!(!word_is_secretish("user_name=fooBar"), "an ordinary assignment stays");
         assert!(!word_is_secretish("MAX_TERMS"));
         assert_eq!(extract_identifiers("API_TOKEN=plainLettersValue user_name=fooBar", 10), vec!["user_name", "fooBar"]);
+    }
+
+    #[test]
+    fn spaced_secret_assignments_drop_the_value_word() {
+        for text in [
+            "\"password\": \"hunter_two\", \"user_name\": \"fooBar\"",
+            "password: hunter_two\nuser_name: fooBar",
+            "API_KEY = hunter_two\nuser_name = fooBar",
+            "API_KEY =hunter_two user_name fooBar",
+            "export DB_PASSWORD= hunter_two # user_name fooBar",
+        ] {
+            let ids = extract_identifiers(text, 10);
+            assert!(!ids.iter().any(|t| t == "hunter_two" || t.contains("KEY") || t.contains("PASSWORD")), "{text:?} -> {ids:?}");
+            assert!(ids.contains(&"user_name".to_string()) && ids.contains(&"fooBar".to_string()), "{text:?} -> {ids:?}");
+        }
+        // Names that only contain a secret word are ordinary assignments.
+        assert_eq!(extract_identifiers("let keyterms = truncateKeyterms(x); tokenCount = getTokenCount()", 10),
+            vec!["truncateKeyterms", "tokenCount", "getTokenCount"]);
+        for name in ["API_KEY", "apiKey", "DB_PASSWORD", "accessToken", "\"password\"", "client-secret"] {
+            assert!(is_secret_name(name), "{name}");
+        }
+        for name in ["keyterms", "tokenCount", "authorName", "keyboard"] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+        // A secret name that is not assigned is an ordinary word.
+        assert_eq!(extract_identifiers("tokenCount totals tokenCount", 10), vec!["tokenCount"]);
     }
 
     #[test]
@@ -603,10 +740,47 @@ mod tests {
     }
 
     #[test]
-    fn repo_terms_of_a_non_repo_is_empty() {
+    fn repo_config_cannot_make_git_run_a_program() {
+        // A repo whose config would run a marker program on `ls-files -m`
+        // (fsmonitor) and on `log` (signature check via gpg.program).
+        let dir = std::env::temp_dir().join(format!("verba-ctx-evil-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran");
+        let script = dir.join("evil.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = dir.to_str().unwrap();
+        let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(root).args(args)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("a.rs"), "fn foo_bar() {}\n").unwrap();
+        run(&["add", "a.rs"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"]);
+        std::fs::write(dir.join("a.rs"), "fn foo_bar() {}\nfn baz_qux() {}\n").unwrap();
+        let evil = script.to_str().unwrap();
+        run(&["config", "core.fsmonitor", evil]);
+        run(&["config", "log.showSignature", "true"]);
+        run(&["config", "gpg.program", evil]);
+        run(&["config", "core.pager", evil]);
+        run(&["config", "filter.x.clean", evil]);
+        std::fs::write(dir.join(".gitattributes"), "*.rs filter=x\n").unwrap();
+        let slow = Duration::from_secs(10);
+        assert!(git_within(root, &["ls-files", "--others", "--exclude-standard"], slow).is_ok());
+        assert!(git_within(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--name-only", "--format="], slow).is_ok());
+        assert!(!marker.exists(), "git ran a program from the repo's config");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_terms_of_a_non_repo_is_empty_and_not_cached() {
         let dir = std::env::temp_dir().join(format!("verba-ctx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(repo_terms(dir.to_str().unwrap()).is_empty());
+        let root = dir.to_str().unwrap();
+        assert!(git(root, &["log", "-n", "1"]).is_err(), "not a repo: git fails");
+        assert!(repo_terms(root).is_empty());
+        assert!(!repo_cache().lock().unwrap().contains_key(root), "a failed git run is not cached");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

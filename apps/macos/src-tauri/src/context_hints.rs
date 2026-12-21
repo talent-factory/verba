@@ -1,0 +1,612 @@
+//! Context hints for the transcription (VERBA-68): identifiers from what the
+//! user is looking at when a dictation starts, handed to Deepgram as extra
+//! keyterms (or to whisper.cpp as part of its initial prompt) for this one
+//! recording, after the glossary.
+//!
+//! Two sources, both best effort and bounded:
+//! - **Focused window** (Accessibility): the value of the focused element plus
+//!   the text of a bounded walk over the focused window (title, static texts,
+//!   text areas). Only when the frontmost app is a configured editor or
+//!   terminal (`editorApps` / `terminalApps`), so the text of a mail or chat
+//!   window never becomes keyterms. Electron editors (VS Code, Cursor) expose
+//!   their editor text only with their own accessibility support on (VS Code:
+//!   `editor.accessibilitySupport: "on"`); otherwise only the window title.
+//!   Verba never switches it on for them: setting `AXManualAccessibility`
+//!   would put VS Code into its screen-reader mode.
+//! - **herdr agent pane** (terminal in front): the pane's repo (`detect.rs`);
+//!   names declared in its working set (changed, untracked and recently
+//!   committed files per `git`). Cached per repo for a short while.
+//!
+//! Privacy: nothing while Secure Event Input is on or a secure text field has
+//! focus; without the Accessibility grant the window part is skipped
+//! silently (no prompt). Terms are never stored or logged, only counted.
+//! Pure extraction (`extract_identifiers`, `declared_names`) is unit-tested.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Upper bound of terms per dictation (the glossary comes first and keeps its
+/// own budget; core's `truncateKeyterms` trims the joined list to Deepgram's).
+pub const MAX_TERMS: usize = 40;
+/// At most this many identifiers come from the repo of a herdr pane.
+const MAX_REPO_TERMS: usize = 20;
+/// Characters of window text that are scanned (a terminal's scrollback can be
+/// megabytes; its newest part is at the end).
+const MAX_TEXT_CHARS: usize = 100_000;
+/// Accessibility nodes visited per window walk, and its time budget.
+const MAX_AX_NODES: usize = 2_000;
+const AX_WALK_BUDGET: Duration = Duration::from_millis(250);
+/// Per AX request: an app that does not answer must not hold the walk for
+/// the system default of 6 s.
+const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
+/// Identifier length bounds (shorter is noise, longer is a hash or a path).
+const MIN_LEN: usize = 4;
+const MAX_LEN: usize = 40;
+/// Repo working set: files read, bytes per file, git time bound, cache life.
+const MAX_REPO_FILES: usize = 30;
+const MAX_FILE_BYTES: u64 = 256 * 1024;
+const GIT_TIMEOUT: Duration = Duration::from_millis(400);
+const REPO_CACHE_TTL: Duration = Duration::from_secs(120);
+
+// ---- Pure extraction ----
+
+/// Whether `token` (letters, digits, `_`) looks like a code identifier that
+/// a speech model would not spell by itself: snake_case / SCREAMING_SNAKE
+/// (an `_` between two letters) or camelCase / PascalCase with at least two
+/// humps (a lower-case letter followed by an upper-case one). Plain words,
+/// acronyms and numbers are left out: the model knows them, and every term
+/// costs keyterm budget.
+pub(crate) fn is_identifier_shaped(token: &str) -> bool {
+    let len = token.chars().count();
+    if !(MIN_LEN..=MAX_LEN).contains(&len) {
+        return false;
+    }
+    if !token.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    if looks_random(token) {
+        return false;
+    }
+    let chars: Vec<char> = token.chars().collect();
+    let snake = chars
+        .windows(3)
+        .any(|w| w[0].is_ascii_alphabetic() && w[1] == '_' && w[2].is_ascii_alphabetic());
+    let camel = chars
+        .windows(2)
+        .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+    snake || camel
+}
+
+/// Whether `token` looks like a key, token or hash rather than a name (a
+/// terminal may show an API key; it must never become a keyterm). Per
+/// `_`-separated segment: digits only as a trailing run (`Step10`, not
+/// `ab3Cd`), and at most one case change (lower → upper) per three letters
+/// (`getUserName` passes, `bwsApAvSRiYgLev` does not).
+pub(crate) fn looks_random(token: &str) -> bool {
+    token.split('_').any(|seg| {
+        let digits_inside = seg.trim_end_matches(|c: char| c.is_ascii_digit()).chars().any(|c| c.is_ascii_digit());
+        let chars: Vec<char> = seg.chars().collect();
+        let humps = chars.windows(2).filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()).count();
+        let letters = chars.iter().filter(|c| c.is_ascii_alphabetic()).count();
+        digits_inside || humps * 3 > letters
+    })
+}
+
+/// Splits `text` into candidate tokens (runs of ASCII letters, digits and
+/// `_`), with leading/trailing underscores removed (`__init__` → `init`).
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|t| t.trim_matches('_'))
+        .filter(|t| !t.is_empty())
+}
+
+/// Ranks `candidates` by frequency (ties: first seen first), drops case-only
+/// duplicates (the more frequent spelling wins) and keeps at most `max`.
+fn ranked<'a>(candidates: impl Iterator<Item = &'a str>, max: usize) -> Vec<String> {
+    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (i, t) in candidates.enumerate() {
+        counts.entry(t).or_insert((0, i)).0 += 1;
+    }
+    let mut list: Vec<(&str, usize, usize)> = counts.into_iter().map(|(t, (n, first))| (t, n, first)).collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (t, _, _) in list {
+        if out.len() >= max {
+            break;
+        }
+        if seen.insert(t.to_ascii_lowercase()) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+/// Names whose value next to `=` / `:` is a secret.
+const SECRET_NAMES: &[&str] = &["key", "secret", "token", "passw", "pwd", "auth", "credential", "bearer"];
+
+/// Whether a whitespace-separated `word` may carry a secret, so none of its
+/// tokens may become a term: a part of it looks random (`sk-ant-…`,
+/// base64), or it assigns a value to a key/secret/token/password name
+/// (`API_KEY=…`, `"token":"…"`).
+pub(crate) fn word_is_secretish(word: &str) -> bool {
+    if tokens(word).any(looks_random) {
+        return true;
+    }
+    match word.find(['=', ':']) {
+        Some(at) => {
+            let name = word[..at].to_ascii_lowercase();
+            let value = word[at + 1..].trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            !value.is_empty() && SECRET_NAMES.iter().any(|s| name.contains(s))
+        }
+        None => false,
+    }
+}
+
+/// Identifiers in free text (window content), most frequent first. A word
+/// that may carry a secret contributes nothing (see [`word_is_secretish`]).
+pub(crate) fn extract_identifiers(text: &str, max: usize) -> Vec<String> {
+    let words = text.split_whitespace().filter(|w| !word_is_secretish(w));
+    ranked(words.flat_map(tokens).filter(|t| is_identifier_shaped(t)), max)
+}
+
+/// Keywords after which a source file declares a type (Rust, TS/JS, Java,
+/// Kotlin, Swift, Go, Python, C#).
+const TYPE_KEYWORDS: &[&str] = &[
+    "class", "struct", "enum", "trait", "interface", "type", "protocol", "record", "object",
+];
+/// Keywords after which a source file declares a function, value or module.
+const VALUE_KEYWORDS: &[&str] = &[
+    "fn", "function", "def", "func", "const", "static", "val", "var", "let", "mod", "module",
+];
+
+/// Names declared in `source` (the token after a declaration keyword), ranked
+/// by how often they occur in `source`: identifier-shaped names after any
+/// keyword, PascalCase names (a type such as `Surface`) only after a type
+/// keyword, so a pattern like `let Some(x)` adds no `Some`.
+pub(crate) fn declared_names(source: &str, max: usize) -> Vec<String> {
+    let toks: Vec<&str> = tokens(source).collect();
+    let mut declared = std::collections::HashSet::new();
+    for w in toks.windows(2) {
+        let wanted = if TYPE_KEYWORDS.contains(&w[0]) {
+            is_identifier_shaped(w[1]) || is_type_name(w[1])
+        } else {
+            VALUE_KEYWORDS.contains(&w[0]) && is_identifier_shaped(w[1])
+        };
+        if wanted {
+            declared.insert(w[1]);
+        }
+    }
+    ranked(toks.iter().copied().filter(|t| declared.contains(t)), max)
+}
+
+/// PascalCase of at least four letters: a type name a speech model would
+/// write in lower case.
+fn is_type_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let pascal = chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.clone().any(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_alphanumeric());
+    pascal && name.len() >= 4 && name.len() <= MAX_LEN
+}
+
+/// The window terms first (what is on screen right now), then repo terms not
+/// already in (case-insensitive), at most `max`.
+pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    window
+        .into_iter()
+        .chain(repo)
+        .filter(|t| seen.insert(t.to_ascii_lowercase()))
+        .take(max)
+        .collect()
+}
+
+/// The last `max` characters of `text` (at a char boundary).
+fn tail(text: &str, max: usize) -> &str {
+    let len = text.chars().count();
+    if len <= max {
+        return text;
+    }
+    let skip = len - max;
+    text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..])
+}
+
+/// Source files worth reading for declarations.
+fn is_source_file(path: &Path) -> bool {
+    const EXTS: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "mjs", "java", "kt", "kts", "swift", "go", "py", "cs", "rb",
+        "scala", "dart", "c", "h", "cpp", "hpp", "m", "php", "vue", "svelte",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTS.contains(&e))
+}
+
+/// File paths (repo-relative) from `git` output, one per line, deduplicated,
+/// source files only, at most `max`.
+pub(crate) fn working_set(outputs: &[String], max: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    outputs
+        .iter()
+        .flat_map(|o| o.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && is_source_file(Path::new(l)))
+        .filter(|l| seen.insert(l.to_string()))
+        .take(max)
+        .map(str::to_string)
+        .collect()
+}
+
+// ---- Repo (herdr agent pane) ----
+
+/// Repo root → (when collected, its terms).
+type RepoCache = Mutex<HashMap<String, (Instant, Vec<String>)>>;
+
+fn repo_cache() -> &'static RepoCache {
+    static CACHE: std::sync::OnceLock<RepoCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `git -C <root> <args>` with a time bound; stdout or `None`.
+fn git(root: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    // The pane's repo may be a foreign clone: no fsmonitor hook (a configured
+    // `core.fsmonitor` command would run on `ls-files -m`), no system config,
+    // no index refresh written back.
+    let mut child = std::process::Command::new("git")
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"])
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = stdout.read_to_string(&mut buf);
+        let _ = tx.send(buf);
+    });
+    match rx.recv_timeout(GIT_TIMEOUT) {
+        Ok(out) => match child.wait() {
+            Ok(status) if status.success() => Some(out),
+            _ => None,
+        },
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+/// Declared names of the repo's working set: changed and untracked files,
+/// then the files of the last ten commits.
+fn repo_terms(root: &str) -> Vec<String> {
+    if let Ok(cache) = repo_cache().lock() {
+        if let Some((at, terms)) = cache.get(root) {
+            if at.elapsed() < REPO_CACHE_TTL {
+                return terms.clone();
+            }
+        }
+    }
+    let outputs: Vec<String> = [
+        git(root, &["ls-files", "--modified", "--others", "--exclude-standard"]),
+        git(root, &["log", "-n", "10", "--name-only", "--format="]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let base = PathBuf::from(root);
+    let mut source = String::new();
+    for rel in working_set(&outputs, MAX_REPO_FILES) {
+        let path = base.join(&rel);
+        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
+        if small {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                source.push_str(&text);
+                source.push('\n');
+            }
+        }
+    }
+    let terms = declared_names(&source, MAX_REPO_TERMS);
+    if let Ok(mut cache) = repo_cache().lock() {
+        cache.retain(|_, (at, _)| at.elapsed() < REPO_CACHE_TTL);
+        cache.insert(root.to_string(), (Instant::now(), terms.clone()));
+    }
+    terms
+}
+
+// ---- Focused window (Accessibility) ----
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementSetMessagingTimeout(element: *const std::ffi::c_void, timeout_in_seconds: f32) -> i32;
+}
+
+mod ax {
+    use super::*;
+    use accessibility::{AXAttribute, AXUIElement};
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::string::CFString;
+
+    fn bounded(el: &AXUIElement) {
+        unsafe {
+            AXUIElementSetMessagingTimeout(el.as_concrete_TypeRef() as *const std::ffi::c_void, AX_MESSAGING_TIMEOUT_SECS);
+        }
+    }
+
+    fn get(el: &AXUIElement, name: &'static str) -> Option<CFType> {
+        el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))).ok()
+    }
+
+    fn string(el: &AXUIElement, name: &'static str) -> Option<String> {
+        get(el, name)?.downcast::<CFString>().map(|s| s.to_string())
+    }
+
+    fn element(el: &AXUIElement, name: &'static str) -> Option<AXUIElement> {
+        get(el, name)?.downcast::<AXUIElement>()
+    }
+
+    fn is_secure(el: &AXUIElement) -> bool {
+        let secure = |v: Option<String>| v.is_some_and(|s| s == "AXSecureTextField");
+        secure(string(el, "AXRole")) || secure(string(el, "AXSubrole"))
+    }
+
+    /// Text roles whose value is read in the window walk.
+    fn is_text_role(role: &str) -> bool {
+        matches!(role, "AXStaticText" | "AXTextArea" | "AXTextField" | "AXHeading")
+    }
+
+    /// The text of the focused element and of the focused window of `pid`, or
+    /// `None` when a secure text field has focus (nothing may be read then).
+    pub fn window_text(pid: i32) -> Option<String> {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        let mut text = String::new();
+        if let Some(focused) = element(&app, "AXFocusedUIElement") {
+            bounded(&focused);
+            if is_secure(&focused) {
+                return None;
+            }
+            if let Some(value) = string(&focused, "AXValue") {
+                text.push_str(tail(&value, MAX_TEXT_CHARS));
+                text.push('\n');
+            }
+        }
+        // The focused window; when there is none (app not active), its main
+        // or first window.
+        let first_window = || app.attribute(&AXAttribute::windows()).ok().and_then(|w| w.iter().next().map(|w| AXUIElement::clone(&w)));
+        let Some(window) = element(&app, "AXFocusedWindow")
+            .or_else(|| element(&app, "AXMainWindow"))
+            .or_else(first_window)
+        else {
+            return Some(text);
+        };
+        bounded(&window);
+        if let Some(title) = string(&window, "AXTitle") {
+            text.push_str(&title);
+            text.push('\n');
+        }
+        let deadline = Instant::now() + AX_WALK_BUDGET;
+        let mut queue = std::collections::VecDeque::from([window]);
+        let mut visited = 0;
+        while let Some(el) = queue.pop_front() {
+            if visited >= MAX_AX_NODES || Instant::now() >= deadline || text.len() >= MAX_TEXT_CHARS {
+                break;
+            }
+            visited += 1;
+            bounded(&el);
+            let role = string(&el, "AXRole").unwrap_or_default();
+            if role == "AXSecureTextField" || is_secure(&el) {
+                continue;
+            }
+            if is_text_role(&role) {
+                if let Some(value) = string(&el, "AXValue") {
+                    text.push_str(tail(&value, MAX_TEXT_CHARS));
+                    text.push('\n');
+                }
+            }
+            if let Ok(children) = el.attribute(&AXAttribute::children()) {
+                queue.extend(children.iter().map(|c| AXUIElement::clone(&c)));
+            }
+        }
+        Some(text)
+    }
+}
+
+// ---- Orchestration ----
+
+/// Collects the context terms for the dictation that is starting. Never
+/// fails: any missing source contributes nothing.
+fn collect(editor_apps: &[String], terminal_apps: &[String]) -> Vec<String> {
+    if crate::paste::secure_event_input_enabled() {
+        return Vec::new();
+    }
+    let Some(front) = crate::detect::frontmost_app() else {
+        return Vec::new();
+    };
+    let is_editor = editor_apps.iter().any(|a| a == &front.bundle_id);
+    let is_terminal = terminal_apps.iter().any(|a| a == &front.bundle_id);
+    if !is_editor && !is_terminal {
+        return Vec::new();
+    }
+    let window = if unsafe { AXIsProcessTrusted() } {
+        match ax::window_text(front.pid) {
+            Some(text) => extract_identifiers(&text, MAX_TERMS),
+            // A secure text field has focus: nothing from any source.
+            None => return Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let repo = if is_terminal {
+        crate::detect::query_herdr()
+            .and_then(|h| h.repo_root)
+            .map(|root| repo_terms(&root))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    combine(window, repo, MAX_TERMS)
+}
+
+/// Tauri command: the context terms for this dictation (`[]` on any failure).
+/// Runs off the main thread; the frontend bounds how long it waits.
+#[tauri::command]
+pub async fn context_hints(editor_apps: Vec<String>, terminal_apps: Vec<String>) -> Vec<String> {
+    let started = Instant::now();
+    let terms = tauri::async_runtime::spawn_blocking(move || collect(&editor_apps, &terminal_apps))
+        .await
+        .unwrap_or_else(|err| {
+            eprintln!("[Verba] context_hints task panicked: {err}");
+            Vec::new()
+        });
+    // Counts only: the terms are screen content.
+    eprintln!("[Verba] context hints: {} terms in {} ms", terms.len(), started.elapsed().as_millis());
+    terms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_shapes() {
+        for yes in ["getUserName", "TranscriptionSwitch", "user_name", "MAX_TERMS", "iPhone", "Loesung_TSP_10", "parseV2"] {
+            assert!(is_identifier_shaped(yes), "{yes}");
+        }
+        for no in ["hello", "Hello", "HTTP", "JSON", "ab", "a_b", "123abc", "deadbeef1234", "_", "Über"] {
+            assert!(!is_identifier_shaped(no), "{no}");
+        }
+        assert!(!is_identifier_shaped(&format!("a{}B", "x".repeat(40))), "too long");
+    }
+
+    #[test]
+    fn secret_looking_tokens_are_never_terms() {
+        // Synthetic values only (no real key formats in the source).
+        for secret in ["bwsApA3vSR4iYg1Lev", "EeOHD31ddKDLnxYsOSnqpg", "k7nTwAA", "tok_9fK2pQ7xL", "AbCdEfGhIjKl", "x2Go_away"] {
+            assert!(looks_random(secret), "{secret}");
+            assert!(!is_identifier_shaped(secret), "{secret}");
+        }
+        for name in ["getUserNameFromId", "MAX_TERMS", "fooBar", "Step10", "parseV2", "iPhone", "HTTPServer"] {
+            assert!(!looks_random(name), "{name}");
+        }
+        // The whole word goes: neither the value nor the name next to it.
+        let ids = extract_identifiers("export VERBA_KEY=bwsApA3vSR4iYg1Lev # fooBar", 10);
+        assert_eq!(ids, vec!["fooBar"]);
+    }
+
+    #[test]
+    fn words_that_may_carry_a_secret_contribute_nothing() {
+        // Dash-separated key: each part alone could look like a name.
+        let dashed = ["abc", "DefGhi", "jklMno", "pqr", "StuVwx"].join("-");
+        assert!(!word_is_secretish(&dashed), "no random part, no assignment");
+        let dashed_random = format!("{dashed}-aB3cD4eF5");
+        assert!(word_is_secretish(&dashed_random));
+        assert!(word_is_secretish("API_TOKEN=plainLettersValue"));
+        assert!(word_is_secretish("\"password\":\"hunterTwo\""));
+        assert!(word_is_secretish("Bearer:someLongTokenValue"));
+        assert!(!word_is_secretish("user_name=fooBar"), "an ordinary assignment stays");
+        assert!(!word_is_secretish("MAX_TERMS"));
+        assert_eq!(extract_identifiers("API_TOKEN=plainLettersValue user_name=fooBar", 10), vec!["user_name", "fooBar"]);
+    }
+
+    #[test]
+    fn extracts_identifiers_by_frequency_and_drops_prose() {
+        let text = "Der TranscriptionSwitch ruft transcribe auf. \
+                    let keyterms = truncateKeyterms(glossary); truncateKeyterms(x); \
+                    const MAX_TERMS = 40; Hello World https://example.com/fooBar";
+        let ids = extract_identifiers(text, 10);
+        assert_eq!(ids[0], "truncateKeyterms");
+        assert!(ids.contains(&"TranscriptionSwitch".to_string()));
+        assert!(ids.contains(&"MAX_TERMS".to_string()));
+        assert!(ids.contains(&"fooBar".to_string()));
+        assert!(!ids.iter().any(|t| t == "Hello" || t == "transcribe" || t == "keyterms"));
+    }
+
+    #[test]
+    fn trims_underscores_and_dedupes_case_variants() {
+        let ids = extract_identifiers("__init_value__ fooBar FooBar fooBar", 10);
+        assert_eq!(ids, vec!["fooBar".to_string(), "init_value".to_string()]);
+    }
+
+    #[test]
+    fn caps_the_number_of_terms() {
+        let text: String = (0..100).map(|i| format!("termNumber{i} ")).collect();
+        assert_eq!(extract_identifiers(&text, MAX_TERMS).len(), MAX_TERMS);
+    }
+
+    #[test]
+    fn non_ascii_text_does_not_panic() {
+        let ids = extract_identifiers("Grüße an fooBär und naïveCase ✓ snake_cäse", 10);
+        assert!(ids.iter().all(|t| t.is_ascii()));
+    }
+
+    #[test]
+    fn declared_names_across_languages() {
+        let src = "pub fn frontmost_app() {}\nexport class DictationController {}\n\
+                   interface ControllerDeps {}\ndef parse_snapshot(x):\nstruct Surface;\n\
+                   const MAX_TERMS: usize = 40;\nlet x = 1;\nfn run() {}\n\
+                   if let Some(v) = opt {}\nlet Result = 1;\n\
+                   DictationController.start(); DictationController.stop();";
+        let names = declared_names(src, 20);
+        assert_eq!(names[0], "DictationController", "most used first: {names:?}");
+        for n in ["frontmost_app", "ControllerDeps", "parse_snapshot", "Surface", "MAX_TERMS"] {
+            assert!(names.contains(&n.to_string()), "{n} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| ["x", "run", "Some", "Result"].contains(&n.as_str())), "{names:?}");
+    }
+
+    #[test]
+    fn combine_puts_window_first_and_dedupes() {
+        let c = combine(
+            vec!["fooBar".into(), "bazQux".into()],
+            vec!["FooBar".into(), "repoTerm".into()],
+            3,
+        );
+        assert_eq!(c, vec!["fooBar", "bazQux", "repoTerm"]);
+        assert_eq!(combine(vec!["aB_c".into()], vec!["dEf".into()], 1).len(), 1);
+    }
+
+    #[test]
+    fn tail_keeps_the_end_at_a_char_boundary() {
+        assert_eq!(tail("abc", 5), "abc");
+        assert_eq!(tail("äöüxyz", 3), "xyz");
+        assert_eq!(tail("xäö", 2), "äö");
+    }
+
+    #[test]
+    fn working_set_keeps_source_files_once() {
+        let outputs = vec![
+            "src/a.rs\nREADME.md\nsrc/b.ts\n".to_string(),
+            "\nsrc/a.rs\nimg/logo.png\nlib/c.py\n".to_string(),
+        ];
+        assert_eq!(working_set(&outputs, 10), vec!["src/a.rs", "src/b.ts", "lib/c.py"]);
+        assert_eq!(working_set(&outputs, 2).len(), 2);
+    }
+
+    #[test]
+    fn max_terms_matches_the_frontend() {
+        let ts = include_str!("../../src/contextHints.ts");
+        assert!(
+            ts.contains(&format!("export const MAX_CONTEXT_TERMS = {MAX_TERMS};")),
+            "MAX_CONTEXT_TERMS in contextHints.ts must equal MAX_TERMS"
+        );
+    }
+
+    #[test]
+    fn repo_terms_of_a_non_repo_is_empty() {
+        let dir = std::env::temp_dir().join(format!("verba-ctx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(repo_terms(dir.to_str().unwrap()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

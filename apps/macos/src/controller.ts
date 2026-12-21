@@ -43,9 +43,11 @@ export interface ControllerDeps {
 		prepareApiKey?(signal?: AbortSignal): Promise<void>;
 		/**
 		 * `offlineFallback`: Deepgram was unreachable and the recording was
-		 * transcribed locally instead (VERBA-17); the HUD says so.
+		 * transcribed locally instead (VERBA-17); the HUD says so. `contextHints`
+		 * (VERBA-68): this dictation's terms from {@link ControllerDeps.contextHints},
+		 * `[]` when none arrived in time; the host appends them to the glossary.
 		 */
-		transcribe(audioPath: string, signal?: AbortSignal): Promise<{ text: string; detectedLanguage?: string; offlineFallback?: boolean }>;
+		transcribe(audioPath: string, signal?: AbortSignal, contextHints?: string[]): Promise<{ text: string; detectedLanguage?: string; offlineFallback?: boolean }>;
 		/**
 		 * The transcribe bound for the provider in use right now (VERBA-17: local
 		 * whisper on a large model needs longer than Deepgram). `undefined` keeps
@@ -176,6 +178,16 @@ export interface ControllerDeps {
 	/** Upper bound on each history call (default {@link DEFAULT_HISTORY_TIMEOUT_MS}). */
 	historyTimeoutMs?: number;
 	/**
+	 * Context hints (VERBA-68): `capture` collects identifiers from the window
+	 * the user dictates into. Started next to `start_capture` (never delays
+	 * it), dropped by Esc, and awaited before the transcription at most
+	 * {@link contextHintsWaitMs}; a failure or stall only means no hints.
+	 * Optional (tests, hints off).
+	 */
+	contextHints?: { capture(): Promise<string[]> };
+	/** Wait for the hints after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
+	contextHintsWaitMs?: number;
+	/**
 	 * API cost tracking (VERBA-51). `init` runs after `store.init()` (the
 	 * tracker reads the loaded store). The `track*` calls are synchronous and
 	 * persist in the background; a throw is logged and never affects the flow.
@@ -236,6 +248,12 @@ export interface CleanupMeta {
  * only trips on a stall, which must not keep the flow from returning to idle.
  */
 const DEFAULT_HISTORY_TIMEOUT_MS = 2000;
+
+/**
+ * Default wait for the context hints after the recording stopped (VERBA-68).
+ * They are collected during the recording; a slow collection is dropped.
+ */
+export const DEFAULT_CONTEXT_HINTS_WAIT_MS = 300;
 
 /**
  * Default cleanup timeout. The Claude cleanup call is normally a few seconds;
@@ -326,6 +344,9 @@ export class DictationController {
 	private pendingHudMessage: HudMessage | null = null;
 	private hudMessageTimer: (() => void) | null = null;
 	private readonly historyTimeoutMs: number;
+	private readonly contextHintsWaitMs: number;
+	/** The running recording's context-hint collection (VERBA-68); never rejects. */
+	private contextCapture: Promise<string[]> | null = null;
 	/** Warn about a failed history write once per session, not per dictation. */
 	private historyFailureWarned = false;
 
@@ -335,6 +356,7 @@ export class DictationController {
 		this.stopCaptureTimeoutMs = deps.stopCaptureTimeoutMs ?? DEFAULT_STOP_CAPTURE_TIMEOUT_MS;
 		this.keyPrepTimeoutMs = deps.keyPrepTimeoutMs ?? DEFAULT_KEY_PREP_TIMEOUT_MS;
 		this.historyTimeoutMs = deps.historyTimeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS;
+		this.contextHintsWaitMs = deps.contextHintsWaitMs ?? DEFAULT_CONTEXT_HINTS_WAIT_MS;
 		this.holdThresholdMs = deps.holdThresholdMs ?? DEFAULT_ACTIVATION.holdThresholdMs;
 		this.schedule = deps.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	}
@@ -578,7 +600,11 @@ export class DictationController {
 	private async startRecording(source: RecordingSource): Promise<void> {
 		try {
 			this.recordingSource = source;
+			// Runs next to the capture start, so it never delays it (VERBA-68).
+			const contextCapture = this.startContextCapture();
+			this.contextCapture = null;
 			await this.deps.invoke('start_capture');
+			this.contextCapture = contextCapture;
 			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
 			this.deps.notifier.info(t('notify.recording'));
@@ -599,6 +625,7 @@ export class DictationController {
 	private async cancelRecording(): Promise<void> {
 		this.cancelInFlight = true;
 		this.recordingSource = null;
+		this.contextCapture = null;
 		this.deps.setDictationActive?.(true);
 		this.deps.ui.setPhase(t('phase.idle'));
 		this.surfaceHudMessage(HUD_MESSAGES.cancelled);
@@ -631,6 +658,9 @@ export class DictationController {
 		this.deps.ui.setPhase(t('phase.transcribing'));
 		this.recordingSource = null;
 		this.setState('transcribing');
+		// Taken synchronously, so a later recording can't hand its hints to this one.
+		const contextCapture = this.contextCapture;
+		this.contextCapture = null;
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
 		let historyEntry: HistoryEntryInput | null = null;
@@ -676,10 +706,11 @@ export class DictationController {
 					() => new KeyPrepTimeoutError(this.keyPrepTimeoutMs),
 				);
 			}
+			const contextHints = await this.takeContextHints(contextCapture);
 			let transcription: { text: string; detectedLanguage?: string; offlineFallback?: boolean };
 			try {
 				transcription = await this.withTranscribeTimeout((signal) =>
-					this.deps.deepgram.transcribe(wavPath, signal)
+					this.deps.deepgram.transcribe(wavPath, signal, contextHints)
 				);
 			} finally {
 				// Also after a failure: an empty transcript (no speech) was billed.
@@ -949,6 +980,32 @@ export class DictationController {
 			this.deps.costs?.trackClaude(usage.inputTokens, usage.outputTokens);
 		} catch (err) {
 			console.warn(`[Verba] could not record the Claude cost: ${errText(err)}`);
+		}
+	}
+
+	/** Starts the context-hint collection (VERBA-68); `null` without the port. Never rejects. */
+	private startContextCapture(): Promise<string[]> | null {
+		const hints = this.deps.contextHints;
+		if (!hints) { return null; }
+		try {
+			return hints.capture().catch((err: unknown) => {
+				console.warn(`[Verba] context hints failed: ${errText(err)}`);
+				return [];
+			});
+		} catch (err) {
+			console.warn(`[Verba] context hints failed: ${errText(err)}`);
+			return null;
+		}
+	}
+
+	/** The recording's context hints, or `[]` when they are not there within the wait. */
+	private async takeContextHints(capture: Promise<string[]> | null): Promise<string[]> {
+		if (!capture) { return []; }
+		try {
+			return await withTimeout(capture, this.contextHintsWaitMs, 'collecting context hints');
+		} catch (err) {
+			console.warn(`[Verba] ${errText(err)}; transcribing without them`);
+			return [];
 		}
 	}
 

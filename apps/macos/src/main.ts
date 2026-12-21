@@ -5,7 +5,7 @@ import { createDictationController } from './wiring';
 import { MenuShortcutBinding } from './menuShortcut';
 import { PasteLastBinding, applyShortcutBindings } from './pasteLast';
 import type { PttRelease } from './controller';
-import type { SessionSummary, UtteranceEvent } from './continuous';
+import type { PreviewEvent, SessionSummary, UtteranceEvent } from './continuous';
 import { t } from './i18n';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
@@ -104,6 +104,7 @@ async function main(): Promise<void> {
 		if (continuous.isActive()) { void continuous.cancel(); } else { void controller.handleCancel(); }
 	});
 	void listen<UtteranceEvent>('continuous:utterance', (event) => { continuous.handleUtterance(event.payload); });
+	void listen<PreviewEvent>('continuous:preview', (event) => { continuous.handlePreview(event.payload); });
 	void listen<SessionSummary>('continuous:ended', (event) => { continuous.handleEnded(event.payload); });
 	// Tray entry "Durchgehendes Diktat starten/beenden".
 	void listen('continuous:toggle', () => { void continuous.toggle(); });

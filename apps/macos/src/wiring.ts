@@ -12,12 +12,13 @@ import { TranscriptionSwitch } from './transcriptionSwitch';
 import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
+import { mergeTerms } from './contextHints';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
 import { DictationController, type ControllerDeps } from './controller';
 import { ContinuousSession } from './continuous';
-import type { HudMessage } from './visualization/messagePresentation';
+import { ContinuousHud } from './visualization/continuousHud';
 import type { DeliveryPorts } from './delivery';
 import { loadConfig, applyConfig, cleanupContextFor, templateForSurface, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
@@ -309,12 +310,24 @@ export async function createDictationController(): Promise<{
 		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
 			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
-			transcribe: (audioPath, signal) => transcription.transcribe(audioPath, configState.current.glossary, signal),
+			// VERBA-68: this dictation's context terms after the glossary.
+			transcribe: (audioPath, signal, contextHints) =>
+				transcription.transcribe(audioPath, mergeTerms(configState.current.glossary, contextHints ?? []), signal),
 			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
 		},
 		cleanup: cleanupPort,
+		// Context hints (VERBA-68): identifiers from the focused editor/terminal
+		// window or herdr pane repo, collected while recording. Off via
+		// `transcription.contextHints: false`; read per dictation.
+		contextHints: {
+			capture: async () => {
+				const cfg = configState.current;
+				if (!cfg.contextHints) { return []; }
+				return invoke<string[]>('context_hints', { editorApps: cfg.editorApps, terminalApps: cfg.terminalApps });
+			},
+		},
 		notifier,
 		store,
 		costs,
@@ -348,22 +361,17 @@ export async function createDictationController(): Promise<{
 
 	// Continuous dictation (VERBA-65): streams via `streaming.rs`, the same
 	// cleanup, delivery, history and costs as above, one utterance at a time.
-	/** After a short HUD message: back to the running session, or hide (unless a dictation took the HUD). */
-	const flash = (message: HudMessage): void => {
-		// During a session the tray keeps saying so; only the HUD shows the message.
-		if (session.isActive()) {
-			visualization.showHudMessage(message);
-		} else {
-			visualization.showMessage(message);
-		}
-		setTimeout(() => {
-			if (session.isActive()) {
-				visualization.showContinuous();
-			} else if (controller.isIdle()) {
-				visualization.setState('idle');
-			}
-		}, CONTINUOUS_MESSAGE_MS);
-	};
+	// Messages and live preview (VERBA-71) share the HUD; `ContinuousHud` decides which one shows.
+	const continuousHud = new ContinuousHud({
+		showContinuous: () => visualization.showContinuous(),
+		showPreview: (text) => visualization.showContinuousPreview(text),
+		showHudMessage: (message) => visualization.showHudMessage(message),
+		showMessage: (message) => visualization.showMessage(message),
+		setIdle: () => visualization.setState('idle'),
+		sessionActive: () => session.isActive(),
+		controllerIdle: () => controller.isIdle(),
+		messageMs: CONTINUOUS_MESSAGE_MS,
+	});
 	const session = new ContinuousSession({
 		invoke,
 		provider: () => configState.current.provider,
@@ -378,12 +386,15 @@ export async function createDictationController(): Promise<{
 		costs,
 		notifier,
 		ui: {
-			showContinuous: () => visualization.showContinuous(),
-			flash,
+			showContinuous: () => continuousHud.showContinuous(),
+			flash: (message) => continuousHud.flash(message),
+			showPreview: (text) => continuousHud.showPreview(text),
+			clearPreview: () => continuousHud.clearPreview(),
 			setIdle: () => visualization.setState('idle'),
 			showAccessibilityOnboarding,
 		},
 		setDictationActive,
+		livePreview: () => configState.current.livePreview,
 		dictationBusy: () => !controller.isIdle(),
 		captureKeyPromptTarget: () => keyPrompts.captureFlowTarget(),
 		keyPromptFocusLost: () => keyPrompts.takeFocusLost(),

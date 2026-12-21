@@ -14,14 +14,23 @@ import {
 } from '@verba/core';
 
 import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConfig';
+import { resolveContextHintsEnabled } from '../contextHints';
+import { resolveLivePreview } from '../visualization/livePreview';
 
 // ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
 // MCP server, VERBA-14); re-exported so existing imports keep working.
 export { resolveActiveTemplate, cleanupContextFor, ObjectConfigProvider, DEFAULT_TEMPLATES };
 export type { ResolvedConfig, Template };
 
-/** The macOS config: core's resolved config plus macOS-only sections. */
-export type MacConfig = ResolvedConfig & { history: HistoryConfig };
+/**
+ * The macOS config: core's resolved config plus macOS-only sections.
+ */
+export type MacConfig = ResolvedConfig & {
+	history: HistoryConfig;
+	contextHints: boolean;
+	/** `continuous.livePreview` (VERBA-71): interim text of a continuous dictation in the HUD. */
+	livePreview: boolean;
+};
 
 /** Reads the raw config file contents; defaults to the Tauri `read_config` command. */
 export type ReadConfig = () => Promise<string>;
@@ -29,7 +38,7 @@ const invokeReadConfig: ReadConfig = () => invoke<string>('read_config');
 
 /**
  * Reads and resolves the user config via `@verba/core` (plus the macOS-only
- * `history.*` section). Never throws. `onMalformed`
+ * `history.*` and `continuous.*` sections). Never throws. `onMalformed`
  * fires only when the file content is present but not valid JSON (absent/unreadable
  * → `"{}"`), so callers can surface a syntax error the user can fix.
  */
@@ -75,7 +84,10 @@ export async function loadConfig(
 		resolved.cleanupProvider = previous?.cleanupProvider ?? PROVIDER_UNKNOWN;
 		resolved.cleanupLocalModel = previous?.cleanupLocalModel ?? resolved.cleanupLocalModel;
 	}
-	return { ...resolved, history };
+	// VERBA-68: screen content goes to Deepgram only when the file says so or
+	// is silent about it; a file we could not read may hold an opt-out.
+	const contextHints = !malformed && resolveContextHintsEnabled(obj);
+	return { ...resolved, history, contextHints, livePreview: resolveLivePreview(provider, obj, malformed) };
 }
 
 /** `provider` / `cleanupProvider` while config.json is unreadable and no earlier choice is known (VERBA-17, VERBA-15). */

@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import type { DetectedSurface } from '@verba/core';
-import { ContinuousSession, type ContinuousDeps, type SessionSummary, type UtteranceEvent } from '../../continuous';
+import { ContinuousSession, type ContinuousDeps, type PreviewEvent, type SessionSummary, type UtteranceEvent } from '../../continuous';
 import type { CleanupMeta } from '../../controller';
 import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
@@ -59,16 +59,20 @@ function createDeps() {
 		ui: {
 			showContinuous: sinon.stub(),
 			flash: sinon.stub(),
+			showPreview: sinon.stub(),
+			clearPreview: sinon.stub(),
 			setIdle: sinon.stub(),
 			showAccessibilityOnboarding: sinon.stub().resolves(),
 		},
 		setDictationActive: sinon.stub(),
+		livePreview: sinon.stub().returns(true),
 		dictationBusy: sinon.stub().returns(false),
 		cleanupTimeoutMs: 30,
 		keyPrepTimeoutMs: 50,
 		ioTimeoutMs: 30,
 		endTimeoutMs: 50,
 		utteranceWaitMs: 30,
+		previewIntervalMs: 20,
 	};
 	return { deps, invoke, pasted };
 }
@@ -452,5 +456,163 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await s.toggle();
 		sinon.assert.neverCalledWith(made.invoke, 'continuous_start');
 		assert.strictEqual(s.isActive(), false);
+	});
+});
+
+function preview(index: number, text: string, sessionId = 7): PreviewEvent {
+	return { sessionId, index, text };
+}
+
+/** Until `cond` holds (bounded): lets queued utterances run without ending the session. */
+async function until(cond: () => boolean): Promise<void> {
+	for (let i = 0; i < 100 && !cond(); i++) { await tick(); }
+	assert.ok(cond(), 'condition never held');
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+suite('ContinuousSession live preview (VERBA-71)', () => {
+	useUiLanguage('en');
+
+	test('the utterance in progress is shown in the HUD, shortened to its last words', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'eins zwei drei vier fünf sechs sieben acht neun zehn elf'));
+		sinon.assert.calledOnce(deps.ui.showPreview);
+		const shown = String(deps.ui.showPreview.firstCall.args[0]);
+		assert.ok(shown.startsWith('…') && shown.endsWith('zehn elf'), shown);
+		await s.toggle();
+	});
+
+	test('updates are throttled; the newest text is shown at the end of the interval', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'Hallo'));
+		s.handlePreview(preview(0, 'Hallo Wel'));
+		s.handlePreview(preview(0, 'Hallo Welt'));
+		sinon.assert.calledOnce(deps.ui.showPreview);
+		await wait(80);
+		sinon.assert.calledTwice(deps.ui.showPreview);
+		sinon.assert.calledWith(deps.ui.showPreview.secondCall, 'Hallo Welt');
+		await s.toggle();
+	});
+
+	test('no preview before the session runs, or of another session', async () => {
+		const { deps } = createDeps();
+		const s = session(deps);
+		s.handlePreview(preview(0, 'zu früh'));
+		await s.toggle();
+		s.handlePreview(preview(0, 'fremd', 8));
+		sinon.assert.notCalled(deps.ui.showPreview);
+		await s.toggle();
+	});
+
+	test('Esc drops the preview: a throttled text never comes back after it', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'geheim'));
+		s.handlePreview(preview(0, 'geheim und mehr'));
+		await s.cancel();
+		s.handlePreview(preview(0, 'noch mehr'));
+		await wait(80);
+		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'geheim');
+		sinon.assert.calledWith(deps.ui.flash, HUD_MESSAGES.cancelled);
+	});
+
+	test('Esc takes a shown preview down at once, before the session has ended', async () => {
+		const { deps, invoke, s } = await started();
+		let reply: (v: SessionSummary) => void = () => {};
+		invoke.withArgs('continuous_cancel').callsFake(() => new Promise<SessionSummary>((r) => { reply = r; }));
+		s.handlePreview(preview(0, 'verwerfen'));
+		const cancelling = s.cancel();
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		sinon.assert.notCalled(deps.ui.flash);
+		reply(summary({ reason: 'cancelled' }));
+		await cancelling;
+	});
+
+	test('a session ended by Deepgram takes the shown preview down', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'weg'));
+		s.handleEnded(summary({ reason: 'error', error: 'closed' }));
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		await until(() => !s.isActive());
+	});
+
+	test('stop without a shown preview leaves the HUD to the end message', async () => {
+		const { deps, s } = await started();
+		await s.toggle();
+		sinon.assert.notCalled(deps.ui.clearPreview);
+	});
+
+	test('nothing is shown while the session ends', async () => {
+		const { deps, invoke, s } = await started();
+		let reply: (v: SessionSummary) => void = () => {};
+		invoke.withArgs('continuous_stop').callsFake(() => new Promise<SessionSummary>((r) => { reply = r; }));
+		const stopping = s.toggle();
+		s.handlePreview(preview(0, 'beim Stoppen'));
+		reply(summary());
+		await stopping;
+		sinon.assert.notCalled(deps.ui.showPreview);
+	});
+
+	test('the preview goes once its utterance is inserted; a newer one stays', async () => {
+		const { deps, s, pasted } = await started();
+		s.handlePreview(preview(0, 'eins'));
+		await wait(60);
+		s.handlePreview(preview(1, 'zwei'));
+		s.handleUtterance(utterance(0, 'eins'));
+		await until(() => pasted.length === 1);
+		sinon.assert.notCalled(deps.ui.clearPreview);
+		s.handleUtterance(utterance(1, 'zwei'));
+		await until(() => pasted.length === 2);
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		await s.toggle();
+	});
+
+	test('the preview of an inserted utterance is not shown again', async () => {
+		const { deps, s, pasted } = await started();
+		s.handlePreview(preview(0, 'eins'));
+		s.handleUtterance(utterance(0, 'eins'));
+		await until(() => pasted.length === 1);
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		deps.ui.showPreview.resetHistory();
+		await wait(60);
+		s.handlePreview(preview(0, 'eins (spät)'));
+		await wait(60);
+		sinon.assert.notCalled(deps.ui.showPreview);
+		await s.toggle();
+	});
+
+	test('a pending preview of an utterance placed meanwhile is dropped', async () => {
+		const { deps, s, pasted } = await started();
+		s.handlePreview(preview(0, 'eins'));
+		s.handlePreview(preview(0, 'eins zwei'));
+		s.handleUtterance(utterance(0, 'eins zwei'));
+		await until(() => pasted.length === 1);
+		await wait(60);
+		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'eins');
+		await s.toggle();
+	});
+
+	test('an empty preview (Secure Input) takes the shown one down', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, ''));
+		sinon.assert.notCalled(deps.ui.clearPreview);
+		s.handlePreview(preview(0, 'Hallo'));
+		s.handlePreview(preview(0, 'Hallo du'));
+		s.handlePreview(preview(0, ''));
+		await wait(60);
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'Hallo');
+		await s.toggle();
+	});
+
+	test('switched off by config: nothing shown, a shown preview goes', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'Hallo'));
+		deps.livePreview.returns(false);
+		s.handlePreview(preview(0, 'Hallo Welt'));
+		await wait(60);
+		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'Hallo');
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		await s.toggle();
 	});
 });

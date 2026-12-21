@@ -127,7 +127,7 @@ pub async fn deepgram_transcribe(
             .body(audio)
             .send()
             .await
-            .map_err(|e| send_error_message(&e))?;
+            .map_err(send_error_message)?;
 
         let status = response.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -136,8 +136,9 @@ pub async fn deepgram_transcribe(
 
         let raw_body = response.text().await.map_err(|e| {
             format!(
-                "Transcription failed ({}): could not read response body: {e}",
-                status.as_u16()
+                "Transcription failed ({}): could not read response body: {}",
+                status.as_u16(),
+                e.without_url()
             )
         })?;
 
@@ -164,8 +165,12 @@ pub async fn deepgram_transcribe(
     }
 }
 
-/// The error for a request that got no HTTP response.
-fn send_error_message(e: &reqwest::Error) -> String {
+/// The error for a request that got no HTTP response. Without the URL:
+/// reqwest's error text names it, and its query holds the keyterms
+/// (glossary and VERBA-68 context hints from the screen), which must not
+/// reach a log line or notification.
+fn send_error_message(e: reqwest::Error) -> String {
+    let e = e.without_url();
     // Connect first: a connect timeout is both, and it means "no connection",
     // so nothing was sent and the frontend may fall back to local whisper
     // (VERBA-17) — offline, DNS failure, refused, unreachable.
@@ -455,7 +460,7 @@ mod tests {
             .send()
             .await
             .expect_err("no server there");
-        send_error_message(&err)
+        send_error_message(err)
     }
 
     #[tokio::test]
@@ -463,6 +468,13 @@ mod tests {
         // Port 1 on loopback: nothing listens, the connect is refused locally.
         let msg = send_error_for("http://127.0.0.1:1/v1/listen").await;
         assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_send_error_never_names_the_keyterms() {
+        let msg = send_error_for("http://127.0.0.1:1/v1/listen?keyterm=customerLedgerId").await;
+        assert!(msg.starts_with(DEEPGRAM_OFFLINE), "{msg}");
+        assert!(!msg.contains("customerLedgerId") && !msg.contains("keyterm"), "{msg}");
     }
 
     #[tokio::test]

@@ -45,6 +45,7 @@ To check, replace or delete a stored key later, use the tray entry **API-Keys ve
 | `language` | String | `"auto"` | Language used by Claude for post-processing/cleanup. |
 | `transcription.language` | String | `"multi"` | Language passed to Deepgram for transcription (`"multi"` for multilingual code-switching, or a specific code like `"de"`). |
 | `transcription.provider` | String | `"deepgram"` | Transcription provider: `"deepgram"` (cloud, Deepgram Nova-3) or `"local"` (whisper.cpp inside the app, offline — see [Offline transcription](usage.md#offline-transcription-whispercpp)). Any other value counts as `"deepgram"`. Tray: **Provider**. Read per dictation. |
+| `transcription.contextHints` | Boolean | `true` | Context hints: when a dictation starts in a configured editor (`editorApps`) or terminal (`terminalApps`), Verba collects code identifiers (`camelCase`, `PascalCase`, `snake_case`, `SCREAMING_CASE`) from the focused window — and, in a herdr agent pane, names declared in the pane repo's working set — and passes up to 40 of them to Deepgram (or whisper.cpp) after the `glossary`, for that recording only. See [Context hints](usage.md#context-hints-identifiers-from-the-screen). `false`, or any value other than `true`/`false`, switches them off; so does a malformed `config.json`. Read per dictation. macOS only. |
 | `transcription.localModel` | String | `"base"` | Whisper model for `"local"`: `"tiny"`, `"base"`, `"small"`, `"medium"` or `"large-v3-turbo"` (same names and default as the VS Code extension). Downloaded from the tray (**Lokales Modell**) into `~/Library/Application Support/ch.talent-factory.verba/models/`. An unknown name fails the dictation with a message. |
 | `cleanup.provider` | String | `"claude"` | Cleanup provider: `"claude"` (Claude Haiku via your Anthropic key) or `"local"` (Ollama on `127.0.0.1:11434`, simplified — see [Local cleanup](usage.md#local-cleanup-ollama)). Any other value — also an empty string, a number, `null`, or a `cleanup` that is no object such as `"cleanup": "local"` — skips the cleanup (raw transcript, nothing sent) and the tray entry reads **Bereinigung: ⚠ ungültig in config.json**; only a missing key means `"claude"`. Tray: **Bereinigung**. Read per dictation. |
 | `cleanup.localModel` | String | `"qwen3:4b-instruct"` | Ollama model for `"local"` (and for the offline fallback); must be pulled with `ollama pull <name>`. A model that is not installed fails the cleanup with a message naming that command (also right when you select the local cleanup). Ollama cloud models (tags ending in `-cloud`) are refused, since they would send the text off the Mac. Only a missing key means the default; an invalid value (not a non-empty string) is kept as written, so the error names it. |
@@ -62,6 +63,7 @@ To check, replace or delete a stored key later, use the tray entry **API-Keys ve
 | `history.retentionDays` | Number | `90` | Delete history entries older than this many days; `0` keeps them forever. |
 | `history.maxEntries` | Number | `5000` | Keep at most this many history entries; the oldest go first. `0` = no limit; values from 1 to 9 or above 100000 are invalid (nothing is pruned). While `config.json` is malformed or unreadable, no new entries are written either. While it is malformed or `history.retentionDays`/`history.maxEntries` holds a non-number, nothing is pruned. |
 | `history.saveAudio` | Boolean | `false` | Also keep each recording's audio (opt-in; tray: **Audio in Historie speichern**). Turning it off keeps existing recordings until they expire. |
+| `continuous.livePreview` | Boolean | `true` | Show the utterance in progress in the HUD during a continuous dictation (see [usage](usage.md#continuous-dictation)). Read per preview, so a change applies at once. Any value other than `true`/`false`, a `continuous` section that is not an object, flat keys like `"continuous.livePreview"`, or an unreadable `config.json` switch the preview **off**. macOS only. |
 | `updates.check` | Boolean | `true` | Ask GitHub once a day whether a newer `macos-v…` release exists and, if so, show **Update verfügbar: x.y.z – herunterladen…** in the tray menu (opens the release page; nothing is downloaded or installed). The request carries no user data. Read at every check. macOS only. |
 | `mcp.autoStart` | Boolean | `false` | Start the MCP server bundled in `Verba.app` (`verba-mcp --http`) with the app; see [MCP Server](../mcp-server.md). The former `mcp.nodePath` / `mcp.serverPath` keys are ignored. |
 | `mcp.port` | Number | `7311` | Port of the MCP server on `127.0.0.1`. |
@@ -98,7 +100,8 @@ The 9 bundled defaults are: **Freitext**, **Commit Message**, **JavaDoc**, **Mar
   "transcription": {
     "language": "multi",
     "provider": "deepgram",
-    "localModel": "base"
+    "localModel": "base",
+    "contextHints": true
   },
   "glossary": [{ "term": "Verba", "important": true }, "Kubernetes", "PostgreSQL"],
   "expansions": [

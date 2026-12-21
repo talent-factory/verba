@@ -95,7 +95,7 @@ export function createServer(deps: ServerDeps): McpServer {
 		},
 		guarded(async ({ projectRoot }: { projectRoot?: string }) => {
 			const { config, warnings } = await deps.loadConfig();
-			const result = await loadGlossary(config.glossary, projectRoot, deps.readText);
+			const result = await loadGlossary(config.glossaryEntries, projectRoot, deps.readText);
 			return { ...result, warnings: [...warnings, ...result.warnings] };
 		}),
 	);
@@ -117,7 +117,7 @@ export function createServer(deps: ServerDeps): McpServer {
 		guarded(async (args: { path: string; template?: string; cleanup?: boolean; language?: string; projectRoot?: string }) => {
 			const file = await (deps.validateAudio ?? validateAudioFile)(args.path);
 			const { config, warnings } = await deps.loadConfig();
-			const glossary = await loadGlossary(config.glossary, args.projectRoot, deps.readText);
+			const glossary = await loadGlossary(config.glossaryEntries, args.projectRoot, deps.readText);
 			const result = await transcribeAudio(
 				{ file, template: args.template, cleanup: args.cleanup, language: args.language },
 				{

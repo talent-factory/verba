@@ -108,7 +108,7 @@ suite('DeepgramTauriProvider', () => {
 
 		await provider.transcribe('/tmp/rec.wav', ['alpha', 'beta']);
 
-		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, ['alpha:2', 'beta:2']);
+		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, ['alpha', 'beta']);
 	});
 
 	test('sends no keyterms when no glossary is provided', async () => {

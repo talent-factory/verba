@@ -23,9 +23,17 @@ function createFakeSecretStorage(): {
 }
 
 suite('truncateKeyterms', () => {
-	test('formats each term with a :2 boost weight', () => {
+	test('passes terms without a weight suffix (Nova-3 keyterm takes none, VERBA-70)', () => {
 		const result = truncateKeyterms(['foo', 'bar']);
-		assert.deepStrictEqual(result, ['foo:2', 'bar:2']);
+		assert.deepStrictEqual(result, ['foo', 'bar']);
+	});
+
+	test('keeps the given order, so terms listed first survive truncation (VERBA-70)', () => {
+		const terms = ['Important', ...Array.from({ length: 150 }, (_, i) => `term${i}`)];
+		const result = truncateKeyterms(terms);
+		assert.strictEqual(result[0], 'Important');
+		assert.ok(result.length < terms.length);
+		assert.deepStrictEqual(result, terms.slice(0, result.length));
 	});
 
 	test('returns an empty array for an empty glossary', () => {
@@ -33,7 +41,7 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('keeps every term when the estimated token budget is exactly met', () => {
-		// Each 9-char term ("aaaaaaa:2") is estimated at ceil(9/3) = 3 tokens.
+		// Each 7-char term ("aaaaaaa") is estimated at ceil(7/3) = 3 tokens.
 		// 66 terms * 3 tokens = 198 <= 200, so all 66 should survive.
 		const terms = Array.from({ length: 66 }, () => 'aaaaaaa');
 		const result = truncateKeyterms(terms);
@@ -41,22 +49,22 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('drops terms once the estimated token budget would be exceeded', () => {
-		const terms = Array.from({ length: 100 }, (_, i) => `term${i}`);
+		const terms = Array.from({ length: 150 }, (_, i) => `term${i}`);
 		const result = truncateKeyterms(terms);
 		assert.ok(result.length < terms.length);
 	});
 
 	test('keeps a single term exactly at the per-term budget boundary', () => {
-		// kt = term + ":2" (600 chars) → estimated = ceil(600/3) = 200 === MAX_TOKENS.
-		const term = 'x'.repeat(598);
+		// 600 chars → estimated = ceil(600/3) = 200 === MAX_TOKENS.
+		const term = 'x'.repeat(600);
 		const result = truncateKeyterms([term]);
-		assert.deepStrictEqual(result, [`${term}:2`]);
+		assert.deepStrictEqual(result, [term]);
 	});
 
 	test('drops a single term whose own estimated cost alone exceeds the budget', () => {
-		// kt = term + ":2" (601 chars) → estimated = ceil(601/3) = 201 > MAX_TOKENS,
+		// 601 chars → estimated = ceil(601/3) = 201 > MAX_TOKENS,
 		// so even the very first term never gets added.
-		const term = 'x'.repeat(599);
+		const term = 'x'.repeat(601);
 		const result = truncateKeyterms([term]);
 		assert.deepStrictEqual(result, []);
 	});
@@ -163,7 +171,7 @@ suite('DeepgramProvider.transcribe', () => {
 
 		await provider.transcribe('audio.wav', ['foo', 'bar']);
 
-		assert.deepStrictEqual(transcribeFile.firstCall.args[1].keyterm, ['foo:2', 'bar:2']);
+		assert.deepStrictEqual(transcribeFile.firstCall.args[1].keyterm, ['foo', 'bar']);
 	});
 
 	test('clears the key and throws a recovery message on 401', async () => {

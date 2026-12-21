@@ -18,6 +18,22 @@ Product names, technical jargon, and abbreviations often get mangled by speech-t
 
 See [VS Code Configuration](../vscode/configuration.md#glossary-dictionary) and [macOS Configuration](../macos/configuration.md) for the exact schema and examples. Keep the combined glossary to roughly 80 terms or fewer — beyond that, Deepgram's keyterm limit means excess terms may be silently dropped.
 
+### Important terms
+
+An entry is either a plain string or an object that marks the term as important. Both forms can be mixed, in the settings, in `config.json` and in `.verba-glossary.json`:
+
+```json
+[
+  "PostgreSQL",
+  { "term": "Kubernetes", "important": true },
+  { "term": "gRPC" }
+]
+```
+
+Important terms are listed first wherever the glossary is used: they are the first keyterms sent to Deepgram, the start of whisper.cpp's initial prompt in offline mode, and the start of the list in Claude's cleanup instruction. When the glossary is longer than Deepgram's keyterm budget, the terms at the end are dropped, so important terms are kept and unmarked ones go first. Within the same priority, project terms come before global terms; a term listed in both places is important if either marks it.
+
+Deepgram's Nova-3 `keyterm` parameter has no weights or boost values, so "important" means priority, not a stronger bias for the same term. Verba sends every keyterm as the plain term.
+
 ### Adaptive dictionary generator (VS Code)
 
 Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. The **`dictation.generateGlossary`** command ("Verba: Generate Glossary") scans your workspace — metadata files, exported source symbols, and headings/bold terms in docs — for likely candidates, then shows them in a multi-select Quick Pick so you can review before anything is written. Accepted terms are merged into `.verba-glossary.json`.

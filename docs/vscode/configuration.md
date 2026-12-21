@@ -42,7 +42,7 @@ By default, Verba uses the system default microphone. To select a specific devic
 
 ```json
 {
-  "verba.glossary": ["Kubernetes", "Visual Studio Code", "PostgreSQL", "gRPC"],
+  "verba.glossary": ["Kubernetes", "Visual Studio Code", { "term": "PostgreSQL", "important": true }, "gRPC"],
   "verba.expansions": [{ "abbreviation": "brb", "expansion": "be right back" }]
 }
 ```

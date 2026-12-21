@@ -67,8 +67,14 @@ export type ApiKeyPrompt = () => Promise<string | undefined>;
 
 /**
  * Truncates glossary terms to fit within Deepgram's 500-token keyterm budget.
- * Each keyterm is formatted as `term:2` (boost weight). Token count is estimated
- * using character length (BPE ≈ 1 token per 3 characters), with a safety margin.
+ * Terms are kept in the given order (the glossary lists important terms first,
+ * VERBA-70), so the first term that no longer fits ends the list. Token count
+ * is estimated using character length (BPE ≈ 1 token per 3 characters), with a
+ * safety margin.
+ *
+ * Terms are passed as they are: Nova-3's `keyterm` takes no weight or
+ * intensifier, and a suffix such as `:2` would be read as part of the term.
+ * Priority is the only lever, which is why the order matters.
  *
  * Exported as a standalone, SDK/DOM-free function so any Deepgram-backed
  * provider (this class, or a native reimplementation like the macOS app's
@@ -81,13 +87,12 @@ export function truncateKeyterms(glossary: string[]): string[] {
 	let tokenCount = 0;
 
 	for (const term of glossary) {
-		const kt = `${term}:2`;
 		// BPE tokenizers produce roughly 1 token per 3 characters (conservative)
-		const estimated = Math.max(1, Math.ceil(kt.length / 3));
+		const estimated = Math.max(1, Math.ceil(term.length / 3));
 		if (tokenCount + estimated > MAX_TOKENS) {
 			break;
 		}
-		keyterms.push(kt);
+		keyterms.push(term);
 		tokenCount += estimated;
 	}
 

@@ -18,6 +18,7 @@ suite('applyConfig', () => {
 				cleanupProvider: 'claude',
 				cleanupLocalModel: 'qwen3:4b-instruct',
 				glossary: ['Verba'],
+				glossaryEntries: [{ term: 'Verba', important: false }],
 				expansions: [{ abbreviation: 'z', expansion: 'zum Beispiel' }],
 				templates: [{ name: 'Freitext', prompt: 'noop' }],
 				activeTemplate: { name: 'Freitext', prompt: 'noop' },

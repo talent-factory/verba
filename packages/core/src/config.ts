@@ -2,6 +2,7 @@ import defaultTemplatesData from './config/defaultTemplates.json';
 
 import type { ConfigProvider } from './adapters';
 import type { Expansion } from './cleanupService';
+import { parseGlossaryEntries, prioritizeGlossary, type GlossaryEntry, type GlossaryTerm } from './glossary';
 
 /** A post-processing template. Union of both hosts' fields: `icon` (macOS tray + VS Code picker) + `fileTypes` (VS Code auto-select). */
 export interface Template {
@@ -332,7 +333,8 @@ export interface VerbaConfig {
 	transcription?: { language?: string; provider?: string; localModel?: string };
 	/** VERBA-15: `provider` `claude` (default) | `local` (Ollama); `localModel` an Ollama model name. */
 	cleanup?: { provider?: string; localModel?: string };
-	glossary?: string[];
+	/** VERBA-70: a plain string or `{ term, important }`; important terms take priority. */
+	glossary?: GlossaryEntry[];
 	expansions?: Expansion[];
 	templates?: unknown[];
 	activeTemplate?: string;
@@ -368,7 +370,13 @@ export interface ResolvedConfig {
 	cleanupProvider: string;
 	/** `cleanup.localModel`: the Ollama model of the local cleanup (VERBA-15). */
 	cleanupLocalModel: string;
+	/** Glossary terms in priority order (important first), deduplicated. */
 	glossary: string[];
+	/**
+	 * The valid glossary entries in config order with their `important` flag,
+	 * for hosts that merge them with a project glossary (`mergeGlossary`).
+	 */
+	glossaryEntries: GlossaryTerm[];
 	expansions: Expansion[];
 	templates: Template[];
 	activeTemplate: Template;
@@ -493,6 +501,7 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 	const rawCleanupProvider = provider.get<unknown>('cleanup.provider', undefined);
 	const rawCleanupLocalModel = provider.get<unknown>('cleanup.localModel', undefined);
 	const rawGlossary = provider.get<unknown>('glossary', []);
+	const glossaryEntries = parseGlossaryEntries(rawGlossary);
 	const rawExpansions = provider.get<unknown>('expansions', []);
 	const rawTemplates = provider.get<unknown>('templates', []);
 	const rawActiveTemplate = provider.get<unknown>('activeTemplate', '');
@@ -511,7 +520,8 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 		localModel: nonEmptyString(rawLocalModel) ? rawLocalModel : 'base',
 		cleanupProvider: resolveCleanupProvider(rawCleanup, rawCleanupProvider),
 		cleanupLocalModel: resolveCleanupLocalModel(rawCleanupLocalModel),
-		glossary: resolveStringArray(rawGlossary),
+		glossary: prioritizeGlossary(glossaryEntries),
+		glossaryEntries,
 		expansions: resolveExpansionArray(rawExpansions),
 		templates,
 		activeTemplate: resolveActiveTemplate(templates, nonEmptyString(rawActiveTemplate) ? rawActiveTemplate : undefined),

@@ -89,9 +89,9 @@ pub(crate) fn wav_duration_sec(bytes: &[u8]) -> Option<f64> {
 }
 
 /// Transcribes the WAV file at `audio_path` via Deepgram's Nova-3 pre-recorded
-/// REST API. `keyterms` are glossary terms already formatted and truncated by
-/// the caller (e.g. `"term:2"`); passed through as repeated `keyterm` query
-/// params.
+/// REST API. `keyterms` are glossary terms already prioritized and truncated by
+/// the caller (plain terms: Nova-3's `keyterm` takes no weight suffix);
+/// passed through as repeated `keyterm` query params.
 #[tauri::command]
 pub async fn deepgram_transcribe(
     api_key: String,

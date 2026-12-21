@@ -68,6 +68,18 @@ suite('createServer', () => {
 		assert.deepStrictEqual(r.json.warnings, []);
 	});
 
+	test('verba_get_glossary lists important terms first, from either source (VERBA-70)', async () => {
+		const client = await connect(createServer(deps(
+			{},
+			{ glossary: ['Global', { term: 'Star', important: true }] },
+			{ '/proj/.verba-glossary.json': '["Project", {"term": "Pin", "important": true}]' },
+		)));
+		const r = await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/proj' });
+		assert.deepStrictEqual(r.json.merged, ['Pin', 'Star', 'Project', 'Global']);
+		assert.deepStrictEqual(r.json.global, ['Star', 'Global']);
+		assert.deepStrictEqual(r.json.project, ['Pin', 'Project']);
+	});
+
 	test('verba_get_glossary: no file is fine, an invalid file is a warning', async () => {
 		const client = await connect(createServer(deps({}, {}, { '/bad/.verba-glossary.json': '{"x":1}' })));
 		assert.deepStrictEqual((await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/empty' })).json.project, []);

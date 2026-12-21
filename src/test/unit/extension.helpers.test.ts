@@ -5,7 +5,7 @@ import * as os from 'os';
 
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
-	isValidExpansion, mergeExpansions, mergeGlossary,
+	isValidExpansion, mergeExpansions, mergeGlossary, mergeGeneratedTerms,
 	parseGlossaryFile, parseExpansionsFile,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
@@ -225,6 +225,22 @@ suite('mergeGlossary', () => {
 	test('returns empty array for empty inputs', () => {
 		assert.deepStrictEqual(mergeGlossary([], []), []);
 	});
+
+	test('important terms come first, from either list (VERBA-70)', () => {
+		const result = mergeGlossary(['ws', { term: 'ws-star', important: true }], ['global', { term: 'global-star', important: true }]);
+		assert.deepStrictEqual(result, ['ws-star', 'global-star', 'ws', 'global']);
+	});
+});
+
+suite('mergeGeneratedTerms', () => {
+	test('keeps existing entries as written, including important marks (VERBA-70)', () => {
+		const result = mergeGeneratedTerms(['b', { term: 'Star', important: true }], ['a', 'Star', 'b']);
+		assert.deepStrictEqual(result, ['a', 'b', { term: 'Star', important: true }]);
+	});
+
+	test('drops invalid existing entries and duplicates', () => {
+		assert.deepStrictEqual(mergeGeneratedTerms(['x', 'x', '  '], ['x']), ['x']);
+	});
 });
 
 suite('parseGlossaryFile', () => {
@@ -242,6 +258,11 @@ suite('parseGlossaryFile', () => {
 	test('filters out empty strings', () => {
 		const result = parseGlossaryFile('["valid", "", "  "]');
 		assert.deepStrictEqual(result.terms, ['valid']);
+	});
+
+	test('accepts {term, important} objects, important first (VERBA-70)', () => {
+		const result = parseGlossaryFile('["a", {"term": "b", "important": true}]');
+		assert.deepStrictEqual(result.terms, ['b', 'a']);
 	});
 
 	test('returns empty with warning for non-array JSON', () => {

@@ -202,7 +202,7 @@ text:          # Quicksync
   The server does not track costs.
 - **Mixed languages:** with `multi`, a recording that switches languages
   (e.g. English, then German) keeps both parts in `rawTranscript`, and
-  `detectedLanguage` is left out. For this Verba pins Deepgram's earlier
+  `detectedLanguage` names the language with the most words. For this Verba pins Deepgram's earlier
   10-language multilingual model (`version=2026-01-27.9107`: `en`, `es`, `fr`, `de`, `hi`, `ru`, `pt`, `ja`, `it`, `nl`), because the
   newer 55-language model dropped one part in tests. For a language outside
   those 10, pass it as a fixed `language` (e.g. `"pl"`). The cleanup may

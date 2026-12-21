@@ -226,41 +226,75 @@ export async function resolveApiKey(
 	return key;
 }
 
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
 /**
- * The language of a Deepgram pre-recorded result channel (VERBA-74), or
- * `undefined` when the recording mixes languages.
+ * Words per language, in order of precedence on a tie: first the languages as
+ * Deepgram lists them, then as spoken. Exactly one listed language stands
+ * alone, whatever the word tags say. Malformed input counts as absent.
+ */
+function languageWordCounts(languages: unknown, words: unknown): Map<string, number> {
+	const listed: string[] = Array.isArray(languages) ? languages.filter(isNonEmptyString) : [];
+	const counts = new Map(listed.map(language => [language, 0]));
+	if (counts.size === 1) {
+		return counts;
+	}
+	for (const word of Array.isArray(words) ? words : []) {
+		const language = (word as { language?: unknown } | null)?.language;
+		if (isNonEmptyString(language)) {
+			counts.set(language, (counts.get(language) ?? 0) + 1);
+		}
+	}
+	return counts;
+}
+
+/**
+ * The language most words of a recording were spoken in (VERBA-79), from
+ * Deepgram's `languages` list and the `language` tags of its `words`. A tie
+ * goes to the language listed first, without a list to the one spoken first.
+ * Without usable word tags it is the first listed one (Deepgram documents the
+ * list as sorted by word count). `undefined` when neither names a language.
+ */
+export function majorityLanguage(languages: unknown, words: unknown): string | undefined {
+	let best: [string, number] | undefined;
+	for (const entry of languageWordCounts(languages, words)) {
+		if (!best || entry[1] > best[1]) {
+			best = entry;
+		}
+	}
+	return best?.[0];
+}
+
+/** The parts of a Deepgram result channel that name its language. */
+interface LanguageChannel {
+	detected_language?: unknown;
+	alternatives?: Array<{ languages?: unknown; words?: unknown }>;
+}
+
+/**
+ * The main language of a Deepgram pre-recorded result channel.
  *
  * With `language=multi` Deepgram sends no channel-level `detected_language`;
  * it lists the languages on the alternative instead (`languages`) and tags
- * each word (`words[].language`); either may be absent. The languages come
- * from `languages`, else from the word tags. Exactly one → that language.
- * Several → `undefined`: the value becomes the cleanup's "respond in the same
- * language" hint, and a single language there made Claude translate the other
- * part of a code-switching dictation. None → the channel's
- * `detected_language` (sent only with `detect_language`), else `undefined`.
+ * each word (`words[].language`); either may be absent (VERBA-74). Several
+ * languages → the one with the most words ({@link majorityLanguage}). Without
+ * either source: the channel's `detected_language` (sent only with
+ * `detect_language`), else `undefined`.
  *
- * Mirrored by `detected_language_of` in the macOS app's `transcribe.rs`; its
+ * Mirrored by `language_word_counts` in the macOS app's `transcribe.rs`; its
  * test repeats these cases by hand, so keep both in step.
  */
 export function detectedLanguageOf(channel: unknown): string | undefined {
-	const ch = channel as {
-		detected_language?: unknown;
-		alternatives?: Array<{ languages?: unknown; words?: unknown }>;
-	} | undefined;
+	const ch = channel as LanguageChannel | undefined;
 	const alternative = ch?.alternatives?.[0];
-	const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value !== '';
+	return majorityLanguage(alternative?.languages, alternative?.words)
+		?? (isNonEmptyString(ch?.detected_language) ? ch.detected_language : undefined);
+}
 
-	let found = new Set(Array.isArray(alternative?.languages) ? alternative.languages.filter(nonEmpty) : []);
-	if (found.size === 0 && Array.isArray(alternative?.words)) {
-		found = new Set(alternative.words.map((word: { language?: unknown }) => word?.language).filter(nonEmpty));
-	}
-	if (found.size === 1) {
-		return [...found][0];
-	}
-	if (found.size > 1) {
-		return undefined;
-	}
-	return nonEmpty(ch?.detected_language) ? ch.detected_language : undefined;
+/** True when a Deepgram result channel names more than one language (VERBA-79). */
+export function mixesLanguages(channel: unknown): boolean {
+	const alternative = (channel as LanguageChannel | undefined)?.alternatives?.[0];
+	return languageWordCounts(alternative?.languages, alternative?.words).size > 1;
 }
 
 export class DeepgramProvider implements TranscriptionBackend {
@@ -339,7 +373,11 @@ export class DeepgramProvider implements TranscriptionBackend {
 		const detectedLanguage = detectedLanguageOf(channel);
 		console.log(`[Verba] Deepgram raw response (${rawText.length} chars, lang=${detectedLanguage ?? 'unknown'}): ${rawText.substring(0, 200)}`);
 
-		return { text: validateTranscript(rawText), detectedLanguage };
+		return {
+			text: validateTranscript(rawText),
+			detectedLanguage,
+			...(mixesLanguages(channel) ? { mixedLanguages: true as const } : {}),
+		};
 	}
 
 	/**

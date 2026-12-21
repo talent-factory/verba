@@ -1,4 +1,4 @@
-import { DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupProviderKind, type CleanupService } from '@verba/core';
+import { cleanupLanguageHint, DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupProviderKind, type CleanupService } from '@verba/core';
 import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
@@ -47,7 +47,7 @@ export interface ControllerDeps {
 		 * (VERBA-68): this dictation's terms from {@link ControllerDeps.contextHints},
 		 * `[]` when none arrived in time; the host appends them to the glossary.
 		 */
-		transcribe(audioPath: string, signal?: AbortSignal, contextHints?: string[]): Promise<{ text: string; detectedLanguage?: string; offlineFallback?: boolean }>;
+		transcribe(audioPath: string, signal?: AbortSignal, contextHints?: string[]): Promise<{ text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean }>;
 		/**
 		 * The transcribe bound for the provider in use right now (VERBA-17: local
 		 * whisper on a large model needs longer than Deepgram). `undefined` keeps
@@ -707,7 +707,7 @@ export class DictationController {
 				);
 			}
 			const contextHints = await this.takeContextHints(contextCapture);
-			let transcription: { text: string; detectedLanguage?: string; offlineFallback?: boolean };
+			let transcription: { text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean };
 			try {
 				transcription = await this.withTranscribeTimeout((signal) =>
 					this.deps.deepgram.transcribe(wavPath, signal, contextHints)
@@ -764,7 +764,7 @@ export class DictationController {
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
 					text = await this.withCleanupTimeout((signal) =>
-						this.deps.cleanup.process(transcript, { detectedLanguage }, signal, cleanupMeta, progress.report)
+						this.deps.cleanup.process(transcript, { detectedLanguage: cleanupLanguageHint(transcription) }, signal, cleanupMeta, progress.report)
 					);
 					// Only the simplified local cleanup ran (VERBA-15): say so, every
 					// time, so a weaker result is never mistaken for Claude's.

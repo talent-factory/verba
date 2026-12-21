@@ -42,6 +42,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::audio::CaptureState;
+use crate::transcribe::{add_language_words, language_word_counts, majority_language};
 
 /// Deepgram's live endpoint.
 const DEEPGRAM_LISTEN_WSS: &str = "wss://api.deepgram.com/v1/listen";
@@ -140,6 +141,8 @@ struct UtterancePayload {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     detected_language: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    mixed_languages: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +197,9 @@ pub(crate) fn to_mono_i16<T: Copy>(
 pub(crate) struct Utterance {
     index: u32,
     text: String,
+    /// The language with the most words (VERBA-79).
     detected_language: Option<String>,
+    mixed_languages: bool,
 }
 
 /// Collects `is_final` results into utterances, ended by `UtteranceEnd` (as
@@ -208,7 +213,8 @@ pub(crate) struct Segmenter {
     pending: String,
     /// Deepgram's latest interim (`is_final: false`) text of the words after `pending`.
     interim: String,
-    language: Option<String>,
+    /// Words per language over the utterance's final results (VERBA-79).
+    languages: Vec<(String, usize)>,
     next_index: u32,
 }
 
@@ -250,13 +256,9 @@ impl Segmenter {
                         self.pending.push(' ');
                     }
                     self.pending.push_str(transcript);
-                    // `language=multi` reports languages per result; a single
-                    // language as `channel.detected_language` (if at all).
-                    let lang = alt["languages"][0]
-                        .as_str()
-                        .or_else(|| v["channel"]["detected_language"].as_str());
-                    if let Some(l) = lang {
-                        self.language = Some(l.to_string());
+                    // Deepgram reports languages per result, the utterance may span several.
+                    for (language, words) in language_word_counts(&v["channel"]) {
+                        add_language_words(&mut self.languages, language, words);
                     }
                 }
                 None
@@ -270,7 +272,7 @@ impl Segmenter {
     pub(crate) fn flush(&mut self) -> Option<Utterance> {
         self.interim.clear();
         let text = std::mem::take(&mut self.pending);
-        let detected_language = self.language.take();
+        let languages = std::mem::take(&mut self.languages);
         if text.is_empty() {
             return None;
         }
@@ -279,7 +281,8 @@ impl Segmenter {
         Some(Utterance {
             index,
             text,
-            detected_language,
+            detected_language: majority_language(&languages),
+            mixed_languages: languages.len() > 1,
         })
     }
 
@@ -287,7 +290,7 @@ impl Segmenter {
     pub(crate) fn discard(&mut self) {
         self.pending.clear();
         self.interim.clear();
-        self.language = None;
+        self.languages.clear();
     }
 }
 
@@ -674,12 +677,14 @@ fn emit_utterance(app: &AppHandle, session_id: u64, u: Utterance) {
         index,
         text,
         detected_language,
+        mixed_languages,
     } = u;
     let payload = UtterancePayload {
         session_id,
         index,
         text,
         detected_language,
+        mixed_languages,
     };
     if let Err(e) = app.emit("continuous:utterance", payload) {
         eprintln!("[Verba] continuous: could not emit utterance {index}: {e}");
@@ -947,7 +952,8 @@ mod tests {
             Some(Utterance {
                 index: 0,
                 text: "Hallo Welt. Wie geht's?".into(),
-                detected_language: Some("de".into())
+                detected_language: Some("de".into()),
+                mixed_languages: false,
             })
         );
         assert_eq!(seg.emitted(), 1);
@@ -1143,7 +1149,8 @@ mod tests {
             Some(Utterance {
                 index: 1,
                 text: "Ja.".into(),
-                detected_language: Some("de".into())
+                detected_language: Some("de".into()),
+                mixed_languages: false,
             }),
             "said twice on purpose"
         );
@@ -1164,6 +1171,29 @@ mod tests {
     }
 
     #[test]
+    fn the_language_is_the_majority_over_all_finals_of_the_utterance() {
+        let result = |text: &str, languages: serde_json::Value| {
+            json!({ "type": "Results", "is_final": true,
+                "channel": { "alternatives": [{ "transcript": text, "languages": languages }] } })
+            .to_string()
+        };
+        let mut seg = Segmenter::default();
+        seg.feed(&result("Wir verschieben das Deployment auf morgen.", json!(["de"])));
+        seg.feed(&result("Please review it.", json!(["en"])));
+        let u = seg.flush().unwrap();
+        assert_eq!(u.detected_language.as_deref(), Some("de"), "not the last result's language");
+        assert!(u.mixed_languages);
+
+        // Nothing carries over, neither after a flush nor after Esc.
+        seg.feed(&result("Hallo zusammen, wie geht es euch?", json!(["de"])));
+        seg.discard();
+        seg.feed(&result("Thanks.", json!(["en"])));
+        let u = seg.flush().unwrap();
+        assert_eq!(u.detected_language.as_deref(), Some("en"));
+        assert!(!u.mixed_languages);
+    }
+
+    #[test]
     fn single_language_comes_from_the_channel() {
         let mut seg = Segmenter::default();
         let msg = json!({
@@ -1176,7 +1206,8 @@ mod tests {
             Some(Utterance {
                 index: 0,
                 text: "hello".into(),
-                detected_language: Some("en".into())
+                detected_language: Some("en".into()),
+                mixed_languages: false,
             })
         );
     }
@@ -1279,6 +1310,7 @@ mod tests {
             index: 0,
             text: "hi".into(),
             detected_language: None,
+            mixed_languages: false,
         };
         assert_eq!(
             serde_json::to_value(&u).unwrap(),
@@ -1289,6 +1321,7 @@ mod tests {
             index: 1,
             text: "x".into(),
             detected_language: Some("de".into()),
+            mixed_languages: false,
         };
         assert_eq!(serde_json::to_value(&u).unwrap()["detectedLanguage"], "de");
         let p = PreviewPayload {

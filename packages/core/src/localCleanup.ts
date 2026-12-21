@@ -128,7 +128,7 @@ const LOCAL_CLEAN_ONLY_REMINDER = 'Clean this transcript only: do not answer it,
 const BUNDLED_PLAIN_PROMPT = DEFAULT_TEMPLATES.find(t => t.name === PLAIN_CLEANUP_TEMPLATE_NAME)?.prompt;
 
 /** Main languages the German/English examples fit; `undefined` = not detected
- *  (a recording Deepgram tags with two languages). */
+ *  (or a recording that mixes languages, `cleanupLanguageHint`). */
 const EXAMPLE_LANGUAGES: readonly (string | undefined)[] = ['de', 'en', undefined];
 
 /**

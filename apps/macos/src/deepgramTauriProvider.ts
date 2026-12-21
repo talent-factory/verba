@@ -172,7 +172,11 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		if (typeof result.audioDurationSec === 'number' && result.audioDurationSec > 0) {
 			this.billedAudioSec = result.audioDurationSec;
 		}
-		return { text: validateTranscript(result.text), detectedLanguage: result.detectedLanguage };
+		return {
+			text: validateTranscript(result.text),
+			detectedLanguage: result.detectedLanguage,
+			...(result.mixedLanguages ? { mixedLanguages: true as const } : {}),
+		};
 	}
 
 	/**

@@ -7,6 +7,7 @@ import {
 	type Template,
 	isLanguageCode,
 	type TranscriptionBackend,
+	cleanupLanguageHint,
 } from '@verba/core';
 
 import { promises as fs } from 'node:fs';
@@ -170,6 +171,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	deps.transcriber.setLanguage(language);
 	let raw: string;
 	let detectedLanguage: string | undefined;
+	let languageHint: string | undefined;
 	const timeoutMs = deps.transcribeTimeoutMs ?? transcribeTimeoutFor(await fileSize(req.file));
 	try {
 		const result = await withTimeout(
@@ -179,6 +181,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 		);
 		raw = result.text;
 		detectedLanguage = result.detectedLanguage;
+		languageHint = cleanupLanguageHint(result);
 	} catch (err) {
 		if (err instanceof NoSpeechError) {
 			throw new Error('no speech detected in the audio file');
@@ -213,12 +216,12 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	const cleanup = cleanupKind === 'local' && deps.localCleanup ? deps.localCleanup : deps.cleanup;
 	cleanup.setGlossary(deps.glossary);
 	cleanup.setExpansions(config.expansions);
-	const context = cleanupContextFor(config, detectedLanguage ? { detectedLanguage } : undefined, template);
+	const context = cleanupContextFor(config, languageHint ? { detectedLanguage: languageHint } : undefined, template);
 	if (req.language) {
 		// A fixed `language` in config.json stands for the user's own dictation
 		// language and replaces the detected one in the cleanup prompt. A language
 		// the agent names for this file is more specific.
-		const hint = cleanupLanguage(req.language, detectedLanguage);
+		const hint = cleanupLanguage(req.language, languageHint);
 		if (hint) {
 			context.detectedLanguage = hint;
 		} else {

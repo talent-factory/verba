@@ -1209,7 +1209,7 @@ suite('CleanupService', () => {
 		const RULE = 'Do not translate. Each sentence stays in the language it was spoken in';
 
 		test('adds the keep-languages rule to the default cleanup prompt without any language hint', () => {
-			// A recording Deepgram tags with two languages has no detectedLanguage (VERBA-74).
+			// Hosts pass no language for a recording that mixes languages (`cleanupLanguageHint`, VERBA-79).
 			const { systemPrompt } = buildCleanupPrompt('Der Build ist grün. We ship tomorrow.', undefined);
 			assert.ok(systemPrompt.includes(RULE));
 			assert.ok(!systemPrompt.includes("main language"));

@@ -1,3 +1,4 @@
+import { cleanupLanguageHint } from '@verba/core';
 import { deliver, type DeliveryPorts } from './delivery';
 import type { CleanupMeta, ControllerDeps, CostPort, InvokeFn } from './controller';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
@@ -14,6 +15,8 @@ export interface UtteranceEvent {
 	index: number;
 	text: string;
 	detectedLanguage?: string;
+	/** The utterance mixes languages (VERBA-79). */
+	mixedLanguages?: true;
 }
 
 /**
@@ -439,7 +442,7 @@ export class ContinuousSession {
 		if (run.cleanupReady) {
 			try {
 				text = await withAbortTimeout(
-					(signal) => this.deps.cleanup.process(raw, { detectedLanguage: e.detectedLanguage }, signal, meta),
+					(signal) => this.deps.cleanup.process(raw, { detectedLanguage: cleanupLanguageHint(e) }, signal, meta),
 					this.cleanupTimeoutMs,
 				);
 			} catch (err) {

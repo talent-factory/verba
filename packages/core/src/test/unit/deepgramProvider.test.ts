@@ -10,10 +10,13 @@ import {
 	DEEPGRAM_KEYTERM_TOKEN_LIMIT,
 	resolveApiKey,
 	detectedLanguageOf,
+	majorityLanguage,
+	mixesLanguages,
 	DEEPGRAM_MULTI_BATCH_VERSION,
 	API_KEY_STORAGE_KEY,
 	isVersionRejection,
 } from '../../deepgramProvider';
+import { cleanupLanguageHint } from '../../transcription';
 
 // Fake SecretStore matching the SecretStore interface in adapters.ts
 function createFakeSecretStorage(): {
@@ -283,16 +286,17 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.deepStrictEqual(await provider.transcribe('audio.wav'), { text: 'Hallo Welt', detectedLanguage: 'de' });
 	});
 
-	test('a mixed multi response keeps both parts and sets no detectedLanguage (VERBA-74)', async () => {
+	test('a mixed multi response keeps both parts and reports the majority language (VERBA-74, VERBA-79)', async () => {
 		const { provider, transcribeFile } = makeProvider();
 		transcribeFile.resolves({
 			result: { results: { channels: [{ alternatives: [{
 				transcript: 'Today we ship. Danach Doku.',
 				languages: ['en', 'de'],
+				words: ['en', 'en', 'en', 'de', 'de'].map(language => ({ language })),
 			}] }] } },
 		});
 
-		assert.deepStrictEqual(await provider.transcribe('audio.wav'), { text: 'Today we ship. Danach Doku.', detectedLanguage: undefined });
+		assert.deepStrictEqual(await provider.transcribe('audio.wav'), { text: 'Today we ship. Danach Doku.', detectedLanguage: 'en', mixedLanguages: true });
 	});
 
 	test('uses a fixed language and omits detect_language when set', async () => {
@@ -585,13 +589,15 @@ suite('DeepgramProvider audio source normalization (VERBA-60)', () => {
 });
 
 suite('detectedLanguageOf (VERBA-74)', () => {
-	// Mirrored by `detected_language_of` in apps/macos/src-tauri/src/transcribe.rs.
+	// Mirrored by `language_word_counts` in apps/macos/src-tauri/src/transcribe.rs.
 	test('returns the only entry of languages', () => {
 		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['de'] }], detected_language: 'fr' }), 'de');
 	});
 
-	test('returns undefined for a mixed recording, so the cleanup gets no single-language hint', () => {
-		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['en', 'de'] }] }), undefined);
+	test('returns the majority language of a mixed recording (VERBA-79)', () => {
+		const words = [{ language: 'en' }, { language: 'de' }, { language: 'de' }];
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['en', 'de'], words }] }), 'de');
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['en', 'de'] }], detected_language: 'fr' }), 'en');
 	});
 
 	test('languages wins over the word tags (no merging of both sources)', () => {
@@ -602,8 +608,8 @@ suite('detectedLanguageOf (VERBA-74)', () => {
 	test('falls back to the word languages', () => {
 		const single = { alternatives: [{ words: [{ language: 'en' }, { language: 'en' }, { word: 'x' }] }] };
 		assert.strictEqual(detectedLanguageOf(single), 'en');
-		const mixed = { alternatives: [{ words: [{ language: 'de' }, { language: 'en' }] }] };
-		assert.strictEqual(detectedLanguageOf(mixed), undefined);
+		const mixed = { alternatives: [{ words: [{ language: 'de' }, { language: 'en' }, { language: 'en' }] }] };
+		assert.strictEqual(detectedLanguageOf(mixed), 'en');
 	});
 
 	test('falls back to the channel detected_language of a detect_language response', () => {
@@ -614,5 +620,60 @@ suite('detectedLanguageOf (VERBA-74)', () => {
 		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: [''], words: [] }], detected_language: '' }), undefined);
 		assert.strictEqual(detectedLanguageOf(undefined), undefined);
 		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: 'en', words: 'x' }] }), undefined);
+	});
+});
+
+suite('majorityLanguage (VERBA-79)', () => {
+	const words = (...languages: string[]) => languages.map(language => ({ word: 'x', language }));
+
+	test('one listed language wins, whatever the word tags say', () => {
+		assert.strictEqual(majorityLanguage(['de'], words('de', 'de')), 'de');
+		assert.strictEqual(majorityLanguage(['de', 'de'], words('en', 'en')), 'de');
+	});
+
+	test('mixed: the language with the most words, not the first one spoken or listed', () => {
+		assert.strictEqual(majorityLanguage(['en', 'de'], words('en', 'de', 'de')), 'de');
+		assert.strictEqual(majorityLanguage([], words('en', 'de', 'fr', 'de')), 'de');
+	});
+
+	test('tie: the language listed first, without a list the one spoken first', () => {
+		assert.strictEqual(majorityLanguage(['de', 'en'], words('en', 'de')), 'de');
+		assert.strictEqual(majorityLanguage(undefined, words('en', 'de')), 'en');
+	});
+
+	test('no usable words: the first listed language (Deepgram sorts by word count)', () => {
+		assert.strictEqual(majorityLanguage(['en', 'de'], undefined), 'en');
+		assert.strictEqual(majorityLanguage(['en', 'de'], [{ word: 'x' }, null, { language: '' }]), 'en');
+	});
+
+	test('no language at all, or malformed fields: undefined', () => {
+		assert.strictEqual(majorityLanguage([], []), undefined);
+		assert.strictEqual(majorityLanguage('en', 'x'), undefined);
+		assert.strictEqual(majorityLanguage([''], [{ language: 1 }]), undefined);
+	});
+});
+
+suite('mixesLanguages (VERBA-79)', () => {
+	const mixes = (alternative: unknown) => mixesLanguages({ alternatives: [alternative] });
+
+	test('true for several listed or, without a list, several tagged languages', () => {
+		assert.strictEqual(mixes({ languages: ['en', 'de'] }), true);
+		assert.strictEqual(mixes({ words: [{ language: 'en' }, { language: 'de' }] }), true);
+	});
+
+	test('false for one language, none, or malformed input', () => {
+		assert.strictEqual(mixes({ languages: ['de'], words: [{ language: 'en' }, { language: 'de' }] }), false);
+		assert.strictEqual(mixes({ languages: ['de', 'de'] }), false);
+		assert.strictEqual(mixes({ words: [{ language: 'en' }, { language: 'en' }, {}] }), false);
+		assert.strictEqual(mixes({}), false);
+		assert.strictEqual(mixesLanguages(undefined), false);
+	});
+});
+
+suite('cleanupLanguageHint (VERBA-79)', () => {
+	test('passes the detected language, but none for a mixed recording', () => {
+		assert.strictEqual(cleanupLanguageHint({ detectedLanguage: 'de' }), 'de');
+		assert.strictEqual(cleanupLanguageHint({ detectedLanguage: 'de', mixedLanguages: true }), undefined);
+		assert.strictEqual(cleanupLanguageHint({}), undefined);
 	});
 });

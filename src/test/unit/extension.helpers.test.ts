@@ -5,8 +5,8 @@ import * as os from 'os';
 
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
-	isValidExpansion, mergeExpansions, mergeGlossary, mergeGeneratedTerms,
-	parseGlossaryFile, parseExpansionsFile,
+	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
+	parseExpansionsFile,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 
@@ -211,69 +211,55 @@ suite('mergeExpansions', () => {
 	});
 });
 
-suite('mergeGlossary', () => {
-	test('merges and deduplicates', () => {
-		const result = mergeGlossary(['TypeScript', 'React'], ['React', 'Node']);
-		assert.deepStrictEqual(result, ['TypeScript', 'React', 'Node']);
+suite('resolveWorkspaceGlossary', () => {
+	const g = (term: string, important = false) => ({ term, important });
+
+	test('merges workspace and global terms, workspace first, deduplicated', () => {
+		const r = resolveWorkspaceGlossary('["TypeScript", "React"]', [g('React'), g('Node')]);
+		assert.deepStrictEqual(r, { terms: ['TypeScript', 'React', 'Node'], warning: undefined });
 	});
 
-	test('workspace terms listed first', () => {
-		const result = mergeGlossary(['ws-term'], ['global-term']);
-		assert.strictEqual(result[0], 'ws-term');
+	test('important terms come first, and global important flags reach the merge (VERBA-70)', () => {
+		const r = resolveWorkspaceGlossary('["ws", {"term": "wsStar", "important": true}]', [g('global'), g('globalStar', true)]);
+		assert.deepStrictEqual(r.terms, ['wsStar', 'globalStar', 'ws', 'global']);
 	});
 
-	test('returns empty array for empty inputs', () => {
-		assert.deepStrictEqual(mergeGlossary([], []), []);
+	test('drops invalid and blank workspace entries per element', () => {
+		const r = resolveWorkspaceGlossary('[42, "valid", null, true, "", "  ", {"x": 1}, "also-valid"]', []);
+		assert.deepStrictEqual(r.terms, ['valid', 'also-valid']);
 	});
 
-	test('important terms come first, from either list (VERBA-70)', () => {
-		const result = mergeGlossary(['ws', { term: 'ws-star', important: true }], ['global', { term: 'global-star', important: true }]);
-		assert.deepStrictEqual(result, ['ws-star', 'global-star', 'ws', 'global']);
+	test('no workspace file: only the global terms, in priority order', () => {
+		assert.deepStrictEqual(resolveWorkspaceGlossary(undefined, [g('a'), g('b', true)]), { terms: ['b', 'a'], warning: undefined });
+	});
+
+	test('a non-array file: a warning and only the global terms', () => {
+		const r = resolveWorkspaceGlossary('{"not": "array"}', [g('a'), g('b', true)]);
+		assert.deepStrictEqual(r.terms, ['b', 'a']);
+		assert.ok(r.warning?.includes('array'), 'warning should mention array');
+	});
+
+	test('invalid JSON: a warning instead of an exception, global terms kept', () => {
+		const r = resolveWorkspaceGlossary('not json', [g('a')]);
+		assert.deepStrictEqual(r.terms, ['a']);
+		assert.match(r.warning ?? '', /invalid JSON/);
 	});
 });
 
 suite('mergeGeneratedTerms', () => {
 	test('keeps existing entries as written, including important marks (VERBA-70)', () => {
-		const result = mergeGeneratedTerms(['b', { term: 'Star', important: true }], ['a', 'Star', 'b']);
-		assert.deepStrictEqual(result, ['a', 'b', { term: 'Star', important: true }]);
+		const r = mergeGeneratedTerms(['b', { term: 'Star', important: true }], ['a', 'Star', 'b']);
+		assert.deepStrictEqual(r, { entries: ['a', 'b', { term: 'Star', important: true }], added: 1 });
 	});
 
-	test('drops invalid existing entries and duplicates', () => {
-		assert.deepStrictEqual(mergeGeneratedTerms(['x', 'x', '  '], ['x']), ['x']);
-	});
-});
-
-suite('parseGlossaryFile', () => {
-	test('parses valid array of strings', () => {
-		const result = parseGlossaryFile('["TypeScript", "React"]');
-		assert.deepStrictEqual(result.terms, ['TypeScript', 'React']);
-		assert.strictEqual(result.warning, undefined);
+	test('a later important entry for the same term wins over an earlier plain one', () => {
+		const r = mergeGeneratedTerms(['Star', 'Foo', { term: 'Star', important: true }], ['Star']);
+		assert.deepStrictEqual(r, { entries: ['Foo', { term: 'Star', important: true }], added: 0 });
 	});
 
-	test('filters out non-string entries', () => {
-		const result = parseGlossaryFile('[42, "valid", null, true, "also-valid"]');
-		assert.deepStrictEqual(result.terms, ['valid', 'also-valid']);
-	});
-
-	test('filters out empty strings', () => {
-		const result = parseGlossaryFile('["valid", "", "  "]');
-		assert.deepStrictEqual(result.terms, ['valid']);
-	});
-
-	test('accepts {term, important} objects, important first (VERBA-70)', () => {
-		const result = parseGlossaryFile('["a", {"term": "b", "important": true}]');
-		assert.deepStrictEqual(result.terms, ['b', 'a']);
-	});
-
-	test('returns empty with warning for non-array JSON', () => {
-		const result = parseGlossaryFile('{"not": "array"}');
-		assert.deepStrictEqual(result.terms, []);
-		assert.ok(result.warning, 'should include a warning');
-		assert.ok(result.warning!.includes('array'), 'warning should mention array');
-	});
-
-	test('throws on invalid JSON', () => {
-		assert.throws(() => parseGlossaryFile('not json'), /Unexpected token/);
+	test('counts only generated terms that were not there before, despite duplicates in the file', () => {
+		const r = mergeGeneratedTerms(['x', 'x', '  ', ' x '], ['x', 'Bar', 'Bar']);
+		assert.deepStrictEqual(r, { entries: ['Bar', 'x'], added: 1 });
 	});
 });
 

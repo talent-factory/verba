@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { Expansion, mergeGlossary as mergeCoreGlossary, parseGlossaryEntries, toGlossaryTerm, type GlossaryEntry } from '@verba/core';
+import { Expansion, mergeGlossary, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -51,44 +51,49 @@ export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expa
 }
 
 /**
- * Merges two glossary arrays, deduplicating. Important terms come first
- * (VERBA-70); within the same priority, workspace terms are listed first so
- * they are retained when duplicates exist.
+ * The glossary the VS Code host uses: the terms of a `.verba-glossary.json`
+ * (`content`, `undefined` when there is none) merged with the global
+ * `verba.glossary` entries. Important terms come first, from either source
+ * (VERBA-70); within the same priority workspace terms come before global
+ * ones. Never throws: unusable content adds a `warning` and only the global
+ * terms are returned.
  */
-export function mergeGlossary(workspaceTerms: readonly GlossaryEntry[], globalTerms: readonly GlossaryEntry[]): string[] {
-	return mergeCoreGlossary(parseGlossaryEntries(workspaceTerms), parseGlossaryEntries(globalTerms));
+export function resolveWorkspaceGlossary(
+	content: string | undefined,
+	globalEntries: readonly GlossaryTerm[],
+): { terms: string[]; warning?: string } {
+	const file: { entries: GlossaryTerm[]; warning?: string } = content === undefined ? { entries: [] } : parseGlossaryFile(content);
+	return { terms: mergeGlossary(file.entries, globalEntries), warning: file.warning };
 }
 
 /**
  * Adds generated terms to the entries of an existing `.verba-glossary.json`
- * and sorts the result by term. Existing entries are kept as written, so an
- * entry marked `{"term", "important": true}` keeps its mark (VERBA-70); a
- * generated term already present (as a string or an object) is not added again.
+ * and sorts the result by term. Existing entries are kept as written; when a
+ * term occurs more than once, an entry that marks it important wins, so the
+ * command never drops an important mark (VERBA-70). A generated term already
+ * present (as a string or an object) is not added again. `added` counts the
+ * generated terms that were not in the file before.
  */
-export function mergeGeneratedTerms(existing: readonly GlossaryEntry[], generated: readonly string[]): GlossaryEntry[] {
+export function mergeGeneratedTerms(
+	existing: readonly GlossaryEntry[],
+	generated: readonly string[],
+): { entries: GlossaryEntry[]; added: number } {
 	const byTerm = new Map<string, GlossaryEntry>();
-	for (const entry of [...existing, ...generated]) {
-		const term = toGlossaryTerm(entry)?.term;
-		if (term !== undefined && !byTerm.has(term)) {
-			byTerm.set(term, entry);
+	const keep = (entry: GlossaryEntry): void => {
+		const t = toGlossaryTerm(entry);
+		if (!t) { return; }
+		const prev = byTerm.get(t.term);
+		if (prev === undefined || (t.important && !toGlossaryTerm(prev)?.important)) {
+			byTerm.set(t.term, entry);
 		}
-	}
-	return [...byTerm.entries()]
+	};
+	existing.forEach(keep);
+	const before = byTerm.size;
+	generated.forEach(keep);
+	const entries = [...byTerm.entries()]
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([, entry]) => entry);
-}
-
-/**
- * Parses and validates a JSON glossary file content.
- * Returns valid terms (strings or `{"term", "important"}` objects, important
- * first) and an optional warning if the format was unexpected.
- */
-export function parseGlossaryFile(content: string): { terms: string[]; warning?: string } {
-	const parsed = JSON.parse(content);
-	if (!Array.isArray(parsed)) {
-		return { terms: [], warning: 'Glossary file must be a JSON array of strings or {"term", "important"} objects' };
-	}
-	return { terms: mergeCoreGlossary(parseGlossaryEntries(parsed), []) };
+	return { entries, added: byTerm.size - before };
 }
 
 /**

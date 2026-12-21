@@ -9,6 +9,7 @@
 //! concrete `TranscriptionBackend` (from `@verba/core`) that calls it.
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::cancel::{run_cancellable, CancelRegistry, Cancelled};
@@ -105,7 +106,7 @@ pub async fn deepgram_transcribe(
         .map_err(|e| format!("Transcription failed: could not read recording: {e}"))?;
     let audio_duration_sec = wav_duration_sec(&audio);
 
-    let pinned = language == "multi";
+    let pinned = should_pin(&language, &PIN_REFUSED);
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -120,11 +121,14 @@ pub async fn deepgram_transcribe(
     // request id it runs unmediated, exactly as before. The VERBA-78 retry runs
     // inside, so a cancel stops it too.
     let work = async {
-        let params = build_query_params(&language, &keyterms, true);
+        let params = build_query_params(&language, &keyterms, pinned);
         // Only a pinned request can be retried, so only then is the audio kept.
         let (first_body, retry_body) = if pinned { (audio.clone(), audio) } else { (audio, Vec::new()) };
         let outcome = match request_once(&client, &api_key, &params, first_body, pinned).await {
             Attempt::VersionRejected { message } => {
+                // Remembered until the app quits: later `multi` dictations go
+                // out unpinned at once instead of uploading the audio twice.
+                PIN_REFUSED.store(true, Ordering::Relaxed);
                 // Refused requests are not billed; only the retry's result
                 // carries the duration, so the cost is counted once.
                 eprintln!(
@@ -253,6 +257,16 @@ fn send_error_message(e: reqwest::Error) -> String {
 /// that switches languages; this pinned 10-language model keeps both. Mirrors
 /// core's `DEEPGRAM_MULTI_BATCH_VERSION` (test-checked).
 const MULTI_BATCH_VERSION: &str = "2026-01-27.9107";
+
+/// Set once Deepgram refused [`MULTI_BATCH_VERSION`] (VERBA-78); until the app
+/// quits, `multi` requests are then sent without the pin.
+static PIN_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a request in `language` carries the version pin: only `multi`, and
+/// only while Deepgram has not refused the pin in this process.
+fn should_pin(language: &str, refused: &AtomicBool) -> bool {
+    language == "multi" && !refused.load(Ordering::Relaxed)
+}
 
 /// Builds the Deepgram `/listen` query params. `language` is passed through
 /// verbatim ("multi" for multilingual code-switching, or a specific code like
@@ -460,6 +474,15 @@ mod tests {
         let body = r#"{"results":{"channels":[{"alternatives":[{"transcript":"hallo","languages":["de"]}]}]}}"#;
         let Attempt::Done(Ok(result)) = classify(200, body, true) else { panic!("expected a transcript") };
         assert_eq!(result.text, "hallo");
+    }
+
+    #[test]
+    fn a_refused_pin_is_not_sent_again() {
+        let refused = AtomicBool::new(false);
+        assert!(should_pin("multi", &refused));
+        assert!(!should_pin("de", &refused));
+        refused.store(true, Ordering::Relaxed);
+        assert!(!should_pin("multi", &refused));
     }
 
     #[test]

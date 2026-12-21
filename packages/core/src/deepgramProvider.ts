@@ -204,6 +204,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 	readonly name = 'Deepgram Transcription';
 	private _client: any = null;
 	private _language: string = 'auto';
+	/** Set once Deepgram refused the version pin (VERBA-78): later `multi` requests go out unpinned. */
+	private _pinRefused = false;
 	private readonly secretStorage: SecretStore;
 	private readonly readAudioFile: AudioBytesReader;
 	private readonly promptForApiKey: ApiKeyPrompt;
@@ -237,7 +239,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 			model: 'nova-3',
 			language,
 			smart_format: true,
-			...(language === 'multi' ? { version: DEEPGRAM_MULTI_BATCH_VERSION } : {}),
+			...(language === 'multi' && !this._pinRefused ? { version: DEEPGRAM_MULTI_BATCH_VERSION } : {}),
 		};
 
 		if (glossary?.length) {
@@ -312,6 +314,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 		console.warn(
 			`[Verba] Deepgram refused model version ${String(options.version)} (${status}: ${message.substring(0, 200)}); retrying once without version`
 		);
+		// Remembered for this provider, so a later dictation does not upload the audio twice.
+		this._pinRefused = true;
 		const unpinned = { ...options };
 		delete unpinned.version;
 		return send(unpinned);

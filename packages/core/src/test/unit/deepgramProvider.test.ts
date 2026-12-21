@@ -324,6 +324,23 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.strictEqual(secretStorage.delete.called, false);
 	});
 
+	test('after a refused pin, later multi requests go out unpinned at once (VERBA-78)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		transcribeFile.resolves(okResponse('hi', 'en'));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			await provider.transcribe('audio.wav');
+			await provider.transcribe('audio.wav');
+		} finally {
+			warn.restore();
+		}
+
+		assert.strictEqual(transcribeFile.callCount, 3);
+		assert.ok(!('version' in transcribeFile.thirdCall.args[1]));
+		assert.strictEqual(warn.callCount, 1);
+	});
+
 	test('a 403 for bad credentials on a pinned request still clears the key, without a retry (VERBA-78)', async () => {
 		const { provider, secretStorage, transcribeFile } = makeProvider();
 		transcribeFile.rejects(apiError(403, '{"err_code":"FORBIDDEN","err_msg":"Invalid credentials."}'));

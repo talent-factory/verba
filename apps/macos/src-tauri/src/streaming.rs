@@ -297,6 +297,8 @@ impl Segmenter {
 /// words vanished without an utterance (an interim "ähm" Deepgram dropped in
 /// its final). An empty preview because an utterance was just emitted is not
 /// sent: the frontend keeps the last one until that utterance is inserted.
+/// Words spoken under Secure Input stay hidden after it turns off: no text
+/// until the utterance in progress is gone (the preview is empty again).
 #[derive(Default)]
 pub(crate) struct PreviewGate {
     /// The text the frontend got last (empty = none since the last utterance).
@@ -304,6 +306,9 @@ pub(crate) struct PreviewGate {
     /// The frontend may still show a preview: also after its utterance ended,
     /// until it is inserted. Secure Input must take that one down too.
     shown: bool,
+    /// Secure Input was on during the utterance in progress: its text may hold
+    /// what was typed or said into a password field, so it is never shown.
+    secure_seen: bool,
 }
 
 impl PreviewGate {
@@ -316,10 +321,13 @@ impl PreviewGate {
         utterance_emitted: bool,
     ) -> Option<String> {
         if secure_input {
+            self.secure_seen = true;
             self.last.clear();
             return std::mem::take(&mut self.shown).then(String::new);
         }
         if preview.is_empty() {
+            // Nothing of the utterance is left: the next one may be shown.
+            self.secure_seen = false;
             // Forget it, so the same words said again are shown again.
             let vanished = !self.last.is_empty() && !utterance_emitted;
             self.last.clear();
@@ -329,7 +337,7 @@ impl PreviewGate {
             }
             return None;
         }
-        if preview == self.last {
+        if self.secure_seen || preview == self.last {
             return None;
         }
         self.last = preview.clone();
@@ -1047,12 +1055,42 @@ mod tests {
     }
 
     #[test]
+    fn words_spoken_under_secure_input_stay_hidden_after_it_turns_off() {
+        let mut gate = PreviewGate::default();
+        assert_eq!(gate.update("mein Passwort".into(), true, false), None);
+        assert_eq!(
+            gate.update("mein Passwort ist Sommer".into(), false, false),
+            None,
+            "Enter left the password field before the utterance ended"
+        );
+        assert_eq!(
+            gate.update("mein Passwort ist Sommer".into(), false, false),
+            None,
+            "a watchdog tick does not show it either"
+        );
+        assert_eq!(
+            gate.update(String::new(), false, false),
+            None,
+            "the words vanished; nothing was shown, so nothing to take down"
+        );
+        assert_eq!(
+            gate.update("Hallo".into(), false, false),
+            Some("Hallo".into())
+        );
+    }
+
+    #[test]
     fn preview_gate_hides_the_text_under_secure_input() {
         let mut gate = PreviewGate::default();
         assert_eq!(
             gate.update("Kennwort".into(), true, false),
             None,
             "never a text under Secure Input"
+        );
+        assert_eq!(
+            gate.update(String::new(), false, true),
+            None,
+            "that utterance ended"
         );
         assert_eq!(
             gate.update("Hallo".into(), false, false),
@@ -1070,7 +1108,18 @@ mod tests {
         );
         assert_eq!(
             gate.update("Hallo du da".into(), false, false),
-            Some("Hallo du da".into())
+            None,
+            "words of an utterance spoken under Secure Input stay hidden after it"
+        );
+        assert_eq!(
+            gate.update(String::new(), false, true),
+            None,
+            "the utterance ended"
+        );
+        assert_eq!(
+            gate.update("Danke".into(), false, false),
+            Some("Danke".into()),
+            "the next utterance is shown again"
         );
     }
 

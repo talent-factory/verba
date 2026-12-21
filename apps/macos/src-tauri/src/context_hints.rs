@@ -452,10 +452,11 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
 /// `DB_PASSWORD=value`, or the whole name of `DB_PASSWORD | value`), and the
 /// word filter only sees what is left. The filter reads across lines, so the
 /// first word after the line break (separators such as `|` skipped) may be
-/// the value of a name that ended the dropped line (`DB_PASSWORD\nvalue`):
-/// it goes too, unless it is itself a secret name or introduces a value
-/// (`DB_PASSWORD value`, `Bearer value`), whose value the filter drops.
-/// Without a line break after the cut, nothing is kept (fail-closed).
+/// the value of a name that ended the dropped line (`DB_PASSWORD\nvalue`),
+/// so it always goes; while a dropped word itself leads a secret
+/// (`DB_PASSWORD value`, `Bearer value`), the next word goes as well, as in
+/// the filter's value position. Without a line break after the cut, nothing
+/// is kept (fail-closed).
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
@@ -474,10 +475,10 @@ fn tail(text: &str, max: usize) -> &str {
         if word.is_empty() {
             return "";
         }
-        if !is_separator(word) {
-            return if leads_a_secret(word) { &rest[word_start..] } else { &after[word_end..] };
-        }
         rest = &after[word_end..];
+        if !is_separator(word) && !leads_a_secret(word) {
+            return rest;
+        }
     }
 }
 
@@ -1144,16 +1145,21 @@ mod tests {
             "x\nBearer hunterTwo next",
             "x\n| DB_PASSWORD | hunterTwo next",
             "x\n\"password\": hunterTwo next",
+            "x DB_PASSWORD\nsecretSauce42 next",
+            "x DB_PASSWORD\nAPI_KEY_hunter next",
+            "x\nDB_PASSWORD API_KEY hunterTwo next",
         ] {
             for max in 1..=text.chars().count() {
                 let words = safe_words(tail(text, max));
                 assert!(!words.iter().any(|w| w.contains("hunter")), "{text:?} cut to {max}: {words:?}");
             }
         }
-        // A secret name right after the line break stays (the filter drops
-        // its value); a plain word there goes.
-        assert_eq!(tail("x\nDB_PASSWORD value", 18), "DB_PASSWORD value");
+        // The first word after the line break always goes; one that leads a
+        // secret takes the next word with it (also when that leads one).
         assert_eq!(tail("x\n| fooBar baz", 13), " baz");
+        assert_eq!(tail("x\nDB_PASSWORD value keep", 23), " keep");
+        assert_eq!(tail("x\nDB_PASSWORD | API_KEY value keep", 33), " keep");
+        assert!(!safe_words(tail("x DB_PASSWORD\nsecretSauce42 next", 30)).contains(&"secretSauce42"));
     }
 
     #[test]

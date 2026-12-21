@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as child_process from 'child_process';
 
 import { TranscriptionService } from '../../transcriptionService';
+import { MAX_WHISPER_PROMPT_CHARS } from '../../localWhisperProvider';
 
 // Fake SecretStorage matching vscode.SecretStorage interface
 function createFakeSecretStorage(): {
@@ -445,6 +446,21 @@ suite('TranscriptionService', () => {
 			const promptIdx = args.indexOf('--prompt');
 			assert.ok(promptIdx >= 0, 'should pass --prompt flag');
 			assert.strictEqual(args[promptIdx + 1], 'Visual Studio Code, Kubernetes');
+		});
+
+		test('cuts a long glossary from the end, so the leading (important) terms reach whisper', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('Kubernetes', '', 0));
+			const glossary = ['Kubernetes', ...Array.from({ length: 200 }, (_, i) => `Term${i}`)];
+
+			await service.process('/tmp/test.wav', glossary);
+
+			const args = spawnStub.firstCall.args[1] as string[];
+			const prompt = args[args.indexOf('--prompt') + 1];
+			assert.ok(prompt.length <= MAX_WHISPER_PROMPT_CHARS, `prompt has ${prompt.length} chars`);
+			assert.ok(prompt.startsWith('Kubernetes, Term0, '));
+			assert.ok(!prompt.includes('Term199'));
+			assert.ok(!prompt.endsWith(','), 'cuts between whole terms');
 		});
 
 		test('omits --prompt when glossary is empty', async () => {

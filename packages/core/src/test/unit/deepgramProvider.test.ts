@@ -17,6 +17,7 @@ import {
 	fallbackKeyterms,
 	estimateKeytermTokensConservative,
 	DEEPGRAM_KEYTERM_LIMIT_MARKER,
+	KEYTERM_LIMIT_MESSAGE,
 } from '../../deepgramProvider';
 
 // Measured against the live API (Nova-3, language=multi, VERBA-82): the
@@ -700,7 +701,9 @@ suite('DeepgramProvider.transcribe', () => {
 		provider.setLanguage('de');
 		transcribeFile.resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
 
-		await quietly(() => assert.rejects(() => provider.transcribe('audio.wav', glossary), /Transcription failed: .*Keyterm limit exceeded/));
+		await quietly(() => assert.rejects(() => provider.transcribe('audio.wav', glossary), {
+			message: `Transcription failed: ${KEYTERM_LIMIT_MESSAGE}`,
+		}));
 
 		assert.strictEqual(transcribeFile.callCount, 2);
 	});

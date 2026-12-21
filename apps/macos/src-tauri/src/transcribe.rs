@@ -226,7 +226,7 @@ impl RetryPlan {
                     self.fallback_used = true;
                     Next::RetryWithFallback { message, rejected, sending: self.keyterms.len() }
                 }
-                None => Next::Finish(Err(message)),
+                None => Next::Finish(Err(keyterm_limit_error(&message))),
             },
         }
     }
@@ -314,6 +314,12 @@ fn is_version_rejection(status: u16, raw_body: &str) -> bool {
 /// `DEEPGRAM_KEYTERM_LIMIT_MARKER` (test-checked); `streaming.rs` uses it for
 /// the refused handshake.
 pub(crate) const KEYTERM_LIMIT_MARKER: &str = "keyterm limit exceeded";
+
+/// The final error once Deepgram rejected the keyterms and no shorter list is
+/// left (VERBA-82): Deepgram's text plus what the user can change.
+pub(crate) fn keyterm_limit_error(message: &str) -> String {
+    format!("{message} Remove or shorten glossary terms: long, random-looking terms and punctuation cost the most.")
+}
 
 /// Whether Deepgram rejected the keyterm list as over its limit (VERBA-82):
 /// status 400 and [`KEYTERM_LIMIT_MARKER`] in the body ("Bad Request: Keyterm
@@ -628,7 +634,7 @@ mod tests {
         assert!(plan.fallback_used);
         assert!(!plan.can_retry());
         // The fallback rejected too: reported, no third request.
-        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
     }
 
     #[test]
@@ -636,7 +642,7 @@ mod tests {
         for fallback in [None, Some(terms(50)), Some(terms(60))] {
             let mut plan = RetryPlan::new(terms(50), fallback, false);
             assert!(!plan.can_retry());
-            assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+            assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
             assert!(!plan.fallback_used);
         }
         // No keyterms at all: an empty fallback is not shorter.
@@ -654,7 +660,7 @@ mod tests {
         assert!(!plan.can_retry());
         assert_eq!(plan.keyterms, terms(30));
         // A third rejection of either kind ends it.
-        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
     }
 
     #[test]
@@ -665,6 +671,31 @@ mod tests {
         assert!(matches!(plan.next(keyterm_limit()), Next::RetryWithFallback { sending: 30, .. }));
         assert!(!plan.can_retry());
         assert_eq!(plan.next(version_rejected()), Next::Finish(Err("version".into())));
+    }
+
+    /// The loop in `deepgram_transcribe` hands the audio over (`mem::take`) once
+    /// `can_retry()` is false, so `next` must never ask for a retry then: the
+    /// retry would upload an empty body.
+    #[test]
+    fn no_retry_is_asked_for_once_can_retry_is_false() {
+        for pinned in [true, false] {
+            for fallback in [None, Some(terms(2)), Some(terms(5)), Some(terms(9))] {
+                for sequence in 0..8u8 {
+                    let mut plan = RetryPlan::new(terms(5), fallback.clone(), pinned);
+                    let mut requests = 0;
+                    for step in 0..3 {
+                        let attempt = if sequence >> step & 1 == 1 { keyterm_limit() } else { version_rejected() };
+                        let could_retry = plan.can_retry();
+                        requests += 1;
+                        match plan.next(attempt) {
+                            Next::Finish(_) => break,
+                            _ => assert!(could_retry, "retry asked for without audio kept: {pinned} {fallback:?} {sequence}"),
+                        }
+                    }
+                    assert!(requests <= 3);
+                }
+            }
+        }
     }
 
     #[test]

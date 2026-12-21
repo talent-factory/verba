@@ -133,7 +133,7 @@ export const KEYTERM_TOKEN_BUDGET = 480;
  * - snake_case identifiers from the Rust sources: 35 / 44;
  * - English dictionary words: 53 / 66; German UI words: 52 / 72;
  * - multi-word documentation headings: 31 / 42;
- * - 99 common acronyms (`AWS`, `JWT`, `K8s`, …): 69 / 78.
+ * - 102 common acronyms (`AWS`, `JWT`, `K8s`, …): 69 / 78.
  *
  * Real words and identifiers cost about 0.2–0.35 tokens per character. A
  * random string costs up to 0.8 (see {@link estimateKeytermTokensConservative}),
@@ -265,6 +265,13 @@ function fillKeytermBudget(
 export const DEEPGRAM_KEYTERM_LIMIT_MARKER = 'keyterm limit exceeded';
 
 /**
+ * Shown when Deepgram rejected the keyterms even after the retry with
+ * {@link fallbackKeyterms} (VERBA-82): says what the user can change.
+ */
+export const KEYTERM_LIMIT_MESSAGE =
+	'Deepgram rejected the glossary as over its keyterm limit (Keyterm limit exceeded), even after shortening the list. Remove or shorten glossary terms: long, random-looking terms and punctuation cost the most.';
+
+/**
  * Whether a Deepgram error means the keyterm list was over the limit
  * (VERBA-82): status 400 and {@link DEEPGRAM_KEYTERM_LIMIT_MARKER} in the
  * message. The SDK's `DeepgramApiError` carries the response body as its
@@ -392,6 +399,9 @@ export class DeepgramProvider implements TranscriptionBackend {
 				const deleted = await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey);
 				throw new Error(deleted ? INVALID_DEEPGRAM_API_KEY_MESSAGE : REPLACED_DEEPGRAM_API_KEY_MESSAGE);
 			}
+			if (isKeytermLimitError(err)) {
+				throw new Error(`Transcription failed: ${KEYTERM_LIMIT_MESSAGE}`);
+			}
 			const detail = err instanceof Error ? err.message : String(err);
 			throw new Error(`Transcription failed: ${detail}`);
 		}
@@ -399,7 +409,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 		// Deepgram SDK returns { result, error } union — check for error response
 		if (response?.error) {
 			const errMsg = response.error?.message || JSON.stringify(response.error);
-			throw new Error(`Transcription failed: ${errMsg}`);
+			throw new Error(`Transcription failed: ${isKeytermLimitError(response.error) ? KEYTERM_LIMIT_MESSAGE : errMsg}`);
 		}
 
 		if (!response?.result) {
@@ -436,8 +446,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 	 * later dictations with the same glossary send the fallback at once instead
 	 * of uploading the audio twice. Each attempt may also take the version
 	 * retry (VERBA-78), but that one happens once per provider, so a
-	 * transcription makes at most three requests. Only the successful response
-	 * is returned, so its cost is counted once.
+	 * transcription makes at most three requests. Only the last request's
+	 * response is returned, so the cost is counted at most once.
 	 */
 	private async requestWithKeytermFallback(
 		client: any,

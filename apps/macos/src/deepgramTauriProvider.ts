@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
-import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
+import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, DEEPGRAM_KEYTERM_LIMIT_MARKER, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
 // `../src-tauri/src/transcribe.rs` — there is no shared type across the
@@ -176,6 +176,11 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 				throw new Error(await this.invalidKeyMessage());
 			}
 			const detail = err instanceof Error ? err.message : String(err);
+			// Also remembered when the retry failed (or no retry ran), so the next
+			// dictation does not upload the rejected list again (VERBA-82).
+			if (primary.length > 0 && detail.toLowerCase().includes(DEEPGRAM_KEYTERM_LIMIT_MARKER)) {
+				this.rejectedKeyterms = signature;
+			}
 			throw new Error(detail.startsWith('Transcription failed:') ? detail : `Transcription failed: ${detail}`);
 		} finally {
 			signal?.removeEventListener('abort', onAbort);

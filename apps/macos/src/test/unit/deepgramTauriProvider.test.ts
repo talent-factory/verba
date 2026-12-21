@@ -139,7 +139,7 @@ suite('DeepgramTauriProvider', () => {
 		invoke.resolves({ text: 'hi', audioDurationSec: 2 });
 
 		await provider.transcribe('/tmp/rec.wav', glossary);
-		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the retried request is billed once');
+		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the duration of the kept response is passed on');
 		await provider.transcribe('/tmp/rec.wav', glossary);
 
 		const primary = truncateKeyterms(glossary);
@@ -151,6 +151,27 @@ suite('DeepgramTauriProvider', () => {
 		await provider.transcribe('/tmp/rec.wav', changed);
 		assert.deepStrictEqual(invoke.thirdCall.args[1].keyterms, truncateKeyterms(changed));
 		assert.ok(Array.isArray(invoke.thirdCall.args[1].fallbackKeyterms));
+	});
+
+	test('a keyterm limit error that ends the transcription is remembered too (VERBA-82)', async () => {
+		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): Bad Request: Keyterm limit exceeded. Remove or shorten glossary terms.'));
+		invoke.resolves({ text: 'hi' });
+
+		await assert.rejects(() => provider.transcribe('/tmp/rec.wav', glossary), /Keyterm limit exceeded/);
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, fallbackKeyterms(truncateKeyterms(glossary)));
+		assert.strictEqual(invoke.secondCall.args[1].fallbackKeyterms, null);
+	});
+
+	test('another error does not mark the list as rejected (VERBA-82)', async () => {
+		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): corrupt or unsupported data'));
+		invoke.resolves({ text: 'hi' });
+
+		await assert.rejects(() => provider.transcribe('/tmp/rec.wav', glossary));
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, truncateKeyterms(glossary));
 	});
 
 	test('a successful first request does not mark the list as rejected (VERBA-82)', async () => {

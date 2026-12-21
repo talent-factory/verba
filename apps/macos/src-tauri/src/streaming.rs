@@ -351,7 +351,6 @@ impl PreviewGate {
     }
 }
 
-/// User-facing text for a failed connect; 401/403 become the sentinel.
 /// Opens the live socket with `keyterms`. The outer `Err` is final (bad URL,
 /// timeout); the inner one is Deepgram's or the network's answer, which the
 /// caller may retry (VERBA-82).
@@ -376,39 +375,56 @@ async fn connect(
 fn is_keyterm_limit_refusal(e: &WsError) -> bool {
     let WsError::Http(resp) = e else { return false };
     let status = resp.status().as_u16();
+    let (header, body) = refusal_texts(resp);
+    crate::transcribe::is_keyterm_limit(status, &header) || crate::transcribe::is_keyterm_limit(status, &body)
+}
+
+/// Deepgram's error text of a refused handshake: its `dg-error` header and the
+/// body (either may be missing). Neither holds the URL or the keyterms.
+fn refusal_texts(resp: &tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>) -> (String, String) {
     let header = resp
         .headers()
         .get("dg-error")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
     let body = resp
         .body()
         .as_ref()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .map(|b| String::from_utf8_lossy(b).chars().take(300).collect())
         .unwrap_or_default();
-    crate::transcribe::is_keyterm_limit(status, header) || crate::transcribe::is_keyterm_limit(status, &body)
+    (header, body)
 }
 
+/// The reason of a refused handshake for log lines: the body, else the header.
+fn refusal_reason(e: &WsError) -> String {
+    match e {
+        WsError::Http(resp) => {
+            let (header, body) = refusal_texts(resp);
+            if body.trim().is_empty() { header } else { body }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// User-facing text for a failed connect; 401/403 become the sentinel.
 fn connect_error_message(e: &WsError) -> String {
     match e {
         WsError::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) => {
             DEEPGRAM_UNAUTHORIZED.to_string()
         }
         WsError::Http(resp) => {
-            let body = resp
-                .body()
-                .as_ref()
-                .map(|b| {
-                    String::from_utf8_lossy(b)
-                        .chars()
-                        .take(300)
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
-            format!(
-                "Deepgram refused the live connection ({}): {body}",
-                resp.status().as_u16()
-            )
+            let message = format!(
+                "Deepgram refused the live connection ({}): {}",
+                resp.status().as_u16(),
+                refusal_reason(e)
+            );
+            // Over the limit with no shorter list left (VERBA-82): say what to change.
+            if is_keyterm_limit_refusal(e) {
+                crate::transcribe::keyterm_limit_error(&message)
+            } else {
+                message
+            }
         }
         WsError::Io(io) => format!("Deepgram could not be reached: {io}"),
         other => format!("Deepgram live connection failed: {other}"),
@@ -596,8 +612,9 @@ pub async fn continuous_start(
         Err(e) if is_keyterm_limit_refusal(&e) && fallback_keyterms.is_some() => {
             let fallback = fallback_keyterms.unwrap_or_default();
             eprintln!(
-                "[Verba] continuous: Deepgram rejected {} keyterms as over its limit; reconnecting once with {}",
+                "[Verba] continuous: Deepgram rejected {} keyterms as over its limit ({}); reconnecting once with {}",
                 keyterms.len(),
+                refusal_reason(&e),
                 fallback.len()
             );
             connect(&language, &fallback, sample_rate, &auth)
@@ -1296,6 +1313,22 @@ mod tests {
         assert!(!is_keyterm_limit_refusal(&refusal(400, Some("Bad Request: invalid sample rate"), None)));
         assert!(!is_keyterm_limit_refusal(&refusal(401, Some(text), None)));
         assert!(!is_keyterm_limit_refusal(&WsError::ConnectionClosed));
+    }
+
+    #[test]
+    fn a_refusal_without_body_names_the_header_and_a_keyterm_refusal_says_what_to_change() {
+        let text = "Bad Request: Keyterm limit exceeded. The maximum number of tokens across all keyterms is 500.";
+        let message = connect_error_message(&refusal(400, Some(text), None));
+        assert!(message.starts_with(&format!("Deepgram refused the live connection (400): {text}")), "{message}");
+        assert!(message.contains("Remove or shorten glossary terms"), "{message}");
+        assert_eq!(
+            connect_error_message(&refusal(400, Some("Bad Request: invalid sample rate"), None)),
+            "Deepgram refused the live connection (400): Bad Request: invalid sample rate"
+        );
+        assert_eq!(
+            connect_error_message(&refusal(400, Some("header"), Some("body"))),
+            "Deepgram refused the live connection (400): body"
+        );
     }
 
     #[test]

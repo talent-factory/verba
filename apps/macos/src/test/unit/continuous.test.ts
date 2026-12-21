@@ -33,7 +33,7 @@ function createDeps() {
 		provider: sinon.stub().returns('deepgram'),
 		liveApiKey: sinon.stub().resolves('dg-key'),
 		rejectApiKey: sinon.stub().resolves('key rejected'),
-		keyterms: () => ['Verba:2'],
+		keyterms: () => ({ keyterms: ['Verba:2', 'Deepgram'], fallback: ['Verba:2'] }),
 		language: () => 'multi',
 		cleanup: {
 			prepareApiKey: sinon.stub().resolves(),
@@ -94,7 +94,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 	test('start resolves the key first, then opens the stream with glossary and language', async () => {
 		const { deps, invoke, s } = await started();
 		assert.ok(s.isActive());
-		sinon.assert.calledWith(invoke, 'continuous_start', { apiKey: 'dg-key', keyterms: ['Verba:2'], language: 'multi' });
+		sinon.assert.calledWith(invoke, 'continuous_start', { apiKey: 'dg-key', keyterms: ['Verba:2', 'Deepgram'], fallbackKeyterms: ['Verba:2'], language: 'multi' });
 		assert.ok(deps.liveApiKey.calledBefore(invoke.withArgs('continuous_start')));
 		assert.ok(deps.cleanup.prepareApiKey.calledOnce, 'the cleanup key is resolved once, at start');
 		sinon.assert.calledWith(deps.setDictationActive, true);

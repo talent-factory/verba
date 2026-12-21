@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { NoSpeechError } from '@verba/core';
+import { NoSpeechError, truncateKeyterms, fallbackKeyterms } from '@verba/core';
 
 import { DeepgramTauriProvider } from '../../deepgramTauriProvider';
 
@@ -117,6 +117,49 @@ suite('DeepgramTauriProvider', () => {
 		await provider.transcribe('/tmp/rec.wav');
 
 		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, []);
+		assert.strictEqual(invoke.firstCall.args[1].fallbackKeyterms, null);
+	});
+
+	// VERBA-82: Rust retries once with `fallbackKeyterms` on "Keyterm limit exceeded".
+	const glossary = Array.from({ length: 80 }, (_, i) => `term${String(i).padStart(6, 'q')}`);
+
+	test('forwards the fallback list for the keyterm retry (VERBA-82)', async () => {
+		invoke.resolves({ text: 'hi' });
+
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const primary = truncateKeyterms(glossary);
+		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, primary);
+		assert.deepStrictEqual(invoke.firstCall.args[1].fallbackKeyterms, fallbackKeyterms(primary));
+		assert.ok(fallbackKeyterms(primary).length < primary.length);
+	});
+
+	test('after a keyterm fallback, the same glossary goes out as its fallback at once, without retry (VERBA-82)', async () => {
+		invoke.onFirstCall().resolves({ text: 'hi', audioDurationSec: 2, keytermFallback: true });
+		invoke.resolves({ text: 'hi', audioDurationSec: 2 });
+
+		await provider.transcribe('/tmp/rec.wav', glossary);
+		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the retried request is billed once');
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const primary = truncateKeyterms(glossary);
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, fallbackKeyterms(primary));
+		assert.strictEqual(invoke.secondCall.args[1].fallbackKeyterms, null);
+
+		// A changed glossary is sent in full again, with its own fallback.
+		const changed = ['Verba', ...glossary];
+		await provider.transcribe('/tmp/rec.wav', changed);
+		assert.deepStrictEqual(invoke.thirdCall.args[1].keyterms, truncateKeyterms(changed));
+		assert.ok(Array.isArray(invoke.thirdCall.args[1].fallbackKeyterms));
+	});
+
+	test('a successful first request does not mark the list as rejected (VERBA-82)', async () => {
+		invoke.resolves({ text: 'hi' });
+
+		await provider.transcribe('/tmp/rec.wav', glossary);
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, truncateKeyterms(glossary));
 	});
 
 	test('clears the stored key and rethrows a friendly message when the sentinel arrives as an Error', async () => {

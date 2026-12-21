@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, truncateKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, truncateKeyterms, fallbackKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -377,7 +377,10 @@ export async function createDictationController(): Promise<{
 		provider: () => configState.current.provider,
 		liveApiKey: (signal) => provider.liveApiKey(signal),
 		rejectApiKey: (usedKey) => provider.rejectApiKey(usedKey),
-		keyterms: () => (configState.current.glossary.length ? truncateKeyterms(configState.current.glossary) : []),
+		keyterms: () => {
+			const keyterms = configState.current.glossary.length ? truncateKeyterms(configState.current.glossary) : [];
+			return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
+		},
 		language: () => configState.current.transcriptionLanguage,
 		cleanup: cleanupPort,
 		delivery,

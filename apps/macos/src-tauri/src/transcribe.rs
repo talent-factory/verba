@@ -56,6 +56,11 @@ pub struct TranscriptionResult {
     /// (billed) response; `None` if the header is unusable.
     #[serde(rename = "audioDurationSec", skip_serializing_if = "Option::is_none")]
     audio_duration_sec: Option<f64>,
+    /// Deepgram rejected `keyterms` as over its limit and the transcript came
+    /// from the retry with `fallback_keyterms` (VERBA-82). The frontend then
+    /// sends that list's fallback at once next time.
+    #[serde(rename = "keytermFallback", skip_serializing_if = "std::ops::Not::not")]
+    keyterm_fallback: bool,
 }
 
 /// Duration in seconds of a PCM WAV file: the `data` chunk size divided by the
@@ -92,12 +97,16 @@ pub(crate) fn wav_duration_sec(bytes: &[u8]) -> Option<f64> {
 /// Transcribes the WAV file at `audio_path` via Deepgram's Nova-3 pre-recorded
 /// REST API. `keyterms` are glossary terms already prioritized and truncated by
 /// the caller (plain terms: Nova-3's `keyterm` takes no weight suffix);
-/// passed through as repeated `keyterm` query params.
+/// passed through as repeated `keyterm` query params. `fallback_keyterms` is
+/// core's `fallbackKeyterms` of that list: if Deepgram rejects `keyterms` as
+/// over its limit, the request is sent once more with it (VERBA-82; only if
+/// it is shorter, `None` = no retry).
 #[tauri::command]
 pub async fn deepgram_transcribe(
     api_key: String,
     audio_path: String,
     keyterms: Vec<String>,
+    fallback_keyterms: Option<Vec<String>>,
     language: String,
     request_id: Option<String>,
     registry: tauri::State<'_, CancelRegistry>,
@@ -118,31 +127,39 @@ pub async fn deepgram_transcribe(
     // `withTranscribeTimeout` firing `cancel_request` with `request_id`) stops
     // the reqwest mid-flight instead of letting it run to the 30s `reqwest`
     // timeout and still bill Deepgram for a discarded result (TF-521). With no
-    // request id it runs unmediated, exactly as before. The VERBA-78 retry runs
-    // inside, so a cancel stops it too.
+    // request id it runs unmediated, exactly as before. The VERBA-78 and
+    // VERBA-82 retries run inside, so a cancel stops them too.
     let work = async {
-        let params = build_query_params(&language, &keyterms, pinned);
-        // Only a pinned request can be retried, so only then is the audio kept.
-        let (first_body, retry_body) = if pinned { (audio.clone(), audio) } else { (audio, Vec::new()) };
-        let outcome = match request_once(&client, &api_key, &params, first_body, pinned).await {
-            Attempt::VersionRejected { message } => {
-                // Remembered until the app quits: later `multi` dictations go
-                // out unpinned at once instead of uploading the audio twice.
-                PIN_REFUSED.store(true, Ordering::Relaxed);
-                // Refused requests are not billed; only the retry's result
-                // carries the duration, so the cost is counted once.
-                eprintln!(
-                    "[Verba] deepgram_transcribe: Deepgram refused model version {MULTI_BATCH_VERSION} ({message}); retrying once without version"
-                );
-                let unpinned = build_query_params(&language, &keyterms, false);
-                match request_once(&client, &api_key, &unpinned, retry_body, false).await {
-                    Attempt::Done(result) => result,
-                    Attempt::VersionRejected { message } => Err(message),
+        let mut plan = RetryPlan::new(keyterms, fallback_keyterms, pinned);
+        let mut audio = audio;
+        let outcome = loop {
+            // The audio is kept only while a retry is still possible.
+            let body = if plan.can_retry() { audio.clone() } else { std::mem::take(&mut audio) };
+            let params = build_query_params(&language, &plan.keyterms, plan.pinned);
+            let attempt = request_once(&client, &api_key, &params, body, plan.pinned).await;
+            match plan.next(attempt) {
+                Next::Finish(result) => break result,
+                Next::RetryUnpinned { message } => {
+                    // Remembered until the app quits: later `multi` dictations go
+                    // out unpinned at once instead of uploading the audio twice.
+                    PIN_REFUSED.store(true, Ordering::Relaxed);
+                    eprintln!(
+                        "[Verba] deepgram_transcribe: Deepgram refused model version {MULTI_BATCH_VERSION} ({message}); retrying once without version"
+                    );
+                }
+                Next::RetryWithFallback { message, rejected, sending } => {
+                    eprintln!(
+                        "[Verba] deepgram_transcribe: Deepgram rejected {rejected} keyterms as over its limit ({message}); retrying once with {sending}"
+                    );
                 }
             }
-            Attempt::Done(result) => result,
         };
-        outcome.map(|result| TranscriptionResult { audio_duration_sec, ..result })
+        // Only the kept response carries the duration, so the cost is counted once.
+        outcome.map(|result| TranscriptionResult {
+            audio_duration_sec,
+            keyterm_fallback: plan.fallback_used,
+            ..result
+        })
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -151,7 +168,7 @@ pub async fn deepgram_transcribe(
     }
 }
 
-/// Outcome of one `/listen` request (VERBA-78).
+/// Outcome of one `/listen` request (VERBA-78, VERBA-82).
 #[derive(Debug, PartialEq)]
 enum Attempt {
     /// Final: a transcript or an error for the frontend.
@@ -159,6 +176,60 @@ enum Attempt {
     /// Deepgram refused the pinned model version; retry without it.
     /// `message` is the status-coded error, without URL or keyterms.
     VersionRejected { message: String },
+    /// Deepgram rejected the keyterm list as over its limit; retry with the
+    /// fallback list if there is one. `message` as above.
+    KeytermLimit { message: String },
+}
+
+/// What to do after an [`Attempt`] (pure, tested).
+#[derive(Debug, PartialEq)]
+enum Next {
+    Finish(Result<TranscriptionResult, String>),
+    RetryUnpinned { message: String },
+    RetryWithFallback { message: String, rejected: usize, sending: usize },
+}
+
+/// The retries one transcription may still take: each at most once, so a
+/// transcription makes at most three requests (VERBA-78 version pin, VERBA-82
+/// keyterm fallback, in either order).
+#[derive(Debug)]
+struct RetryPlan {
+    keyterms: Vec<String>,
+    fallback: Option<Vec<String>>,
+    pinned: bool,
+    fallback_used: bool,
+}
+
+impl RetryPlan {
+    /// A fallback is kept only if it is shorter than `keyterms`: sending the
+    /// same list again could only be rejected again.
+    fn new(keyterms: Vec<String>, fallback: Option<Vec<String>>, pinned: bool) -> Self {
+        let fallback = fallback.filter(|f| f.len() < keyterms.len());
+        Self { keyterms, fallback, pinned, fallback_used: false }
+    }
+
+    fn can_retry(&self) -> bool {
+        self.pinned || self.fallback.is_some()
+    }
+
+    fn next(&mut self, attempt: Attempt) -> Next {
+        match attempt {
+            Attempt::Done(result) => Next::Finish(result),
+            Attempt::VersionRejected { message } if self.pinned => {
+                self.pinned = false;
+                Next::RetryUnpinned { message }
+            }
+            Attempt::VersionRejected { message } => Next::Finish(Err(message)),
+            Attempt::KeytermLimit { message } => match self.fallback.take() {
+                Some(fallback) => {
+                    let rejected = std::mem::replace(&mut self.keyterms, fallback).len();
+                    self.fallback_used = true;
+                    Next::RetryWithFallback { message, rejected, sending: self.keyterms.len() }
+                }
+                None => Next::Finish(Err(message)),
+            },
+        }
+    }
 }
 
 /// Sends one request. `pinned` says whether `params` carry the version pin,
@@ -207,6 +278,10 @@ async fn request_once(
 /// language), it is an ordinary error, never `deepgram_unauthorized`, so a
 /// valid key is not cleared because the account lacks a model.
 fn classify(status: u16, raw_body: &str, pinned: bool) -> Attempt {
+    // First: the keyterm error is a 400 too, and must never count as a refused pin.
+    if is_keyterm_limit(status, raw_body) {
+        return Attempt::KeytermLimit { message: build_error_message(status, raw_body) };
+    }
     if is_version_rejection(status, raw_body) {
         let message = build_error_message(status, raw_body);
         return if pinned { Attempt::VersionRejected { message } } else { Attempt::Done(Err(message)) };
@@ -232,6 +307,19 @@ fn classify(status: u16, raw_body: &str, pinned: bool) -> Attempt {
 fn is_version_rejection(status: u16, raw_body: &str) -> bool {
     let body = raw_body.to_lowercase();
     matches!(status, 400 | 403 | 404) && (body.contains("model") || body.contains("version"))
+}
+
+/// Text of Deepgram's error for a keyterm list over its 500-token limit
+/// (VERBA-82), matched case-insensitively. Mirrors core's
+/// `DEEPGRAM_KEYTERM_LIMIT_MARKER` (test-checked); `streaming.rs` uses it for
+/// the refused handshake.
+pub(crate) const KEYTERM_LIMIT_MARKER: &str = "keyterm limit exceeded";
+
+/// Whether Deepgram rejected the keyterm list as over its limit (VERBA-82):
+/// status 400 and [`KEYTERM_LIMIT_MARKER`] in the body ("Bad Request: Keyterm
+/// limit exceeded. The maximum number of tokens across all keyterms is 500.").
+pub(crate) fn is_keyterm_limit(status: u16, raw_body: &str) -> bool {
+    status == 400 && raw_body.to_lowercase().contains(KEYTERM_LIMIT_MARKER)
 }
 
 /// The error for a request that got no HTTP response. Without the URL:
@@ -350,6 +438,7 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         text,
         detected_language,
         audio_duration_sec: None,
+        keyterm_fallback: false,
     }
 }
 
@@ -485,6 +574,106 @@ mod tests {
         assert!(!should_pin("multi", &refused));
     }
 
+    /// Deepgram's live answer for a list over the limit (2026-12-21).
+    const KEYTERM_LIMIT_BODY: &str = r#"{"err_code":"Bad Request","err_msg":"Bad Request: Keyterm limit exceeded. The maximum number of tokens across all keyterms is 500.","request_id":"r"}"#;
+
+    fn terms(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("term{i}")).collect()
+    }
+
+    #[test]
+    fn a_keyterm_limit_error_is_recognized() {
+        assert!(is_keyterm_limit(400, KEYTERM_LIMIT_BODY));
+        assert!(is_keyterm_limit(400, "KEYTERM LIMIT EXCEEDED"));
+        assert!(!is_keyterm_limit(413, KEYTERM_LIMIT_BODY));
+        assert!(!is_keyterm_limit(400, r#"{"err_msg":"corrupt or unsupported data"}"#));
+        assert!(!is_keyterm_limit(400, ""));
+    }
+
+    #[test]
+    fn classify_takes_a_keyterm_error_before_a_version_rejection() {
+        // Even with "model"/"version" in the body, pinned or not.
+        let body = format!("{KEYTERM_LIMIT_BODY} model version");
+        for pinned in [true, false] {
+            assert!(matches!(classify(400, &body, pinned), Attempt::KeytermLimit { .. }));
+        }
+        let Attempt::KeytermLimit { message } = classify(400, KEYTERM_LIMIT_BODY, true) else { panic!() };
+        assert!(message.starts_with("Transcription failed (400): Bad Request: Keyterm limit exceeded"));
+    }
+
+    #[test]
+    fn keyterm_limit_marker_matches_core() {
+        let ts = include_str!("../../../../packages/core/src/deepgramProvider.ts");
+        let expected = format!("export const DEEPGRAM_KEYTERM_LIMIT_MARKER = '{KEYTERM_LIMIT_MARKER}';");
+        assert!(ts.contains(&expected), "core's DEEPGRAM_KEYTERM_LIMIT_MARKER drifted from KEYTERM_LIMIT_MARKER");
+    }
+
+    fn keyterm_limit() -> Attempt {
+        Attempt::KeytermLimit { message: "limit".into() }
+    }
+
+    fn version_rejected() -> Attempt {
+        Attempt::VersionRejected { message: "version".into() }
+    }
+
+    #[test]
+    fn a_keyterm_limit_is_retried_once_with_the_fallback() {
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), false);
+        assert!(plan.can_retry());
+        assert_eq!(
+            plan.next(keyterm_limit()),
+            Next::RetryWithFallback { message: "limit".into(), rejected: 50, sending: 30 }
+        );
+        assert_eq!(plan.keyterms, terms(30));
+        assert!(plan.fallback_used);
+        assert!(!plan.can_retry());
+        // The fallback rejected too: reported, no third request.
+        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+    }
+
+    #[test]
+    fn no_retry_without_a_shorter_fallback() {
+        for fallback in [None, Some(terms(50)), Some(terms(60))] {
+            let mut plan = RetryPlan::new(terms(50), fallback, false);
+            assert!(!plan.can_retry());
+            assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+            assert!(!plan.fallback_used);
+        }
+        // No keyterms at all: an empty fallback is not shorter.
+        assert!(!RetryPlan::new(vec![], Some(vec![]), false).can_retry());
+    }
+
+    #[test]
+    fn keyterm_then_version_retry_makes_three_requests() {
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true);
+        assert!(matches!(plan.next(keyterm_limit()), Next::RetryWithFallback { .. }));
+        assert!(plan.pinned, "the keyterm retry keeps the pin");
+        assert!(plan.can_retry());
+        assert_eq!(plan.next(version_rejected()), Next::RetryUnpinned { message: "version".into() });
+        assert!(!plan.pinned);
+        assert!(!plan.can_retry());
+        assert_eq!(plan.keyterms, terms(30));
+        // A third rejection of either kind ends it.
+        assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err("limit".into())));
+    }
+
+    #[test]
+    fn version_then_keyterm_retry_makes_three_requests() {
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true);
+        assert!(matches!(plan.next(version_rejected()), Next::RetryUnpinned { .. }));
+        assert!(plan.can_retry());
+        assert!(matches!(plan.next(keyterm_limit()), Next::RetryWithFallback { sending: 30, .. }));
+        assert!(!plan.can_retry());
+        assert_eq!(plan.next(version_rejected()), Next::Finish(Err("version".into())));
+    }
+
+    #[test]
+    fn a_finished_attempt_is_passed_through() {
+        let mut plan = RetryPlan::new(terms(5), Some(terms(2)), true);
+        assert_eq!(plan.next(Attempt::Done(Err("boom".into()))), Next::Finish(Err("boom".into())));
+        assert!(!plan.fallback_used);
+    }
+
     #[test]
     fn multi_batch_version_matches_core() {
         let ts = include_str!("../../../../packages/core/src/deepgramProvider.ts");
@@ -524,6 +713,7 @@ mod tests {
                 text: "hello world".to_string(),
                 detected_language: Some("en".to_string()),
                 audio_duration_sec: None,
+                keyterm_fallback: false,
             }
         );
     }
@@ -583,8 +773,18 @@ mod tests {
 
     #[test]
     fn the_duration_is_serialized_for_the_frontend() {
-        let r = TranscriptionResult { text: "x".into(), detected_language: None, audio_duration_sec: Some(2.0) };
+        let r = TranscriptionResult {
+            text: "x".into(),
+            detected_language: None,
+            audio_duration_sec: Some(2.0),
+            keyterm_fallback: false,
+        };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
+        let fallback = TranscriptionResult { keyterm_fallback: true, ..r };
+        assert_eq!(
+            serde_json::to_value(&fallback).unwrap(),
+            json!({ "text": "x", "audioDurationSec": 2.0, "keytermFallback": true })
+        );
     }
 
     #[test]

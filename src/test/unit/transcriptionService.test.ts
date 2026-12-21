@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as child_process from 'child_process';
 
 import { TranscriptionService } from '../../transcriptionService';
+import { MAX_WHISPER_PROMPT_CHARS } from '../../localWhisperProvider';
 
 // Fake SecretStorage matching vscode.SecretStorage interface
 function createFakeSecretStorage(): {
@@ -262,7 +263,7 @@ suite('TranscriptionService', () => {
 			);
 		});
 
-		test('passes glossary terms as keyterm with boost to Deepgram', async () => {
+		test('passes glossary terms as plain keyterms to Deepgram', async () => {
 			secretStorage.get.resolves('dg-test-key');
 			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Visual Studio Code is great'));
 			sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
@@ -270,7 +271,7 @@ suite('TranscriptionService', () => {
 			await service.process('/tmp/test.wav', ['Visual Studio Code', 'Kubernetes']);
 
 			const [, options] = fakeClient.listen.prerecorded.transcribeFile.firstCall.args;
-			assert.deepStrictEqual(options.keyterm, ['Visual Studio Code:2', 'Kubernetes:2']);
+			assert.deepStrictEqual(options.keyterm, ['Visual Studio Code', 'Kubernetes']);
 		});
 
 		test('omits keyterm when glossary is empty', async () => {
@@ -300,8 +301,7 @@ suite('TranscriptionService', () => {
 			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Hello'));
 			sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
 
-			// Generate 200 terms like "term0:2" (7 chars → ceil(7/3)=3 tokens). Budget 200 → ~66 fit.
-			// But "term100:2"=9 chars→3 tokens, so expect truncation well below 200.
+			// 200 terms like "term0" (5-7 chars → 2-3 tokens each). Budget 200 → truncation well below 200.
 			const bigGlossary = Array.from({ length: 200 }, (_, i) => `term${i}`);
 			await service.process('/tmp/test.wav', bigGlossary);
 
@@ -309,8 +309,8 @@ suite('TranscriptionService', () => {
 			assert.ok(Array.isArray(options.keyterm));
 			assert.ok(options.keyterm.length < 200, `Expected truncation, got ${options.keyterm.length} terms`);
 			assert.ok(options.keyterm.length >= 40, `Expected at least 40 terms, got ${options.keyterm.length}`);
-			// All entries should have :2 boost suffix
-			assert.ok(options.keyterm.every((kt: string) => kt.endsWith(':2')));
+			// Plain terms: Nova-3 keyterm takes no weight suffix (VERBA-70)
+			assert.deepStrictEqual(options.keyterm, bigGlossary.slice(0, options.keyterm.length));
 		});
 
 		test('returns detected language from Deepgram response', async () => {
@@ -446,6 +446,21 @@ suite('TranscriptionService', () => {
 			const promptIdx = args.indexOf('--prompt');
 			assert.ok(promptIdx >= 0, 'should pass --prompt flag');
 			assert.strictEqual(args[promptIdx + 1], 'Visual Studio Code, Kubernetes');
+		});
+
+		test('cuts a long glossary from the end, so the leading (important) terms reach whisper', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('Kubernetes', '', 0));
+			const glossary = ['Kubernetes', ...Array.from({ length: 200 }, (_, i) => `Term${i}`)];
+
+			await service.process('/tmp/test.wav', glossary);
+
+			const args = spawnStub.firstCall.args[1] as string[];
+			const prompt = args[args.indexOf('--prompt') + 1];
+			assert.ok(prompt.length <= MAX_WHISPER_PROMPT_CHARS, `prompt has ${prompt.length} chars`);
+			assert.ok(prompt.startsWith('Kubernetes, Term0, '));
+			assert.ok(!prompt.includes('Term199'));
+			assert.ok(!prompt.endsWith(','), 'cuts between whole terms');
 		});
 
 		test('omits --prompt when glossary is empty', async () => {

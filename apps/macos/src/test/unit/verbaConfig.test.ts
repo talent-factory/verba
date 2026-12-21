@@ -23,6 +23,7 @@ suite('cleanupContextFor outputLanguage', () => {
 			cleanupProvider: 'claude',
 			cleanupLocalModel: 'qwen3:4b-instruct',
 			glossary: [],
+			glossaryEntries: [],
 			expansions: [],
 			templates: [activeTemplate],
 			activeTemplate,
@@ -74,7 +75,7 @@ suite('templateForSurface + override', () => {
 	function cfg(): ResolvedConfig {
 		return {
 			language: 'auto', transcriptionLanguage: 'multi', provider: 'deepgram', localModel: 'base', cleanupProvider: 'claude', cleanupLocalModel: 'qwen3:4b-instruct',
-			glossary: [], expansions: [], templates: [active, agent], activeTemplate: active,
+			glossary: [], glossaryEntries: [], expansions: [], templates: [active, agent], activeTemplate: active,
 			activation: { mode: 'push-to-talk', insertKey: 'right-command', submitKey: 'right-option', holdThresholdMs: 200 },
 			agentMarkers: [], terminalApps: [], editorApps: [],
 			shortcuts: { openMenu: null, pasteLast: null },

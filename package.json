@@ -257,9 +257,31 @@
           "type": "array",
           "default": [],
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "term": {
+                    "type": "string",
+                    "description": "The protected term."
+                  },
+                  "important": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Important terms are sent first, so they are kept when the list exceeds Deepgram's keyterm budget."
+                  }
+                },
+                "required": [
+                  "term"
+                ],
+                "additionalProperties": false
+              }
+            ]
           },
-          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. Recommended limit: ~80 terms; any beyond Deepgram's keyterm token budget are dropped."
+          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. An entry is a string or {\"term\": \"…\", \"important\": true}; important terms are sent first. Recommended limit: ~80 terms; any beyond Deepgram's keyterm token budget are dropped, unimportant ones first."
         },
         "verba.expansions": {
           "type": "array",

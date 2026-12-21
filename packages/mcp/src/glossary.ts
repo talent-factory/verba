@@ -1,9 +1,10 @@
 import * as path from 'node:path';
 
-import { mergeGlossary, parseGlossaryFile, PROJECT_GLOSSARY_FILE } from '@verba/core';
+import { mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, type GlossaryTerm } from '@verba/core';
 
 import type { ReadText } from './configFile';
 
+/** Term lists in priority order: important terms first (VERBA-70). */
 export interface GlossaryResult {
 	global: string[];
 	project: string[];
@@ -16,9 +17,9 @@ export interface GlossaryResult {
  * `.verba-glossary.json` in `projectRoot`. Never throws for a missing or
  * invalid project file; that becomes a warning.
  */
-export async function loadGlossary(globalTerms: string[], projectRoot: string | undefined, read: ReadText): Promise<GlossaryResult> {
+export async function loadGlossary(globalTerms: readonly GlossaryTerm[], projectRoot: string | undefined, read: ReadText): Promise<GlossaryResult> {
 	const warnings: string[] = [];
-	let project: string[] = [];
+	let project: GlossaryTerm[] = [];
 	if (projectRoot !== undefined) {
 		if (!path.isAbsolute(projectRoot)) {
 			throw new Error('projectRoot must be an absolute path');
@@ -26,7 +27,7 @@ export async function loadGlossary(globalTerms: string[], projectRoot: string | 
 		const file = path.join(projectRoot, PROJECT_GLOSSARY_FILE);
 		try {
 			const parsed = parseGlossaryFile(await read(file));
-			project = parsed.terms;
+			project = parsed.entries;
 			if (parsed.warning) {
 				warnings.push(parsed.warning);
 			}
@@ -36,5 +37,10 @@ export async function loadGlossary(globalTerms: string[], projectRoot: string | 
 			}
 		}
 	}
-	return { global: globalTerms, project, merged: mergeGlossary(project, globalTerms), warnings };
+	return {
+		global: prioritizeGlossary(globalTerms),
+		project: prioritizeGlossary(project),
+		merged: mergeGlossary(project, globalTerms),
+		warnings,
+	};
 }

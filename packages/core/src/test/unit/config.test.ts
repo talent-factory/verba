@@ -180,6 +180,17 @@ suite('resolveConfig', () => {
 
 	test('glossary: a non-array falls back to []', () => {
 		assert.deepStrictEqual(resolve({ glossary: 'nope' }).glossary, []);
+		assert.deepStrictEqual(resolve({ glossary: 'nope' }).glossaryEntries, []);
+	});
+
+	test('glossary: {term, important} entries, important terms first (VERBA-70)', () => {
+		const c = resolve({ glossary: ['a', { term: 'b', important: true }, { term: 'c' }, { nope: 1 }] });
+		assert.deepStrictEqual(c.glossary, ['b', 'a', 'c']);
+		assert.deepStrictEqual(c.glossaryEntries, [
+			{ term: 'a', important: false },
+			{ term: 'b', important: true },
+			{ term: 'c', important: false },
+		]);
 	});
 
 	test('expansions: keeps valid entries, drops malformed ones (per-element)', () => {

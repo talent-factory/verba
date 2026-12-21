@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as https from 'https';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage } from '@verba/core';
+import { PipelineContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, type GlossaryEntry } from '@verba/core';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
 import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor, PreEditSelection } from './undoManager';
@@ -22,7 +22,7 @@ import { GlossaryGenerator } from './glossaryGenerator';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	isTrustedDownloadHost, cleanupFile, isValidExpansion,
+	isTrustedDownloadHost, cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveWorkspaceGlossary,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -304,30 +304,17 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 
 	function loadGlossary(): string[] {
-		const globalTerms = resolvedVerbaConfig().glossary;
-
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-		let workspaceTerms: string[] = [];
+		let content: string | undefined;
 		if (workspaceRoot) {
 			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
 			try {
-				const content = fs.readFileSync(glossaryPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					workspaceTerms = parsed.filter((t): t is string => typeof t === 'string' && t.trim() !== '');
-				} else {
-					console.warn('[Verba] .verba-glossary.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-glossary.json must be a JSON array of strings (e.g. ["term1", "term2"]). Workspace glossary ignored.'
-					);
-				}
+				content = fs.readFileSync(glossaryPath, 'utf-8');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state, no workspace glossary
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
+					const detail = err instanceof Error ? err.message : String(err);
 					console.warn('[Verba] Failed to read .verba-glossary.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-glossary.json (${detail}). Workspace glossary terms will not be applied.`
@@ -336,9 +323,14 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// Merge workspace and global terms, deduplicating. Workspace terms listed first
-		// so they are retained by Set deduplication when duplicates exist.
-		return [...new Set([...workspaceTerms, ...globalTerms])];
+		// Workspace terms merged with the global entries (with their important
+		// flags, VERBA-70): important terms first, then workspace before global.
+		const { terms, warning } = resolveWorkspaceGlossary(content, resolvedVerbaConfig().glossaryEntries);
+		if (warning) {
+			console.warn(`[Verba] ${warning}, ignoring`);
+			vscode.window.showWarningMessage(`Verba: ${warning}. Workspace glossary ignored.`);
+		}
+		return terms;
 	}
 
 	// Show active template in status bar on startup
@@ -1119,12 +1111,12 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Load existing glossary file
 			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
-			let existing: string[] = [];
+			let existing: GlossaryEntry[] = [];
 			try {
 				const content = fs.readFileSync(glossaryPath, 'utf-8');
 				const parsed = JSON.parse(content);
 				if (Array.isArray(parsed)) {
-					existing = parsed.filter((t): t is string => typeof t === 'string');
+					existing = parsed.filter((t): t is GlossaryEntry => parseGlossaryEntries([t]).length > 0);
 				}
 			} catch (readErr: unknown) {
 				if (readErr instanceof Error && (readErr as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -1142,8 +1134,9 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			}
 
-			// Merge, deduplicate, sort
-			const merged = [...new Set([...existing, ...selectedTerms])].sort((a, b) => a.localeCompare(b));
+			// Merge, deduplicate, sort. Existing entries are kept as written, so a
+			// term marked {"term", "important": true} keeps its mark (VERBA-70).
+			const { entries: merged, added } = mergeGeneratedTerms(existing, selectedTerms);
 			try {
 				fs.writeFileSync(glossaryPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 			} catch (writeErr: unknown) {
@@ -1153,7 +1146,6 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const added = merged.length - existing.length;
 			vscode.window.showInformationMessage(`Verba: ${added} term${added !== 1 ? 's' : ''} added to glossary (${merged.length} total).`);
 
 			// Reload glossary so Whisper + Claude pick it up immediately

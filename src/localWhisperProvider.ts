@@ -10,6 +10,32 @@ import * as fs from 'fs';
 import { spawn, spawnSync } from 'child_process';
 import { TranscriptionBackend, TranscriptionResult, validateTranscript } from '@verba/core';
 
+/**
+ * whisper's prompt window is 224 tokens, and whisper.cpp keeps only the *last*
+ * tokens of a longer prompt. The glossary comes priority-ordered (important
+ * terms first, VERBA-70), so it is cut here, from the end, before whisper
+ * could cut it from the front. Same limit as `MAX_PROMPT_CHARS` in
+ * `apps/macos/src-tauri/src/whisper_local.rs`.
+ */
+export const MAX_WHISPER_PROMPT_CHARS = 600;
+
+/** Joins the glossary into whisper's initial prompt, keeping whole leading terms within {@link MAX_WHISPER_PROMPT_CHARS}. */
+export function whisperPrompt(glossary?: readonly string[]): string | undefined {
+	let prompt = '';
+	for (const raw of glossary ?? []) {
+		const term = raw.trim();
+		if (!term) {
+			continue;
+		}
+		const next = prompt ? `${prompt}, ${term}` : term;
+		if (next.length > MAX_WHISPER_PROMPT_CHARS) {
+			break;
+		}
+		prompt = next;
+	}
+	return prompt || undefined;
+}
+
 export class LocalWhisperProvider implements TranscriptionBackend {
 	readonly name = 'Local Whisper Transcription';
 	private _modelPath: string = '';
@@ -46,7 +72,7 @@ export class LocalWhisperProvider implements TranscriptionBackend {
 			'-l', 'auto',
 		];
 
-		const prompt = glossary?.length ? glossary.join(', ') : undefined;
+		const prompt = whisperPrompt(glossary);
 		if (prompt) {
 			args.push('--prompt', prompt);
 		}

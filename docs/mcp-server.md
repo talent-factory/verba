@@ -74,7 +74,7 @@ API keys from its Keychain to the server over a pipe, so no keys in the
 environment are needed. It reads them once at launch; a signed build shows no
 Keychain dialog for this, an unsigned (ad-hoc) build may ask once per key at
 launch, because macOS forgets its Keychain permission on every rebuild. Requirements and limits
-(the app is build-from-source):
+(DMG or built from source):
 
 - The server ships inside the app: `just macos-build` bundles `packages/mcp`
   into `Verba.app/Contents/Resources/verba-mcp/cli.cjs` and copies the build
@@ -124,22 +124,25 @@ for them. The results are abridged.
 
 ### Quick start with the macOS app
 
-1. Add to `~/.config/verba/config.json` (`mcp.exposeHistory` only if the
-   agent may read your past dictations, see [History](#history-opt-in)):
+1. Merge an `mcp` object into the top-level object of
+   `~/.config/verba/config.json` (if the file does not exist yet, create it
+   with just this content):
 
     ```json
     {
       "mcp": {
-        "autoStart": true,
-        "exposeHistory": true
+        "autoStart": true
       }
     }
     ```
 
+    Add `"exposeHistory": true` next to `"autoStart"` only if the agent may
+    read your past dictations (see [History](#history-opt-in)).
+
 2. Restart Verba (tray menu → "Quit Verba" / "Verba beenden", then open it
-   again). The server now
-   listens on `127.0.0.1:7311`; `mcp.log` shows
-   `verba-mcp started on 127.0.0.1:7311` and `history tools enabled`.
+   again). The server now listens on `127.0.0.1:7311`; `mcp.log` shows
+   `verba-mcp started on 127.0.0.1:7311` (and `history tools enabled` with
+   `mcp.exposeHistory`).
 
 3. Register it with Claude Code for all your projects:
 
@@ -191,7 +194,7 @@ text:          # Quicksync
 
 - **Cost:** each call bills your Deepgram key per audio minute (Nova-3
   pre-recorded, about $0.0043/min as of 2026-03) plus the Claude cleanup
-  tokens. A one-hour meeting costs roughly $0.26 for the transcription alone.
+  tokens (none with `cleanup.provider: "local"`). A one-hour meeting costs roughly $0.26 for the transcription alone.
   The server does not track costs.
 - **Mixed languages:** in a test, a recording that switched from English to
   German returned only the German part with `multi` and only the English part
@@ -209,7 +212,7 @@ the exact wording, or for a quote.
 ### Use the project glossary
 
 > Read the Verba glossary for this project, then transcribe ~/Desktop/review.wav
-> with projectRoot set to this repository.
+> with projectRoot set to this repository, template Code Comment.
 
 `verba_get_glossary` with `projectRoot` returns `global` (from `config.json`)
 and `project` (from the repository's `.verba-glossary.json`). Passing the same
@@ -249,7 +252,7 @@ same way.
 | Symptom | Cause and fix |
 |---------|---------------|
 | `claude mcp list` shows `✘ Failed to connect — Server rejected the configured Authorization header (HTTP 401)` | The token in Claude Code's config is not the one in `~/.config/verba/mcp-token` (e.g. after `verba-mcp rotate-token`). Register the server again: `claude mcp remove verba --scope user`, then the `claude mcp add` command from the quick start. Adding a name that already exists fails with `MCP server verba already exists`. |
-| No server on port 7311 | Look at `~/Library/Logs/ch.talent-factory.verba/mcp.log`. Without a `verba-mcp started on …` line after the last launch, check `mcp.autoStart` in `config.json` and restart the app; a line ending in `(verba-mcp not started)` names the reason (bundle incomplete, Node version, file permissions). |
+| No server on port 7311 | Look at `~/Library/Logs/ch.talent-factory.verba/mcp.log`. Without a `verba-mcp started on …` line after the last launch, check `mcp.autoStart` in `config.json` and restart the app; a line containing `verba-mcp not started` names the reason (bundle incomplete, Node version, file permissions). |
 | Port already in use | A standalone server stops with `port 7311 on 127.0.0.1 is already in use (is another verba-mcp running?)` (exit code 3). The app retries 5 times, 2 s apart, then logs `port 7311 is still in use after 5 retries (is a standalone verba-mcp running?); not restarting`. Stop the other process (`lsof -nP -iTCP:7311 -sTCP:LISTEN` shows it) and restart the app, or set another `mcp.port` and register that URL. |
 | History tools missing in `/mcp` | `mcp.exposeHistory` is read at server start: set it and restart the app. `mcp.log` then shows `history tools enabled`. |
 

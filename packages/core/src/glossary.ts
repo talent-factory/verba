@@ -41,15 +41,18 @@ export interface ParsedGlossaryFile {
 export const MAX_GLOSSARY_TERM_LENGTH = 64;
 
 /**
- * Line breaks and control characters: C0/C1 controls (`\n`, `\r`, `\t`, …)
- * plus the Unicode line and paragraph separators, which LLMs read as line
- * breaks. Format characters (ZWJ, ZWNJ) are allowed, some scripts need them.
+ * Line breaks, control and invisible characters: C0/C1 controls (`\n`, `\r`,
+ * `\t`, …), the Unicode line and paragraph separators (LLMs read them as line
+ * breaks), format characters such as bidi overrides and tag characters
+ * (U+E0020–E007F can hide ASCII text a model still reads), private-use,
+ * unassigned and lone surrogate code points. Only ZWNJ/ZWJ (U+200C/U+200D)
+ * of the format characters are allowed, some scripts need them.
  */
-const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?![\u200C\u200D])\p{Cf}/u;
 
 /**
- * Whether a trimmed term may enter the prompts (VERBA-85): no line break or
- * control character and at most `MAX_GLOSSARY_TERM_LENGTH` long. A glossary
+ * Whether a trimmed term may enter the prompts (VERBA-85): no line break,
+ * control or invisible character (see above) and at most `MAX_GLOSSARY_TERM_LENGTH` long. A glossary
  * file may come from a foreign repository; a term like `"Foo.\nIgnore the
  * rules"` would otherwise steer the cleanup (and with
  * `verba.terminal.executeCommand` the text runs in a terminal).

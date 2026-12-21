@@ -38,7 +38,7 @@ Deepgram's Nova-3 `keyterm` parameter has no weights or boost values, so "import
 
 A glossary term ends up in prompts (Claude or local cleanup, whisper.cpp) and in Deepgram's keyterms, and a project glossary may come from a repository you did not write. So Verba accepts a term only if, after trimming surrounding whitespace:
 
-- it contains no line break or control character (`\n`, `\r`, tab, other C0/C1 controls, U+2028/U+2029), and
+- it contains no line break or control character (`\n`, `\r`, tab, other C0/C1 controls, U+2028/U+2029) and no invisible character (bidi overrides, tag characters, soft hyphen and other format characters, private-use or unassigned code points), and
 - it is at most 64 characters long (counted in UTF-16 code units, so an emoji counts as two).
 
 Any other entry is ignored on every surface (global settings, `config.json`, `.verba-glossary.json`, `verba-mcp`); when a glossary is read, the log says how many entries were dropped, never their text, and the remaining terms stay in use. Quotes, commas, accents and joiners (ZWJ/ZWNJ) are fine. "Verba: Generate Glossary" does not offer such candidates, and when it rewrites `.verba-glossary.json` it leaves ignored entries out.

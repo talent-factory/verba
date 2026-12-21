@@ -29,7 +29,7 @@ Dictation tied to cursor position, active file, and selection. Code-aware templa
 
 ### macOS App
 
-System-wide dictation in any app — email, chat, browser, notes. Stable (1.0.0); installed by building from source, no notarized `.dmg` yet.
+System-wide dictation in any app — email, chat, browser, notes. Stable (1.0.0); installed from a signed, notarized DMG (Apple Silicon) or built from source.
 
 → [Overview & Status](macos/overview.md)
 

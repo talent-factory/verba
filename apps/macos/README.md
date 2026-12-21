@@ -33,9 +33,10 @@ which cannot run inside Tauri's WebView — see the Status section below.
   as a non-activating, click-through pill; Accessibility and Microphone
   permission onboarding (System-Settings deep-links) with a fallback to the
   in-window transcript on ungranted permissions or a failed paste.
-- 📦 No `.dmg`/notarized distribution yet — install from source with
-  `just macos-build`; for development `just macos-dev` (or `npm run tauri dev`
-  from `apps/macos`).
+- ✅ Signed, notarized DMG for Apple Silicon on GitHub Releases (tags
+  `macos-v…`, VERBA-10); Intel Macs and unreleased changes build from source
+  with `just macos-build`; for development `just macos-dev` (or
+  `npm run tauri dev` from `apps/macos`).
 
 ## Layout
 
@@ -78,7 +79,5 @@ npm run tauri dev
 
 Everything in the Status section above has shipped. Genuinely open work:
 
-- No packaged/signed `.dmg` distribution yet — build-from-source only
-  (`just macos-dev`).
 - Linux/Windows hosts are future work — see the [cross-platform
   strategy](../../docs/development/cross-platform-strategy.md).

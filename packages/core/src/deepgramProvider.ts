@@ -72,9 +72,27 @@ function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
  * model pinnable by `version`; it returns both parts. Fixed languages (`de`,
  * `en`, …) are not pinned. Mirrored by `MULTI_BATCH_VERSION` in the macOS
  * app's `transcribe.rs` (test-checked). Streaming (continuous dictation) is
- * not pinned.
+ * not pinned. A request Deepgram rejects because of the pin is retried once
+ * without it (VERBA-78, {@link isVersionRejection}).
  */
 export const DEEPGRAM_MULTI_BATCH_VERSION = '2026-01-27.9107';
+
+/**
+ * Whether a Deepgram error means the pinned model version was refused
+ * (VERBA-78): status 400/403/404 and a message naming the model or version
+ * ("No such model/version combination found", "Project does not have access
+ * to the requested model"). A withdrawn model was seen as a 403, which must
+ * not be taken for an invalid key. 401, 429, 5xx and errors without a status
+ * (network) are never a version rejection. Mirrored by `is_version_rejection`
+ * in the macOS app's `transcribe.rs`.
+ */
+export function isVersionRejection(error: unknown): boolean {
+	const err = error as { status?: unknown; message?: unknown } | null | undefined;
+	if (err?.status !== 400 && err?.status !== 403 && err?.status !== 404) {
+		return false;
+	}
+	return typeof err.message === 'string' && /model|version/i.test(err.message);
+}
 
 /** Prompts the host user for a Deepgram API key. Returns undefined if cancelled. */
 export type ApiKeyPrompt = () => Promise<string | undefined>;
@@ -228,7 +246,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 
 		let response: any;
 		try {
-			response = await client.listen.prerecorded.transcribeFile(audioBuffer, options);
+			response = await this.requestWithVersionFallback(client, audioBuffer, options);
 		} catch (err: unknown) {
 			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403)) {
 				this._client = null;
@@ -256,6 +274,46 @@ export class DeepgramProvider implements TranscriptionBackend {
 		console.log(`[Verba] Deepgram raw response (${rawText.length} chars, lang=${detectedLanguage ?? 'unknown'}): ${rawText.substring(0, 200)}`);
 
 		return { text: validateTranscript(rawText), detectedLanguage };
+	}
+
+	/**
+	 * Sends the request; if it carried the version pin and Deepgram refused
+	 * that version ({@link isVersionRejection}), sends it once more without
+	 * `version` (the behaviour before VERBA-74). The SDK reports API errors in
+	 * the `{ error }` union and may also throw, so both are checked. A refused
+	 * request is not billed, so the retry costs nothing extra.
+	 */
+	private async requestWithVersionFallback(
+		client: any,
+		audio: Uint8Array,
+		options: Record<string, unknown>
+	): Promise<any> {
+		const send = (opts: Record<string, unknown>) => client.listen.prerecorded.transcribeFile(audio, opts);
+		if (!('version' in options)) {
+			return send(options);
+		}
+
+		let rejection: unknown;
+		try {
+			const response = await send(options);
+			if (!isVersionRejection(response?.error)) {
+				return response;
+			}
+			rejection = response.error;
+		} catch (err: unknown) {
+			if (!isVersionRejection(err)) {
+				throw err;
+			}
+			rejection = err;
+		}
+
+		const { status, message } = rejection as { status: number; message: string };
+		console.warn(
+			`[Verba] Deepgram refused model version ${String(options.version)} (${status}: ${message.substring(0, 200)}); retrying once without version`
+		);
+		const unpinned = { ...options };
+		delete unpinned.version;
+		return send(unpinned);
 	}
 
 	private async getApiKey(): Promise<string> {

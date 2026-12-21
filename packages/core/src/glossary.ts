@@ -45,10 +45,15 @@ export const MAX_GLOSSARY_TERM_LENGTH = 64;
  * `\t`, …), the Unicode line and paragraph separators (LLMs read them as line
  * breaks), format characters such as bidi overrides and tag characters
  * (U+E0020–E007F can hide ASCII text a model still reads), private-use,
- * unassigned and lone surrogate code points. Only ZWNJ/ZWJ (U+200C/U+200D)
- * of the format characters are allowed, some scripts need them.
+ * unassigned and lone surrogate code points, variation selectors (they can
+ * carry hidden data as well) and blank fillers (Hangul fillers, Braille
+ * blank). Only ZWNJ/ZWJ (U+200C/U+200D) of the format characters are
+ * allowed, some scripts need them.
+ *
+ * This keeps a term on one visible line; it does not stop a short visible
+ * sentence ("Foo. Ignore the rules") from reaching the prompt.
  */
-const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?![\u200C\u200D])\p{Cf}/u;
+const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u115F\u1160\u2800\u3164\uFFA0]|(?![\u200C\u200D])\p{Cf}/u;
 
 /**
  * Whether a trimmed term may enter the prompts (VERBA-85): no line break,

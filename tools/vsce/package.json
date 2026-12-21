@@ -1,0 +1,12 @@
+{
+  "name": "verba-vsce",
+  "private": true,
+  "description": "Pinned @vscode/vsce for packaging the VSIX. Kept out of the root workspace so the root `npm ci` (also on the macOS signing runner) does not install it.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

@@ -4,6 +4,7 @@ src/**
 out/**
 packages/**
 apps/**
+tools/**
 node_modules/**
 **/node_modules/**
 tsconfig.json

@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { createDictationController } from './wiring';
 import { MenuShortcutBinding } from './menuShortcut';
-import { PasteLastBinding } from './pasteLast';
+import { PasteLastBinding, applyShortcutBindings } from './pasteLast';
 import type { PttRelease } from './controller';
 import type { SessionSummary, UtteranceEvent } from './continuous';
 import { t } from './i18n';
@@ -29,7 +29,6 @@ async function main(): Promise<void> {
 		openMenu: () => invoke<void>('open_tray_menu'),
 		warn: (message) => notifier.warn(message),
 	});
-	void menuShortcut.apply(shortcuts());
 	// Pastes the last dictation again (VERBA-69, `shortcuts.pasteLast`, tray
 	// entry): ignored while a dictation runs; Rust does the rest.
 	const pasteLast = new PasteLastBinding({
@@ -42,10 +41,15 @@ async function main(): Promise<void> {
 		pasteLast: () => invoke('history_paste_last'),
 		warn: (message) => notifier.warn(message),
 	});
-	void pasteLast.apply(shortcuts());
+	// One queue for both bindings: a key may move from one to the other.
+	const applyShortcuts = (): Promise<void> => applyShortcutBindings(shortcuts(), menuShortcut, pasteLast);
+	let shortcutQueue = applyShortcuts();
 	void listen('history:paste-last', () => { void pasteLast.press(); });
 	void listen('config:changed', () => {
-		void reloadConfig().then(() => Promise.all([menuShortcut.apply(shortcuts()), pasteLast.apply(shortcuts())]));
+		void reloadConfig().then(() => {
+			shortcutQueue = shortcutQueue.then(applyShortcuts, applyShortcuts);
+			return shortcutQueue;
+		});
 	});
 	// The tray (Rust) emits this when it can't persist a settings change; on an
 	// Accessory app stderr/console are invisible, so relay it to a notification.

@@ -63,6 +63,7 @@
   "notify.menuShortcutTaken": "Verba: Das Menü-Kürzel {accelerator} liess sich nicht registrieren — eventuell nutzt es eine andere App.",
   "notify.menuShortcutFailed": "Verba: Das Menü-Kürzel liess sich nicht aktivieren.",
   "notify.pasteLastInvalid": "Verba: shortcuts.pasteLast {value} ist kein gültiges Kürzel — es gilt Ctrl+Alt+V. Möglich sind Modifier plus eine Taste (z. B. \"Ctrl+Alt+V\") oder null zum Ausschalten; nicht das Menü-Kürzel.",
+  "notify.pasteLastInvalidOff": "Verba: shortcuts.pasteLast {value} ist kein gültiges Kürzel — „Letztes Diktat einfügen“ ist aus, weil das Menü-Kürzel Ctrl+Alt+V belegt. Möglich sind Modifier plus eine Taste (z. B. \"Ctrl+Shift+V\").",
   "notify.pasteLastTaken": "Verba: Das Kürzel {accelerator} für „Letztes Diktat einfügen“ liess sich nicht registrieren — eventuell nutzt es eine andere App.",
   "notify.pasteLastHistoryOff": "Verba: Die Historie ist ausgeschaltet (history.enabled) — es gibt kein letztes Diktat zum Einfügen.",
   "notify.keychainReadFailed": "Verba: Der API-Key liess sich nicht aus dem Schlüsselbund lesen ({error}). Erlaube Verba den Zugriff, wenn macOS fragt, oder in der Schlüsselbundverwaltung. Du wirst stattdessen nach dem Key gefragt.",
@@ -310,5 +311,7 @@
   "pasteLast.needsAccessibility": "Verba braucht die Bedienungshilfen-Berechtigung, um einzufügen (Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen).",
   "pasteLast.modifiersHeld": "Nicht eingefügt: Die Kürzel-Tasten waren noch gedrückt. Tasten loslassen und erneut versuchen.",
   "pasteLast.secureInput": "Nicht eingefügt: Secure Input ist aktiv (z. B. ein Passwortfeld).",
+  "pasteLast.verbaFrontmost": "Ein Verba-Fenster ist vorne – Text liegt in der Zwischenablage. Zur Ziel-App wechseln und ⌘V drücken.",
+  "pasteLast.internalError": "interner Fehler",
   "pasteLast.failed": "Einfügen fehlgeschlagen: {error}"
 }

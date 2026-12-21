@@ -63,6 +63,7 @@
   "notify.menuShortcutTaken": "Verba: could not register the menu shortcut {accelerator} — another app may already use it.",
   "notify.menuShortcutFailed": "Verba: the menu shortcut could not be activated.",
   "notify.pasteLastInvalid": "Verba: shortcuts.pasteLast {value} is not a valid shortcut — using Ctrl+Alt+V. Use modifiers plus one key (e.g. \"Ctrl+Alt+V\") or null to switch it off; not the menu shortcut.",
+  "notify.pasteLastInvalidOff": "Verba: shortcuts.pasteLast {value} is not a valid shortcut — \"Paste Last Dictation\" is off because the menu shortcut uses Ctrl+Alt+V. Use modifiers plus one key (e.g. \"Ctrl+Shift+V\").",
   "notify.pasteLastTaken": "Verba: could not register the \"Paste Last Dictation\" shortcut {accelerator} — another app may already use it.",
   "notify.pasteLastHistoryOff": "Verba: the history is switched off (history.enabled) — there is no last dictation to paste.",
   "notify.keychainReadFailed": "Verba: could not read the API key from the Keychain ({error}). Allow Verba access when macOS asks, or in Keychain Access. You will be asked for the key instead.",
@@ -310,5 +311,7 @@
   "pasteLast.needsAccessibility": "Verba needs the Accessibility permission to paste (System Settings → Privacy & Security → Accessibility).",
   "pasteLast.modifiersHeld": "Not pasted: the shortcut keys were still held. Release them and try again.",
   "pasteLast.secureInput": "Not pasted: Secure Input is on (e.g. a password field).",
+  "pasteLast.verbaFrontmost": "A Verba window is in front – the text is on the clipboard. Switch to the target app and press ⌘V.",
+  "pasteLast.internalError": "internal error",
   "pasteLast.failed": "Paste failed: {error}"
 }

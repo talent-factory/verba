@@ -396,8 +396,8 @@ suite('shortcuts.pasteLast (VERBA-69)', () => {
 		assert.strictEqual(s.pasteLastInvalid, undefined);
 	});
 
-	test('modifier-only combinations, invalid values and the dictation hotkey fall back to the default and are reported', () => {
-		for (const bad of ['Ctrl+Alt+Cmd', '⌃⌥⌘', 'Cmd+V', 'Ctrl+Alt+D', 'Hyper+X', 42, true]) {
+	test('modifier-only combinations, invalid values and the dictation hotkeys fall back to the default and are reported', () => {
+		for (const bad of ['Ctrl+Alt+Cmd', '⌃⌥⌘', 'Cmd+V', 'Ctrl+Alt+D', 'Ctrl+Alt+Shift+D', 'Hyper+X', 42, true]) {
 			const s = resolve({ shortcuts: { pasteLast: bad } }).shortcuts;
 			assert.strictEqual(s.pasteLast, 'Control+Alt+V', `fallback for ${JSON.stringify(bad)}`);
 			assert.strictEqual(s.pasteLastInvalid, JSON.stringify(bad));

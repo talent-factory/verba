@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 
 import { resolveConfig, type ShortcutsConfig } from '@verba/core';
-import { PasteLastBinding, type PasteLastPorts } from '../../pasteLast';
+import { PasteLastBinding, applyShortcutBindings, type PasteLastPorts } from '../../pasteLast';
+import { MenuShortcutBinding } from '../../menuShortcut';
 import { ObjectConfigProvider } from '../../config/verbaConfig';
 import { t } from '../../i18n';
 import { useUiLanguage } from './uiLanguageHook';
@@ -76,6 +77,14 @@ suite('PasteLastBinding (VERBA-69)', () => {
 		assert.deepStrictEqual(f.warnings, [t('notify.pasteLastTaken', { accelerator: 'Control+Alt+V' })]);
 		await b.apply(shortcuts(undefined));
 		assert.deepStrictEqual(f.calls, ['register:Control+Alt+V', 'register:Control+Alt+V']);
+		assert.strictEqual(f.warnings.length, 1, 'warned once per accelerator');
+	});
+
+	test('an invalid value while the menu holds Ctrl+Alt+V says the shortcut is off', async () => {
+		const f = fakePorts();
+		await new PasteLastBinding(f.ports).apply(shortcuts({ openMenu: 'Ctrl+Alt+V', pasteLast: 'Cmd' }));
+		assert.deepStrictEqual(f.calls, []);
+		assert.deepStrictEqual(f.warnings, [t('notify.pasteLastInvalidOff', { value: '"Cmd"' })]);
 	});
 
 	test('a press of the shortcut pastes the last dictation', async () => {
@@ -104,5 +113,64 @@ suite('PasteLastBinding (VERBA-69)', () => {
 		const f = fakePorts({ pasteFails: true });
 		await new PasteLastBinding(f.ports).press();
 		assert.deepStrictEqual(f.calls, ['paste']);
+	});
+});
+
+suite('applyShortcutBindings (VERBA-69)', () => {
+	useUiLanguage('en');
+
+	/** One global-shortcut plugin for both bindings: a taken accelerator throws. */
+	function sharedRegistry() {
+		const owners = new Map<string, () => void>();
+		const warnings: string[] = [];
+		let menuOpened = 0;
+		let pasted = 0;
+		const tick = () => new Promise((r) => setImmediate(r));
+		const register = async (a: string, onPress: () => void) => {
+			await tick();
+			if (owners.has(a)) { throw new Error(`${a} taken`); }
+			owners.set(a, onPress);
+		};
+		const unregister = async (a: string) => { await tick(); owners.delete(a); };
+		const menu = new MenuShortcutBinding({
+			setModifiers: async () => {},
+			register,
+			unregister,
+			openMenu: async () => { menuOpened += 1; },
+			warn: (m) => { warnings.push(m); },
+		});
+		const paste = new PasteLastBinding({
+			register,
+			unregister,
+			dictationBusy: () => false,
+			historyEnabled: () => true,
+			pasteLast: async () => { pasted += 1; },
+			warn: (m) => { warnings.push(m); },
+		});
+		const press = async (a: string) => { owners.get(a)?.(); await tick(); };
+		return { owners, warnings, menu, paste, press, menuOpened: () => menuOpened, pasted: () => pasted };
+	}
+
+	test('a key moving from paste-last to the menu ends with the menu, without a warning', async () => {
+		const r = sharedRegistry();
+		await applyShortcutBindings(shortcuts({ openMenu: null }), r.menu, r.paste);
+		assert.deepStrictEqual([...r.owners.keys()], ['Control+Alt+V']);
+		await applyShortcutBindings(shortcuts({ openMenu: 'Ctrl+Alt+V' }), r.menu, r.paste);
+		assert.deepStrictEqual([...r.owners.keys()], ['Control+Alt+V']);
+		await r.press('Control+Alt+V');
+		assert.strictEqual(r.menuOpened(), 1);
+		assert.strictEqual(r.pasted(), 0);
+		assert.deepStrictEqual(r.warnings, []);
+	});
+
+	test('a key moving from the menu back to paste-last ends with paste-last', async () => {
+		const r = sharedRegistry();
+		await applyShortcutBindings(shortcuts({ openMenu: 'Ctrl+Alt+V' }), r.menu, r.paste);
+		await applyShortcutBindings(shortcuts({ openMenu: 'Ctrl+Alt+M' }), r.menu, r.paste);
+		assert.deepStrictEqual([...r.owners.keys()].sort(), ['Control+Alt+M', 'Control+Alt+V']);
+		await r.press('Control+Alt+V');
+		assert.strictEqual(r.pasted(), 1);
+		assert.strictEqual(r.menuOpened(), 0);
+		assert.deepStrictEqual(r.warnings, []);
 	});
 });

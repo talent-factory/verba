@@ -106,13 +106,20 @@ pub(crate) fn paste_last(ports: &mut impl PasteLastPorts) -> PasteLastOutcome {
             ports.notify(&tr("history.notifySecureInput"));
             PasteLastOutcome::OnClipboard
         }
-        Ok(PasteOutcome::FocusChanged | PasteOutcome::VerbaFrontmost) => {
+        Ok(PasteOutcome::FocusChanged) => {
             ports.notify(&tr("history.notifyFocusChanged"));
+            PasteLastOutcome::OnClipboard
+        }
+        // E.g. the history or cost window has focus: focus never changed.
+        Ok(PasteOutcome::VerbaFrontmost) => {
+            ports.notify(&tr("pasteLast.verbaFrontmost"));
             PasteLastOutcome::OnClipboard
         }
         Err(e) => {
             eprintln!("[Verba] paste last: paste failed: {e}");
-            ports.notify(&tr_with("pasteLast.failed", &[("error", &e)]));
+            // paste.rs errors already start with "Paste failed: ".
+            let detail = e.strip_prefix("Paste failed: ").unwrap_or(&e);
+            ports.notify(&tr_with("pasteLast.failed", &[("error", detail)]));
             PasteLastOutcome::Failed
         }
     }
@@ -194,11 +201,15 @@ pub async fn history_paste_last(app: AppHandle) -> Result<PasteLastOutcome, Stri
         return Ok(PasteLastOutcome::Busy);
     }
     let guard = RunningGuard;
-    let outcome = tauri::async_runtime::spawn_blocking(move || paste_last(&mut NativePasteLast { app: &app }))
-        .await
-        .map_err(|e| e.to_string());
+    let handle = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || paste_last(&mut NativePasteLast { app: &handle })).await;
     drop(guard);
-    outcome
+    outcome.map_err(|e| {
+        // A panic in the sequence: the hidden WebView would only log it.
+        eprintln!("[Verba] paste last: {e}");
+        NativePasteLast { app: &app }.notify(&tr_with("pasteLast.failed", &[("error", &tr("pasteLast.internalError"))]));
+        e.to_string()
+    })
 }
 
 #[cfg(test)]
@@ -341,20 +352,32 @@ mod tests {
 
     #[test]
     fn a_paste_blocked_late_leaves_the_text_on_the_clipboard() {
-        for outcome in [PasteOutcome::SecureInput, PasteOutcome::FocusChanged, PasteOutcome::VerbaFrontmost] {
+        for (outcome, key) in [
+            (PasteOutcome::SecureInput, "history.notifySecureInput"),
+            (PasteOutcome::FocusChanged, "history.notifyFocusChanged"),
+            (PasteOutcome::VerbaFrontmost, "pasteLast.verbaFrontmost"),
+        ] {
             let mut f = ready("x");
             f.paste_result = Some(outcome);
             assert_eq!(paste_last(&mut f), PasteLastOutcome::OnClipboard);
-            assert!(notified(&f));
+            assert_eq!(f.calls.last().unwrap(), &format!("notify:{}", tr(key)));
         }
     }
 
     #[test]
-    fn a_paste_error_is_reported() {
-        let mut f = ready("x");
-        f.paste_result = None;
+    fn a_paste_error_is_reported_without_a_doubled_prefix() {
+        struct Failing(Fake);
+        impl PasteLastPorts for Failing {
+            fn latest_entry(&mut self) -> Result<Option<Entry>, String> { self.0.latest_entry() }
+            fn has_accessibility(&mut self) -> bool { true }
+            fn wait_for_modifiers_released(&mut self) -> bool { true }
+            fn secure_input(&mut self) -> bool { false }
+            fn paste(&mut self, _: &str) -> Result<PasteOutcome, String> { Err("Paste failed: no event source".into()) }
+            fn notify(&mut self, body: &str) { self.0.notify(body) }
+        }
+        let mut f = Failing(ready("x"));
         assert_eq!(paste_last(&mut f), PasteLastOutcome::Failed);
-        assert!(notified(&f));
+        assert_eq!(f.0.calls.last().unwrap(), &format!("notify:{}", tr_with("pasteLast.failed", &[("error", "no event source")])));
     }
 
     #[test]

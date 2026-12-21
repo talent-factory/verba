@@ -219,6 +219,9 @@ export function parseMenuShortcut(raw: string): MenuShortcut | undefined {
 	return { kind: 'accelerator', accelerator: [...ordered.map((m) => ACCELERATOR_NAMES[m]), key].join('+') };
 }
 
+/** The macOS continuous-dictation hotkey (VERBA-65), in the plugin's format: `shortcuts.pasteLast` must not take it. */
+const CONTINUOUS_HOTKEY_ACCELERATOR = 'Control+Alt+Shift+D';
+
 /** `null`/`""` switch a shortcut off. */
 function isOff(raw: unknown): boolean {
 	return raw === null || (typeof raw === 'string' && raw.trim() === '');
@@ -227,11 +230,13 @@ function isOff(raw: unknown): boolean {
 /**
  * Resolves `shortcuts.pasteLast` (VERBA-69). Only a classic shortcut: a
  * modifier-only combination would need the event tap (`openMenu` owns that
- * path), and the menu shortcut's own accelerator would never reach either.
+ * path); the menu shortcut's accelerator and the continuous-dictation hotkey
+ * are taken by Verba itself.
  */
 function parsePasteLastShortcut(raw: unknown, openMenu: MenuShortcut | null): string | undefined {
 	const parsed = typeof raw === 'string' ? parseMenuShortcut(raw) : undefined;
 	if (parsed?.kind !== 'accelerator') { return undefined; }
+	if (parsed.accelerator === CONTINUOUS_HOTKEY_ACCELERATOR) { return undefined; }
 	if (openMenu?.kind === 'accelerator' && openMenu.accelerator === parsed.accelerator) { return undefined; }
 	return parsed.accelerator;
 }

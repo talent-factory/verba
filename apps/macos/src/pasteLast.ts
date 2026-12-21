@@ -1,5 +1,6 @@
 import type { ShortcutsConfig } from '@verba/core';
 import { t } from './i18n';
+import type { MenuShortcutBinding } from './menuShortcut';
 
 /**
  * Host ports for "paste last dictation" (VERBA-69). Kept free of
@@ -31,12 +32,24 @@ export interface PasteLastPorts {
 export class PasteLastBinding {
 	private registered: string | null = null;
 	private lastWarned: string | undefined;
+	private lastTaken: string | undefined;
 	private queue: Promise<void> = Promise.resolve();
 
 	constructor(private readonly ports: PasteLastPorts) {}
 
 	apply(config: ShortcutsConfig): Promise<void> {
 		this.queue = this.queue.then(() => this.applyNow(config));
+		return this.queue;
+	}
+
+	/**
+	 * Frees its own accelerator if `config` no longer uses it, without
+	 * registering anything. Run before the menu shortcut applies the same
+	 * config, so a key that moves from `pasteLast` to `openMenu` is free
+	 * by then (both bindings use the same global-shortcut plugin).
+	 */
+	release(config: ShortcutsConfig): Promise<void> {
+		this.queue = this.queue.then(() => this.unregisterUnless(config.pasteLast));
 		return this.queue;
 	}
 
@@ -61,28 +74,53 @@ export class PasteLastBinding {
 	private async applyNow({ pasteLast, pasteLastInvalid }: ShortcutsConfig): Promise<void> {
 		// Warn once per rejected value, not on every tray-driven config change.
 		if (pasteLastInvalid !== undefined && pasteLastInvalid !== this.lastWarned) {
-			this.ports.warn(t('notify.pasteLastInvalid', { value: pasteLastInvalid }));
+			// The default is off when the menu shortcut took Ctrl+Alt+V.
+			this.ports.warn(t(pasteLast === null ? 'notify.pasteLastInvalidOff' : 'notify.pasteLastInvalid', { value: pasteLastInvalid }));
 		}
 		this.lastWarned = pasteLastInvalid;
 
 		if (pasteLast === this.registered) { return; }
-		if (this.registered !== null) {
-			const previous = this.registered;
-			this.registered = null;
-			try {
-				await this.ports.unregister(previous);
-			} catch (err) {
-				console.warn('[Verba] could not unregister the paste-last shortcut:', err);
-			}
-		}
+		await this.unregisterUnless(pasteLast);
 		if (pasteLast !== null) {
 			try {
 				await this.ports.register(pasteLast, () => { void this.press(); });
 				this.registered = pasteLast;
+				this.lastTaken = undefined;
 			} catch (err) {
 				console.error('[Verba] could not register the paste-last shortcut:', err);
-				this.ports.warn(t('notify.pasteLastTaken', { accelerator: pasteLast }));
+				// Once per accelerator: every tray change re-applies the config.
+				if (this.lastTaken !== pasteLast) {
+					this.ports.warn(t('notify.pasteLastTaken', { accelerator: pasteLast }));
+				}
+				this.lastTaken = pasteLast;
 			}
 		}
 	}
+
+	private async unregisterUnless(keep: string | null): Promise<void> {
+		if (this.registered === null || this.registered === keep) { return; }
+		const previous = this.registered;
+		this.registered = null;
+		try {
+			await this.ports.unregister(previous);
+		} catch (err) {
+			console.warn('[Verba] could not unregister the paste-last shortcut:', err);
+		}
+	}
+}
+
+/**
+ * Applies `shortcuts.*` to both bindings, which share the global-shortcut
+ * plugin. A key may move from one to the other in one config change, so
+ * paste-last frees its key first, then the menu applies (its own unregister
+ * before its register), then paste-last registers.
+ */
+export async function applyShortcutBindings(
+	config: ShortcutsConfig,
+	menu: Pick<MenuShortcutBinding, 'apply'>,
+	pasteLast: PasteLastBinding,
+): Promise<void> {
+	await pasteLast.release(config);
+	await menu.apply(config);
+	await pasteLast.apply(config);
 }

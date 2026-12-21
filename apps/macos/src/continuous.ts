@@ -215,6 +215,18 @@ export class ContinuousSession {
 		this.deps.ui.showPreview(previewTail(text));
 	}
 
+	/**
+	 * Session ends (Esc, stop, network): no pending preview comes due, and a
+	 * shown one goes at once — not only when the queue has drained.
+	 */
+	private takeDownPreview(): void {
+		this.preview.cancel();
+		const run = this.run;
+		if (run.previewIndex === null) { return; }
+		run.previewIndex = null;
+		this.deps.ui.clearPreview();
+	}
+
 	/** Takes the shown preview down if it belongs to an utterance up to `upTo`. */
 	private dropPreview(run: Run, upTo: number): void {
 		if (run.previewIndex === null || run.previewIndex > upTo) { return; }
@@ -330,7 +342,7 @@ export class ContinuousSession {
 
 	private async end(kind: 'stop' | 'cancel'): Promise<void> {
 		this.phase = 'ending';
-		this.preview.cancel();
+		this.takeDownPreview();
 		const ended = new Promise<SessionSummary>((resolve) => { this.endWaiter = resolve; });
 		let summary: SessionSummary | null = null;
 		try {
@@ -357,8 +369,8 @@ export class ContinuousSession {
 
 	/** Lets the queued utterances finish, books the stream cost, returns to idle. */
 	private async finish(summary: SessionSummary | null, kind: 'stop' | 'cancel' | null): Promise<void> {
+		this.takeDownPreview();
 		this.phase = 'ending';
-		this.preview.cancel();
 		this.endWaiter = null;
 		const run = this.run;
 		if (summary) { await this.waitForUtterances(run, summary.utterances); }

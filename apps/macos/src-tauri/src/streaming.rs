@@ -293,34 +293,47 @@ impl Segmenter {
 
 /// Decides which live previews (VERBA-71) leave Rust: only changes, never a
 /// text while Secure Input is on (a password field may have focus), and one
-/// empty text to take a shown preview down when Secure Input turns on. An
-/// empty preview after an utterance ended is not sent: the frontend keeps the
-/// last one until that utterance is inserted.
+/// empty text to take a shown preview down when Secure Input turns on or the
+/// words vanished without an utterance (an interim "ähm" Deepgram dropped in
+/// its final). An empty preview because an utterance was just emitted is not
+/// sent: the frontend keeps the last one until that utterance is inserted.
 #[derive(Default)]
 pub(crate) struct PreviewGate {
-    /// The text the frontend got last (empty = none shown).
+    /// The text the frontend got last (empty = none since the last utterance).
     last: String,
+    /// The frontend may still show a preview: also after its utterance ended,
+    /// until it is inserted. Secure Input must take that one down too.
+    shown: bool,
 }
 
 impl PreviewGate {
-    /// The text to emit for `preview`, if any.
-    pub(crate) fn update(&mut self, preview: String, secure_input: bool) -> Option<String> {
+    /// The text to emit for `preview`, if any. `utterance_emitted`: this
+    /// message ended an utterance (its preview leaves with the insertion).
+    pub(crate) fn update(
+        &mut self,
+        preview: String,
+        secure_input: bool,
+        utterance_emitted: bool,
+    ) -> Option<String> {
         if secure_input {
-            if self.last.is_empty() {
-                return None;
-            }
             self.last.clear();
-            return Some(String::new());
+            return std::mem::take(&mut self.shown).then(String::new);
         }
         if preview.is_empty() {
             // Forget it, so the same words said again are shown again.
+            let vanished = !self.last.is_empty() && !utterance_emitted;
             self.last.clear();
+            if vanished {
+                self.shown = false;
+                return Some(String::new());
+            }
             return None;
         }
         if preview == self.last {
             return None;
         }
         self.last = preview.clone();
+        self.shown = true;
         Some(preview)
     }
 }
@@ -567,8 +580,9 @@ pub async fn continuous_start(
         let emit = move |u: Utterance| emit_utterance(&emit_app, id, u);
         let preview_app = task_app.clone();
         let mut gate = PreviewGate::default();
-        let preview = move |index: u32, text: String| {
-            if let Some(text) = gate.update(text, crate::paste::secure_event_input_enabled()) {
+        let preview = move |index: u32, text: String, ended: bool| {
+            if let Some(text) = gate.update(text, crate::paste::secure_event_input_enabled(), ended)
+            {
                 emit_preview(&preview_app, id, index, text);
             }
         };
@@ -736,7 +750,8 @@ fn close_reason(frame: Option<&tokio_tungstenite::tungstenite::protocol::CloseFr
 const STALLED: &str = "Deepgram connection stalled — check your network connection";
 
 /// Runs one session on the two halves of a socket. `emit` gets every finished
-/// utterance, `preview` the utterance in progress (index, text) after every
+/// utterance, `preview` the utterance in progress (index, text, whether this
+/// message emitted an utterance) after every
 /// Deepgram message while the session runs — not during Stop/Cancel (VERBA-71);
 /// `stop_capture` mutes the microphone (called once, when the loop ends).
 /// Generic over the socket so the tests drive it without a network.
@@ -749,7 +764,7 @@ async fn run_session<S, R>(
     stop_capture: impl FnOnce(),
     sample_rate: u32,
     emit: impl Fn(Utterance),
-    mut preview: impl FnMut(u32, String),
+    mut preview: impl FnMut(u32, String, bool),
 ) -> Summary
 where
     S: Sink<Message, Error = WsError> + Unpin,
@@ -786,8 +801,10 @@ where
             }
             msg = stream.next() => match msg {
                 Some(Ok(Message::Text(t))) => {
-                    emit_opt(seg.feed(t.as_str()));
-                    preview(seg.emitted(), seg.preview());
+                    let utterance = seg.feed(t.as_str());
+                    let ended = utterance.is_some();
+                    emit_opt(utterance);
+                    preview(seg.emitted(), seg.preview(), ended);
                 }
                 Some(Ok(Message::Close(frame))) => break Err(close_reason(frame.as_ref())),
                 Some(Ok(_)) => {}
@@ -966,42 +983,88 @@ mod tests {
     #[test]
     fn preview_gate_sends_changes_only() {
         let mut gate = PreviewGate::default();
-        assert_eq!(gate.update(String::new(), false), None, "nothing to show");
-        assert_eq!(gate.update("Hallo".into(), false), Some("Hallo".into()));
-        assert_eq!(gate.update("Hallo".into(), false), None, "unchanged");
         assert_eq!(
-            gate.update("Hallo Welt".into(), false),
+            gate.update(String::new(), false, false),
+            None,
+            "nothing to show"
+        );
+        assert_eq!(
+            gate.update("Hallo".into(), false, false),
+            Some("Hallo".into())
+        );
+        assert_eq!(gate.update("Hallo".into(), false, false), None, "unchanged");
+        assert_eq!(
+            gate.update("Hallo Welt".into(), false, false),
             Some("Hallo Welt".into())
         );
         assert_eq!(
-            gate.update(String::new(), false),
+            gate.update(String::new(), false, true),
             None,
             "after an utterance ended the frontend keeps the preview until it is inserted"
         );
         assert_eq!(
-            gate.update("Hallo Welt".into(), false),
+            gate.update("Hallo Welt".into(), false, false),
             Some("Hallo Welt".into()),
             "the same words of the next utterance are shown again"
         );
     }
 
     #[test]
+    fn preview_gate_takes_down_words_that_vanished_without_an_utterance() {
+        let mut gate = PreviewGate::default();
+        assert_eq!(gate.update("Ähm".into(), false, false), Some("Ähm".into()));
+        assert_eq!(
+            gate.update(String::new(), false, false),
+            Some(String::new()),
+            "Deepgram dropped the interim words in its (empty) final"
+        );
+        assert_eq!(gate.update(String::new(), false, false), None, "only once");
+    }
+
+    #[test]
+    fn secure_input_takes_down_a_preview_kept_after_its_utterance() {
+        let mut gate = PreviewGate::default();
+        assert_eq!(
+            gate.update("Hallo".into(), false, false),
+            Some("Hallo".into())
+        );
+        assert_eq!(
+            gate.update(String::new(), false, true),
+            None,
+            "kept until inserted"
+        );
+        assert_eq!(
+            gate.update(String::new(), true, false),
+            Some(String::new()),
+            "a password field got focus while the utterance is cleaned up"
+        );
+        assert_eq!(gate.update(String::new(), true, false), None, "only once");
+    }
+
+    #[test]
     fn preview_gate_hides_the_text_under_secure_input() {
         let mut gate = PreviewGate::default();
         assert_eq!(
-            gate.update("Kennwort".into(), true),
+            gate.update("Kennwort".into(), true, false),
             None,
             "never a text under Secure Input"
         );
-        assert_eq!(gate.update("Hallo".into(), false), Some("Hallo".into()));
         assert_eq!(
-            gate.update("Hallo du".into(), true),
+            gate.update("Hallo".into(), false, false),
+            Some("Hallo".into())
+        );
+        assert_eq!(
+            gate.update("Hallo du".into(), true, false),
             Some(String::new()),
             "one empty text takes the shown preview down"
         );
-        assert_eq!(gate.update("Hallo du da".into(), true), None, "only once");
         assert_eq!(
-            gate.update("Hallo du da".into(), false),
+            gate.update("Hallo du da".into(), true, false),
+            None,
+            "only once"
+        );
+        assert_eq!(
+            gate.update("Hallo du da".into(), false, false),
             Some("Hallo du da".into())
         );
     }
@@ -1174,6 +1237,15 @@ mod tests {
             detected_language: Some("de".into()),
         };
         assert_eq!(serde_json::to_value(&u).unwrap()["detectedLanguage"], "de");
+        let p = PreviewPayload {
+            session_id: 3,
+            index: 1,
+            text: "Hallo".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({ "sessionId": 3, "index": 1, "text": "Hallo" })
+        );
     }
 
     #[test]
@@ -1289,7 +1361,7 @@ mod tests {
             || stopped.set(true),
             16000,
             |u| emitted.borrow_mut().push(u.text),
-            |_, _| {},
+            |_, _, _| {},
         )
         .await;
         assert!(stopped.get(), "the microphone is muted");
@@ -1337,7 +1409,7 @@ mod tests {
             || {},
             16000,
             |u| emitted.borrow_mut().push(u.text),
-            |i, t| previews.borrow_mut().push((i, t)),
+            |i, t, _| previews.borrow_mut().push((i, t)),
         )
         .await;
         assert_eq!(
@@ -1373,7 +1445,7 @@ mod tests {
             || {},
             16000,
             |u| emitted.borrow_mut().push(u.text),
-            |_, _| {},
+            |_, _, _| {},
         )
         .await;
         assert_eq!(summary.reason, EndReason::Cancelled);
@@ -1401,7 +1473,7 @@ mod tests {
             || {},
             16000,
             |u| emitted.borrow_mut().push(u.text),
-            |_, _| {},
+            |_, _, _| {},
         )
         .await;
         assert_eq!(summary.reason, EndReason::Error);
@@ -1423,7 +1495,7 @@ mod tests {
             || {},
             16000,
             |_| {},
-            |_, _| {},
+            |_, _, _| {},
         )
         .await;
         assert_eq!(summary.reason, EndReason::Error);
@@ -1445,7 +1517,7 @@ mod tests {
             || {},
             16000,
             |_| {},
-            |_, _| {},
+            |_, _, _| {},
         )
         .await;
         assert!(summary.error.unwrap().contains("device lost"));
@@ -1456,8 +1528,17 @@ mod tests {
     async fn a_stalled_send_ends_the_session_instead_of_hanging() {
         let (h, ch, server_rx) = harness();
         h.audio_tx.send(vec![0; 160]).unwrap();
-        let summary =
-            run_session(1, StuckSink, server_rx, ch, || {}, 16000, |_| {}, |_, _| {}).await;
+        let summary = run_session(
+            1,
+            StuckSink,
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |_| {},
+            |_, _, _| {},
+        )
+        .await;
         assert_eq!(summary.error.as_deref(), Some(STALLED));
         drop(h);
     }
@@ -1468,8 +1549,17 @@ mod tests {
         let (reply_tx, reply_rx) = oneshot::channel();
         h.cmd_tx.send(Command::Stop(reply_tx)).unwrap();
         let started = Instant::now();
-        let summary =
-            run_session(1, StuckSink, server_rx, ch, || {}, 16000, |_| {}, |_, _| {}).await;
+        let summary = run_session(
+            1,
+            StuckSink,
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |_| {},
+            |_, _, _| {},
+        )
+        .await;
         assert_eq!(summary.reason, EndReason::Stopped);
         assert!(
             started.elapsed() <= STOP_BUDGET + CANCEL_CLOSE_TIMEOUT,

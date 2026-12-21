@@ -489,7 +489,7 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		s.handlePreview(preview(0, 'Hallo Wel'));
 		s.handlePreview(preview(0, 'Hallo Welt'));
 		sinon.assert.calledOnce(deps.ui.showPreview);
-		await wait(40);
+		await wait(80);
 		sinon.assert.calledTwice(deps.ui.showPreview);
 		sinon.assert.calledWith(deps.ui.showPreview.secondCall, 'Hallo Welt');
 		await s.toggle();
@@ -511,9 +511,35 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		s.handlePreview(preview(0, 'geheim und mehr'));
 		await s.cancel();
 		s.handlePreview(preview(0, 'noch mehr'));
-		await wait(40);
+		await wait(80);
 		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'geheim');
 		sinon.assert.calledWith(deps.ui.flash, HUD_MESSAGES.cancelled);
+	});
+
+	test('Esc takes a shown preview down at once, before the session has ended', async () => {
+		const { deps, invoke, s } = await started();
+		let reply: (v: SessionSummary) => void = () => {};
+		invoke.withArgs('continuous_cancel').callsFake(() => new Promise<SessionSummary>((r) => { reply = r; }));
+		s.handlePreview(preview(0, 'verwerfen'));
+		const cancelling = s.cancel();
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		sinon.assert.notCalled(deps.ui.flash);
+		reply(summary({ reason: 'cancelled' }));
+		await cancelling;
+	});
+
+	test('a session ended by Deepgram takes the shown preview down', async () => {
+		const { deps, s } = await started();
+		s.handlePreview(preview(0, 'weg'));
+		s.handleEnded(summary({ reason: 'error', error: 'closed' }));
+		sinon.assert.calledOnce(deps.ui.clearPreview);
+		await until(() => !s.isActive());
+	});
+
+	test('stop without a shown preview leaves the HUD to the end message', async () => {
+		const { deps, s } = await started();
+		await s.toggle();
+		sinon.assert.notCalled(deps.ui.clearPreview);
 	});
 
 	test('nothing is shown while the session ends', async () => {
@@ -530,7 +556,7 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 	test('the preview goes once its utterance is inserted; a newer one stays', async () => {
 		const { deps, s, pasted } = await started();
 		s.handlePreview(preview(0, 'eins'));
-		await wait(25);
+		await wait(60);
 		s.handlePreview(preview(1, 'zwei'));
 		s.handleUtterance(utterance(0, 'eins'));
 		await until(() => pasted.length === 1);
@@ -548,9 +574,9 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		await until(() => pasted.length === 1);
 		sinon.assert.calledOnce(deps.ui.clearPreview);
 		deps.ui.showPreview.resetHistory();
-		await wait(25);
+		await wait(60);
 		s.handlePreview(preview(0, 'eins (spät)'));
-		await wait(25);
+		await wait(60);
 		sinon.assert.notCalled(deps.ui.showPreview);
 		await s.toggle();
 	});
@@ -561,7 +587,7 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		s.handlePreview(preview(0, 'eins zwei'));
 		s.handleUtterance(utterance(0, 'eins zwei'));
 		await until(() => pasted.length === 1);
-		await wait(25);
+		await wait(60);
 		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'eins');
 		await s.toggle();
 	});
@@ -573,7 +599,7 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		s.handlePreview(preview(0, 'Hallo'));
 		s.handlePreview(preview(0, 'Hallo du'));
 		s.handlePreview(preview(0, ''));
-		await wait(25);
+		await wait(60);
 		sinon.assert.calledOnce(deps.ui.clearPreview);
 		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'Hallo');
 		await s.toggle();
@@ -584,7 +610,7 @@ suite('ContinuousSession live preview (VERBA-71)', () => {
 		s.handlePreview(preview(0, 'Hallo'));
 		deps.livePreview.returns(false);
 		s.handlePreview(preview(0, 'Hallo Welt'));
-		await wait(25);
+		await wait(60);
 		sinon.assert.calledOnceWithExactly(deps.ui.showPreview, 'Hallo');
 		sinon.assert.calledOnce(deps.ui.clearPreview);
 		await s.toggle();

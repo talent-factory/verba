@@ -47,11 +47,18 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('keeps every term when the estimated token budget is exactly met', () => {
-		// Each 5-letter term is estimated at 5 + ceil(5 * 0.8) = 9 tokens.
-		// 53 terms * 9 = 477 <= 480; a 54th would make 486.
-		const terms = Array.from({ length: 54 }, (_, i) => `t${String(i).padStart(4, '0')}`);
+		// Each 6-letter term is estimated at 5 + ceil(6 * 0.8) = 10 tokens.
+		// 48 terms * 10 = 480 === budget; a 49th would make 490.
+		const terms = Array.from({ length: 49 }, (_, i) => letters(i, 6));
 		const result = truncateKeyterms(terms);
-		assert.strictEqual(result.length, 53);
+		assert.deepStrictEqual(result, terms.slice(0, 48));
+	});
+
+	test('the first term that does not fit ends the list, shorter ones after it are not sent', () => {
+		// 47 * 10 = 470 tokens; the 40-letter term (37) does not fit, 'ab' (7) would.
+		const fillers = Array.from({ length: 47 }, (_, i) => letters(i, 6));
+		const result = truncateKeyterms([...fillers, 'x'.repeat(40), 'ab']);
+		assert.deepStrictEqual(result, fillers);
 	});
 
 	test('drops terms once the estimated token budget would be exceeded', () => {
@@ -80,7 +87,9 @@ suite('truncateKeyterms', () => {
 
 	// Measured maxima against the live API (Nova-3, language=multi, VERBA-76):
 	// the most distinct terms of each shape that Deepgram still accepted.
-	// The truncated list must never be longer than what was measured to pass.
+	// The truncated list must stay below what was measured to pass. The terms
+	// only match the measured shapes in length and character class, which is
+	// all the estimate looks at; they check the estimate, not Deepgram's tokenizer.
 	const measured: { name: string; make: (i: number) => string; max: number }[] = [
 		{ name: '3 letters', make: (i) => letters(i, 3), max: 75 },
 		{ name: '5 letters', make: (i) => letters(i, 5), max: 62 },
@@ -96,6 +105,7 @@ suite('truncateKeyterms', () => {
 		test(`never sends more terms than Deepgram accepted: ${name}`, () => {
 			const terms = Array.from({ length: 200 }, (_, i) => make(i));
 			const result = truncateKeyterms(terms);
+			assert.strictEqual(new Set(result).size, result.length, 'terms must be distinct (Deepgram dedupes)');
 			assert.ok(result.length > 0);
 			assert.ok(result.length < max, `${result.length} terms sent, ${max} measured to pass`);
 		});
@@ -131,7 +141,10 @@ suite('estimateKeytermTokens', () => {
 	});
 });
 
-/** A distinct lowercase string of the given length for each index. */
+/**
+ * A distinct lowercase string for each index, padded with 'q' to at least the
+ * given length (longer when the index needs more letters).
+ */
 function letters(index: number, length: number): string {
 	const alphabet = 'abcdefghijklmnopqrstuvwxyz';
 	let out = '';
@@ -140,7 +153,7 @@ function letters(index: number, length: number): string {
 		out = alphabet[(n - 1) % 26] + out;
 		n = Math.floor((n - 1) / 26);
 	}
-	return out.padStart(length, 'q').slice(-length);
+	return out.padStart(length, 'q');
 }
 
 suite('resolveApiKey', () => {

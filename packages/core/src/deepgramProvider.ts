@@ -99,10 +99,11 @@ export type ApiKeyPrompt = () => Promise<string | undefined>;
 
 /**
  * Deepgram's keyterm limit: "Key Terms are limited to 500 tokens per request",
- * counted across all keyterms. A pre-recorded request or a streaming
- * connection over the limit fails with HTTP 400 ("Keyterm limit exceeded. The
- * maximum number of tokens across all keyterms is 500.") — Deepgram does not
- * trim the list itself, so an over-long list costs the whole dictation.
+ * counted across all keyterms. A pre-recorded request over the limit fails with
+ * HTTP 400 ("Keyterm limit exceeded. The maximum number of tokens across all
+ * keyterms is 500."), a streaming connection is refused at the handshake —
+ * Deepgram does not trim the list itself, so an over-long list costs the whole
+ * dictation.
  * Source: https://developers.deepgram.com/docs/keyterm (read 2026-12-21).
  */
 export const DEEPGRAM_KEYTERM_TOKEN_LIMIT = 500;
@@ -129,7 +130,8 @@ export const KEYTERM_TOKEN_BUDGET = 480;
  *   fit, 40-letter: 15); real words and code identifiers cost far less (the
  *   repository's own glossary: 49 terms fit, ~0.35 per character);
  * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
- *   UTF-8 byte (`a.-/@+_#:`: 39 fit);
+ *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7
+ *   letters: 44, like 10 ASCII letters);
  * - `language=multi` costs the most: the same 10-letter list fits 44 times
  *   with `multi`, 58–61 times with `de`/`en`. Deepgram dedupes repeated terms.
  *

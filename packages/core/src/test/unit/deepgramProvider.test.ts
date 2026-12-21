@@ -21,7 +21,7 @@ import {
 	DEEPGRAM_KEYTERM_LIMIT_MARKER,
 	KEYTERM_LIMIT_MESSAGE,
 } from '../../deepgramProvider';
-import { cleanupLanguageHint } from '../../transcription';
+import { cleanupLanguageContext } from '../../transcription';
 
 // Measured against the live API (Nova-3, language=multi, VERBA-82): the
 // first 49 terms of this repository's .verba-glossary.json (in this order)
@@ -934,10 +934,10 @@ suite('mixesLanguages (VERBA-79)', () => {
 	});
 });
 
-suite('cleanupLanguageHint (VERBA-79)', () => {
-	test('passes the detected language, but none for a mixed recording', () => {
-		assert.strictEqual(cleanupLanguageHint({ detectedLanguage: 'de' }), 'de');
-		assert.strictEqual(cleanupLanguageHint({ detectedLanguage: 'de', mixedLanguages: true }), undefined);
-		assert.strictEqual(cleanupLanguageHint({}), undefined);
+suite('cleanupLanguageContext (VERBA-79)', () => {
+	test('passes the detected language, but only as mixedMainLanguage for a mixed recording', () => {
+		assert.deepStrictEqual(cleanupLanguageContext({ detectedLanguage: 'de' }), { detectedLanguage: 'de' });
+		assert.deepStrictEqual(cleanupLanguageContext({ detectedLanguage: 'de', mixedLanguages: true }), { mixedMainLanguage: 'de' });
+		assert.strictEqual(cleanupLanguageContext({}).detectedLanguage, undefined);
 	});
 });

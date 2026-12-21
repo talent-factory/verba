@@ -312,11 +312,7 @@ export async function resolveApiKey(
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
-/**
- * Words per language, in order of precedence on a tie: first the languages as
- * Deepgram lists them, then as spoken. Exactly one listed language stands
- * alone, whatever the word tags say. Malformed input counts as absent.
- */
+/** Words per language, in order of precedence on a tie (see {@link majorityLanguage}). Malformed input counts as absent. */
 function languageWordCounts(languages: unknown, words: unknown): Map<string, number> {
 	const listed: string[] = Array.isArray(languages) ? languages.filter(isNonEmptyString) : [];
 	const counts = new Map(listed.map(language => [language, 0]));
@@ -334,7 +330,8 @@ function languageWordCounts(languages: unknown, words: unknown): Map<string, num
 
 /**
  * The language most words of a recording were spoken in (VERBA-79), from
- * Deepgram's `languages` list and the `language` tags of its `words`. A tie
+ * Deepgram's `languages` list and the `language` tags of its `words`. Exactly
+ * one listed language wins, whatever the word tags say. Otherwise a tie
  * goes to the language listed first, without a list to the one spoken first.
  * Without usable word tags it is the first listed one (Deepgram documents the
  * list as sorted by word count). `undefined` when neither names a language.

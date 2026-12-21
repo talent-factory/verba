@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as https from 'https';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageHint, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
 import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor, PreEditSelection } from './undoManager';
@@ -409,7 +409,7 @@ export function activate(context: vscode.ExtensionContext) {
 					outputLanguage: resolveTemplateOutputLanguage(selectedTemplate?.outputLanguage),
 					contextSnippets,
 					selectedText: capturedSelectedText,
-					detectedLanguage: resolveLanguage(cleanupLanguageHint(transcriptionResult)),
+					detectedLanguage: resolveLanguage(cleanupLanguageContext(transcriptionResult).detectedLanguage),
 				};
 				statusBar.setProcessing();
 				const abortController = new AbortController();

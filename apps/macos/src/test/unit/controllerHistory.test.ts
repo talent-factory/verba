@@ -67,7 +67,7 @@ suite('DictationController history (VERBA-13)', () => {
 		await dictate(new DictationController(deps as unknown as ControllerDeps));
 
 		assert.strictEqual(deps.history.record.firstCall.args[0].detectedLanguage, 'de');
-		assert.deepStrictEqual(deps.cleanup.process.firstCall.args[1], { detectedLanguage: undefined });
+		assert.deepStrictEqual(deps.cleanup.process.firstCall.args[1], { mixedMainLanguage: 'de' });
 	});
 
 	test('a submit on a non-agent surface (Enter skipped) is recorded as pasted (VERBA-58)', async () => {

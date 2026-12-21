@@ -157,7 +157,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 		assert.deepStrictEqual(deps.cleanup.process.args.map((args: unknown[]) => args[1]), [
 			{ detectedLanguage: 'de' },
-			{ detectedLanguage: undefined },
+			{ mixedMainLanguage: 'de' },
 		]);
 		assert.strictEqual(deps.history.record.secondCall.args[0].detectedLanguage, 'de');
 	});

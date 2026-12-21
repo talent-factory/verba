@@ -504,14 +504,18 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
 /// either of which may be absent (VERBA-74).
 ///
 /// The entries are in order of precedence on a tie: first the languages as
-/// Deepgram lists them, then as spoken. Exactly one listed language gets the whole transcript, whatever the word tags say.
-/// Without usable word tags the first listed language (Deepgram sorts the list
-/// by word count), else `detected_language`, gets it. Empty = no language known.
+/// Deepgram lists them, then as spoken. Exactly one listed language gets the
+/// whole transcript, whatever the word tags say. Without usable word tags the
+/// first listed language (Deepgram sorts the list by word count), else
+/// `detected_language`, gets it. Empty = no language known.
 pub(crate) fn language_word_counts(channel: &serde_json::Value) -> Vec<(String, usize)> {
     let non_empty = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let alternative = &channel["alternatives"][0];
-    let transcript_words =
-        alternative["transcript"].as_str().map_or(0, |t| t.split_whitespace().count());
+    // `words` first: a transcript without spaces (Japanese) would count as one word.
+    let transcript_words = match alternative["words"].as_array() {
+        Some(words) if !words.is_empty() => words.len(),
+        _ => alternative["transcript"].as_str().map_or(0, |t| t.split_whitespace().count()),
+    };
 
     let mut counts: Vec<(String, usize)> = Vec::new();
     for language in alternative["languages"].as_array().into_iter().flatten().filter_map(non_empty) {
@@ -922,7 +926,7 @@ mod tests {
     #[test]
     fn language_word_counts_mirror_core_detected_language_of() {
         let detected_language_of = |channel: &serde_json::Value| majority_language(&language_word_counts(channel));
-        // Same cases as core's `detectedLanguageOf` suite (VERBA-74, VERBA-79); keep in step by hand.
+        // Same cases as core's `detectedLanguageOf` suite plus the ties of `majorityLanguage`; keep in step by hand.
         let single = json!({ "alternatives": [{ "languages": ["de"] }], "detected_language": "fr" });
         assert_eq!(detected_language_of(&single), Some("de".to_string()));
 
@@ -962,6 +966,12 @@ mod tests {
             "languages": ["de"], "words": [{ "language": "en" }, { "language": "de" }]
         }] });
         assert_eq!(detected_language_of(&languages_win), Some("de".to_string()));
+        assert_eq!(language_word_counts(&languages_win).len(), 1, "stray word tags do not make it mixed");
+
+        let listed_twice = json!({ "alternatives": [{
+            "languages": ["de", "de"], "words": [{ "language": "en" }, { "language": "en" }]
+        }] });
+        assert_eq!(language_word_counts(&listed_twice), vec![("de".to_string(), 2)]);
 
         let malformed = json!({ "alternatives": [{ "languages": "en", "words": "x" }] });
         assert_eq!(detected_language_of(&malformed), None);

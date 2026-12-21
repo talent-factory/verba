@@ -1,4 +1,4 @@
-import { cleanupLanguageHint, DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupProviderKind, type CleanupService } from '@verba/core';
+import { cleanupLanguageContext, DEFAULT_ACTIVATION, NoSpeechError, type ActivationMode, type CleanupProviderKind, type CleanupService } from '@verba/core';
 import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
@@ -764,7 +764,7 @@ export class DictationController {
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
 					text = await this.withCleanupTimeout((signal) =>
-						this.deps.cleanup.process(transcript, { detectedLanguage: cleanupLanguageHint(transcription) }, signal, cleanupMeta, progress.report)
+						this.deps.cleanup.process(transcript, cleanupLanguageContext(transcription), signal, cleanupMeta, progress.report)
 					);
 					// Only the simplified local cleanup ran (VERBA-15): say so, every
 					// time, so a weaker result is never mistaken for Claude's.

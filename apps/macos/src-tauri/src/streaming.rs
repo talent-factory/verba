@@ -1250,6 +1250,20 @@ mod tests {
         assert_eq!(u.detected_language.as_deref(), Some("de"), "not the last result's language");
         assert!(u.mixed_languages);
 
+        // Counted by words, not by results or by who spoke first.
+        seg.feed(&result("Okay, thanks.", json!(["en"])));
+        seg.feed(&result("Dann verschieben wir das Deployment auf morgen.", json!(["de"])));
+        assert_eq!(seg.flush().unwrap().detected_language.as_deref(), Some("de"));
+
+        // A transcript without spaces counts by its word list.
+        let words = |language: &str, n: usize| vec![json!({ "language": language }); n];
+        let ja = json!({ "type": "Results", "is_final": true, "channel": { "alternatives": [{
+            "transcript": "今日は会議があります", "languages": ["ja"], "words": words("ja", 6)
+        }] } });
+        seg.feed(&ja.to_string());
+        seg.feed(&result("Okay, thank you.", json!(["en"])));
+        assert_eq!(seg.flush().unwrap().detected_language.as_deref(), Some("ja"));
+
         // Nothing carries over, neither after a flush nor after Esc.
         seg.feed(&result("Hallo zusammen, wie geht es euch?", json!(["de"])));
         seg.discard();
@@ -1425,9 +1439,10 @@ mod tests {
             index: 1,
             text: "x".into(),
             detected_language: Some("de".into()),
-            mixed_languages: false,
+            mixed_languages: true,
         };
         assert_eq!(serde_json::to_value(&u).unwrap()["detectedLanguage"], "de");
+        assert_eq!(serde_json::to_value(&u).unwrap()["mixedLanguages"], true);
         let p = PreviewPayload {
             session_id: 3,
             index: 1,

@@ -311,7 +311,8 @@
   "pasteLast.needsAccessibility": "Verba needs the Accessibility permission to paste (System Settings → Privacy & Security → Accessibility).",
   "pasteLast.modifiersHeld": "Not pasted: the shortcut keys were still held. Release them and try again.",
   "pasteLast.secureInput": "Not pasted: Secure Input is on (e.g. a password field).",
-  "pasteLast.verbaFrontmost": "A Verba window is in front – the text is on the clipboard. Switch to the target app and press ⌘V.",
+  "pasteLast.verbaFrontmost": "Not pasted: a Verba window is in front. Switch to the target app and try again.",
+  "pasteLast.focusChanged": "Not pasted: focus moved while a menu was open. Try again.",
   "pasteLast.internalError": "internal error",
   "pasteLast.failed": "Paste failed: {error}"
 }

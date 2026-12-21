@@ -13,8 +13,10 @@
 //! Order of the checks: an empty history is a notice; without Accessibility
 //! nothing is pasted; the shortcut's own modifiers (still held at key down)
 //! must be released first, or the target app would see ⌃⌥⌘V; under Secure
-//! Event Input (a password field) nothing is pasted and the clipboard is left
-//! alone, unlike a dictation, whose fresh text is left there to paste by hand.
+//! Event Input (a password field) or with a Verba window in front nothing is
+//! pasted and the clipboard is left alone. Unlike a dictation, whose fresh
+//! text is left on the clipboard when a paste is blocked, a late block here
+//! restores the user's clipboard: the text is in the history anyway.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -45,10 +47,12 @@ pub enum PasteLastOutcome {
     ModifiersHeld,
     /// Secure Event Input is on: nothing pasted, clipboard untouched.
     SecureInput,
-    /// The paste was blocked after the clipboard was written (Secure Input
-    /// came on, a menu was open, focus moved, Verba in front): the text is on
-    /// the clipboard.
-    OnClipboard,
+    /// A Verba window is in front: nothing pasted, clipboard untouched.
+    VerbaFrontmost,
+    /// The paste was blocked late (Secure Input came on, a menu was open and
+    /// focus moved, a Verba window came to the front): nothing pasted, the
+    /// previous clipboard text restored — the text is in the history anyway.
+    Blocked,
     /// The history could not be read or the paste failed.
     Failed,
     /// A paste of the last dictation is already running.
@@ -62,6 +66,9 @@ pub(crate) trait PasteLastPorts {
     /// Waits (bounded) until no modifier key is held; `false` on timeout.
     fn wait_for_modifiers_released(&mut self) -> bool;
     fn secure_input(&mut self) -> bool;
+    fn verba_frontmost(&mut self) -> bool;
+    /// The dictation paste; on any outcome but `Pasted` the previous
+    /// clipboard text is restored (unlike a dictation's, this text is not lost).
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String>;
     fn notify(&mut self, body: &str);
 }
@@ -100,20 +107,21 @@ pub(crate) fn paste_last(ports: &mut impl PasteLastPorts) -> PasteLastOutcome {
         ports.notify(&tr("pasteLast.secureInput"));
         return PasteLastOutcome::SecureInput;
     }
+    // E.g. the history or cost window has focus: ⌘V would land there.
+    if ports.verba_frontmost() {
+        ports.notify(&tr("pasteLast.verbaFrontmost"));
+        return PasteLastOutcome::VerbaFrontmost;
+    }
     match ports.paste(&text) {
         Ok(PasteOutcome::Pasted) => PasteLastOutcome::Pasted,
-        Ok(PasteOutcome::SecureInput) => {
-            ports.notify(&tr("history.notifySecureInput"));
-            PasteLastOutcome::OnClipboard
-        }
-        Ok(PasteOutcome::FocusChanged) => {
-            ports.notify(&tr("history.notifyFocusChanged"));
-            PasteLastOutcome::OnClipboard
-        }
-        // E.g. the history or cost window has focus: focus never changed.
-        Ok(PasteOutcome::VerbaFrontmost) => {
-            ports.notify(&tr("pasteLast.verbaFrontmost"));
-            PasteLastOutcome::OnClipboard
+        Ok(blocked) => {
+            let key = match blocked {
+                PasteOutcome::SecureInput => "pasteLast.secureInput",
+                PasteOutcome::VerbaFrontmost => "pasteLast.verbaFrontmost",
+                _ => "pasteLast.focusChanged",
+            };
+            ports.notify(&tr(key));
+            PasteLastOutcome::Blocked
         }
         Err(e) => {
             eprintln!("[Verba] paste last: paste failed: {e}");
@@ -173,8 +181,22 @@ impl PasteLastPorts for NativePasteLast<'_> {
     fn secure_input(&mut self) -> bool {
         crate::paste::secure_event_input_enabled()
     }
+    fn verba_frontmost(&mut self) -> bool {
+        crate::focus::verba_is_frontmost()
+    }
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String> {
-        crate::paste::paste_text_blocking(text)
+        let previous = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let outcome = crate::paste::paste_text_blocking(text)?;
+        if outcome != PasteOutcome::Pasted {
+            // paste.rs leaves a fresh dictation on the clipboard when blocked;
+            // this text is in the history, so the user's clipboard wins.
+            if let Some(prev) = previous {
+                if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(prev)) {
+                    eprintln!("[Verba] paste last: could not restore the clipboard: {e}");
+                }
+            }
+        }
+        Ok(outcome)
     }
     fn notify(&mut self, body: &str) {
         if let Err(e) = self.app.notification().builder().title("Verba").body(body).show() {
@@ -223,6 +245,7 @@ mod tests {
         accessibility: bool,
         released: bool,
         secure: bool,
+        verba_front: bool,
         paste_result: Option<PasteOutcome>,
         calls: Vec<String>,
     }
@@ -243,6 +266,10 @@ mod tests {
         fn secure_input(&mut self) -> bool {
             self.calls.push("secure".into());
             self.secure
+        }
+        fn verba_frontmost(&mut self) -> bool {
+            self.calls.push("verba".into());
+            self.verba_front
         }
         fn paste(&mut self, text: &str) -> Result<PasteOutcome, String> {
             self.calls.push(format!("paste:{text}"));
@@ -292,7 +319,7 @@ mod tests {
     fn pastes_the_cleaned_text_after_all_checks() {
         let mut f = ready("Hallo Welt.");
         assert_eq!(paste_last(&mut f), PasteLastOutcome::Pasted);
-        assert_eq!(f.calls, vec!["read", "ax", "mods", "secure", "paste:Hallo Welt."]);
+        assert_eq!(f.calls, vec!["read", "ax", "mods", "secure", "verba", "paste:Hallo Welt."]);
     }
 
     #[test]
@@ -351,15 +378,24 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_blocked_late_leaves_the_text_on_the_clipboard() {
+    fn a_verba_window_in_front_blocks_the_paste_without_touching_the_clipboard() {
+        let mut f = ready("x");
+        f.verba_front = true;
+        assert_eq!(paste_last(&mut f), PasteLastOutcome::VerbaFrontmost);
+        assert_eq!(f.calls.last().unwrap(), &format!("notify:{}", tr("pasteLast.verbaFrontmost")));
+        assert!(!pasted(&f));
+    }
+
+    #[test]
+    fn a_paste_blocked_late_is_reported_as_not_pasted() {
         for (outcome, key) in [
-            (PasteOutcome::SecureInput, "history.notifySecureInput"),
-            (PasteOutcome::FocusChanged, "history.notifyFocusChanged"),
+            (PasteOutcome::SecureInput, "pasteLast.secureInput"),
+            (PasteOutcome::FocusChanged, "pasteLast.focusChanged"),
             (PasteOutcome::VerbaFrontmost, "pasteLast.verbaFrontmost"),
         ] {
             let mut f = ready("x");
             f.paste_result = Some(outcome);
-            assert_eq!(paste_last(&mut f), PasteLastOutcome::OnClipboard);
+            assert_eq!(paste_last(&mut f), PasteLastOutcome::Blocked);
             assert_eq!(f.calls.last().unwrap(), &format!("notify:{}", tr(key)));
         }
     }
@@ -372,6 +408,7 @@ mod tests {
             fn has_accessibility(&mut self) -> bool { true }
             fn wait_for_modifiers_released(&mut self) -> bool { true }
             fn secure_input(&mut self) -> bool { false }
+            fn verba_frontmost(&mut self) -> bool { false }
             fn paste(&mut self, _: &str) -> Result<PasteOutcome, String> { Err("Paste failed: no event source".into()) }
             fn notify(&mut self, body: &str) { self.0.notify(body) }
         }
@@ -392,7 +429,7 @@ mod tests {
 
     #[test]
     fn outcomes_serialize_kebab_case() {
-        assert_eq!(serde_json::to_string(&PasteLastOutcome::OnClipboard).unwrap(), "\"on-clipboard\"");
+        assert_eq!(serde_json::to_string(&PasteLastOutcome::VerbaFrontmost).unwrap(), "\"verba-frontmost\"");
         assert_eq!(serde_json::to_string(&PasteLastOutcome::NeedsAccessibility).unwrap(), "\"needs-accessibility\"");
     }
 }

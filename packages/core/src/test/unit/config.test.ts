@@ -410,6 +410,17 @@ suite('shortcuts.pasteLast (VERBA-69)', () => {
 		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+M'));
 	});
 
+	test('the menu\'s modifier-only combination plus a key is rejected', () => {
+		const s = resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Cmd+V' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+Cmd+V'));
+		// An extra modifier makes the menu combination unclean: allowed.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Shift+Cmd+V' } }).shortcuts.pasteLast, 'Control+Alt+Shift+Command+V');
+		// The default Ctrl+Alt+V does not hold Command: it stays on.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘' } }).shortcuts.pasteLast, 'Control+Alt+V');
+		// ⌃⌥ alone is no valid menu combination, so it never blocks Ctrl+Alt+V.
+	});
+
 	test('a menu shortcut on Ctrl+Alt+V switches the default off', () => {
 		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+V' } }).shortcuts;
 		assert.strictEqual(s.pasteLast, null);

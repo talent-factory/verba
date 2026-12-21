@@ -83,7 +83,7 @@ Changing a setting in the tray menu writes it straight to `~/.config/verba/confi
 Press **⌃ Control + ⌥ Option + V** (or pick **Letztes Diktat einfügen** in the tray menu) to paste your last dictation again into the frontmost app — the cleaned text of the newest history entry, through the same clipboard paste as a dictation (your previous clipboard content is restored afterwards).
 
 - **Nothing happens while a dictation runs** (recording, transcribing, cleaning, or a continuous dictation): the shortcut is ignored.
-- **A notice instead of a paste** when the history is switched off (`history.enabled: false`), the history is empty, Verba lacks the Accessibility permission, or Secure Input is on (a password field, Terminal's *Secure Keyboard Entry*). Under Secure Input the clipboard is not touched either.
+- **A notice instead of a paste** when the history is switched off (`history.enabled: false`), the history is empty, Verba lacks the Accessibility permission, Secure Input is on (a password field, Terminal's *Secure Keyboard Entry*), or a Verba window (history, costs, …) is in front. The clipboard is not touched then; if the paste is blocked later (focus moved while a menu was open), your previous clipboard text is restored.
 - **Release the keys:** Verba waits up to 1.5 s for Control and Option to be released before it pastes, so the app never receives ⌃⌥⌘V. Keys still held after that → a notice, nothing pasted.
 - **Change or switch it off** with `shortcuts.pasteLast` in `~/.config/verba/config.json` — another classic shortcut (`"Ctrl+Shift+V"`, `"Cmd+Alt+V"`) or `null`. If the shortcut cannot be registered (already taken by another app), Verba shows a warning. See [Configuration](configuration.md).
 

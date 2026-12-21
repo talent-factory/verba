@@ -230,14 +230,21 @@ function isOff(raw: unknown): boolean {
 /**
  * Resolves `shortcuts.pasteLast` (VERBA-69). Only a classic shortcut: a
  * modifier-only combination would need the event tap (`openMenu` owns that
- * path); the menu shortcut's accelerator and the continuous-dictation hotkey
- * are taken by Verba itself.
+ * path); the menu shortcut's accelerator, its modifier-only combination plus
+ * a key, and the continuous-dictation hotkey are taken by Verba itself.
  */
 function parsePasteLastShortcut(raw: unknown, openMenu: MenuShortcut | null): string | undefined {
 	const parsed = typeof raw === 'string' ? parseMenuShortcut(raw) : undefined;
 	if (parsed?.kind !== 'accelerator') { return undefined; }
 	if (parsed.accelerator === CONTINUOUS_HOTKEY_ACCELERATOR) { return undefined; }
 	if (openMenu?.kind === 'accelerator' && openMenu.accelerator === parsed.accelerator) { return undefined; }
+	// A modifier-only menu combination plus a key: the global shortcut may hide
+	// the key from the event tap, so the release would also open the menu.
+	if (openMenu?.kind === 'modifiers') {
+		const names = parsed.accelerator.split('+').slice(0, -1);
+		const menuNames = openMenu.modifiers.map((m) => ACCELERATOR_NAMES[m]);
+		if (names.length === menuNames.length && menuNames.every((n) => names.includes(n))) { return undefined; }
+	}
 	return parsed.accelerator;
 }
 

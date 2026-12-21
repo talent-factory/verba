@@ -311,7 +311,8 @@
   "pasteLast.needsAccessibility": "Verba braucht die Bedienungshilfen-Berechtigung, um einzufügen (Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen).",
   "pasteLast.modifiersHeld": "Nicht eingefügt: Die Kürzel-Tasten waren noch gedrückt. Tasten loslassen und erneut versuchen.",
   "pasteLast.secureInput": "Nicht eingefügt: Secure Input ist aktiv (z. B. ein Passwortfeld).",
-  "pasteLast.verbaFrontmost": "Ein Verba-Fenster ist vorne – Text liegt in der Zwischenablage. Zur Ziel-App wechseln und ⌘V drücken.",
+  "pasteLast.verbaFrontmost": "Nicht eingefügt: Ein Verba-Fenster ist vorne. Zur Ziel-App wechseln und erneut versuchen.",
+  "pasteLast.focusChanged": "Nicht eingefügt: Der Fokus hat gewechselt, während ein Menü offen war. Erneut versuchen.",
   "pasteLast.internalError": "interner Fehler",
   "pasteLast.failed": "Einfügen fehlgeschlagen: {error}"
 }

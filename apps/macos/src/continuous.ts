@@ -64,8 +64,12 @@ export interface ContinuousDeps {
 	liveApiKey(signal: AbortSignal): Promise<string>;
 	/** Deepgram refused this key: forget it (unless replaced meanwhile); returns the message to show. */
 	rejectApiKey(usedKey: string): Promise<string>;
-	/** Glossary terms, already truncated for Deepgram's `keyterm`. */
-	keyterms(): string[];
+	/**
+	 * Glossary terms, already truncated for Deepgram's `keyterm`, and the
+	 * shorter list the handshake is retried with once if Deepgram rejects them
+	 * as over its limit (VERBA-82; `null` = no retry).
+	 */
+	keyterms(): { keyterms: string[]; fallback: string[] | null };
 	/** Deepgram `language` (`multi` or a code). */
 	language(): string;
 	/** The same cleanup as a single dictation, so the provider choice applies here too. */
@@ -301,9 +305,11 @@ export class ContinuousSession {
 				this.abortStart();
 				return;
 			}
+			const { keyterms, fallback } = this.deps.keyterms();
 			const id = await this.deps.invoke<number>('continuous_start', {
 				apiKey,
-				keyterms: this.deps.keyterms(),
+				keyterms,
+				fallbackKeyterms: fallback,
 				language: this.deps.language(),
 			});
 			run.id = id;

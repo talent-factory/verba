@@ -3,7 +3,7 @@ import * as sinon from 'sinon';
 
 import { buildCleanupPrompt } from '../../cleanupService';
 import { resolveConfig } from '../../config';
-import { truncateKeyterms } from '../../deepgramProvider';
+import { fallbackKeyterms, truncateKeyterms } from '../../deepgramProvider';
 import { isSafeGlossaryTerm, MAX_GLOSSARY_TERM_LENGTH, mergeGlossary, parseGlossaryEntries, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, toGlossaryTerm } from '../../glossary';
 import { buildLocalCleanupMessages } from '../../localCleanup';
 
@@ -210,6 +210,8 @@ suite('unsafe glossary terms (VERBA-85)', () => {
 		// The hosts hand this same list to Deepgram (`truncateKeyterms`), the
 		// whisper.cpp initial prompt and the cleanup (Claude and local).
 		assert.deepStrictEqual(truncateKeyterms(glossary), ['Verba', 'Deepgram']);
+		// VERBA-82's retry list is a prefix of the same filtered keyterms.
+		assert.ok(fallbackKeyterms(truncateKeyterms(glossary)).every(t => glossary.includes(t)));
 		const { systemPrompt } = buildCleanupPrompt('text', undefined, glossary);
 		const local = buildLocalCleanupMessages('text', undefined, glossary).map(m => m.content).join('\n');
 		for (const text of [systemPrompt, local]) {

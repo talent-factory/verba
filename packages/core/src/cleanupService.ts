@@ -60,8 +60,10 @@ const VOICE_COMMANDS_INSTRUCTION = `Erkenne gesprochene Sprachbefehle fuer Forma
 Befehle: "Neuer Absatz"/"New paragraph" → Absatzumbruch, "Neue Zeile"/"New line" → Zeilenumbruch, "Punkt"/"Period" → ., "Komma"/"Comma" → ,, "Doppelpunkt"/"Colon" → :, "Semikolon"/"Semicolon" → ;, "Fragezeichen"/"Question mark" → ?, "Ausrufezeichen"/"Exclamation mark" → !, "Aufzaehlung"/"Bullet point" → Aufzaehlungspunkt (- ), "Nummer eins/zwei/drei"/"Number one/two/three" → Nummerierung (1. /2. /3. ).`;
 
 /** Keeps a dictation that switches languages mixed (VERBA-77). Left out when a
- *  template fixes the output language; a template or a spoken instruction that
- *  asks for a translation (Transform Selection) still wins. */
+ *  template fixes the output language; a template prompt that asks for a
+ *  translation still wins ("the instructions below" = the template prompt on the
+ *  framing path). Transform Selection translates because its template tells the
+ *  model to apply the spoken instruction (eval guard `mixed-transform-translate`). */
 const MIXED_LANGUAGE_INSTRUCTION = 'Do not translate. Each sentence stays in the language it was spoken in, also when German and English (or other languages) are mixed, unless the instructions below explicitly ask for a translation or a specific output language.';
 
 const TEMPLATE_FRAMING = `The user message contains a raw speech transcript wrapped in <transcript> tags. Process it according to the following instructions and return ONLY the processed result — no commentary, no explanation, no preamble.

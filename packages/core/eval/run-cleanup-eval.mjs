@@ -26,7 +26,7 @@ const CLAUDE_MODEL = 'claude-haiku-4-5-20251001';
 function promptFor(c) {
 	const tpl = c.template ? DEFAULT_TEMPLATES.find(t => t.name === c.template) : undefined;
 	if (c.template && !tpl) throw new Error(`unknown template ${c.template}`);
-	// Production hosts pass the language the transcriber detected; mirror that
+	// Production hosts pass the detected (or fixed cleanup) language; mirror that
 	// (case id prefix `en-` = English, everything else German). `"language": null`
 	// = no detected language, as for a recording Deepgram tags with two languages.
 	const detectedLanguage = 'language' in c ? (c.language ?? undefined) : (c.id.startsWith('en-') ? 'en' : 'de');

@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 
 import {
+	buildLocalCleanupMessages,
 	cleanupProviderKind,
 	fetchOllamaTransport,
 	isOllamaCloudModel,
@@ -77,7 +78,7 @@ suite('local cleanup helpers', () => {
 });
 
 suite('LocalCleanupService', () => {
-	test('sends core\'s cleanup prompt to /api/chat without thinking, deterministic', async () => {
+	test('sends the local cleanup messages to /api/chat without thinking, deterministic', async () => {
 		const transport = new FakeTransport(() => chat('Das Meeting ist morgen.'));
 		const service = new LocalCleanupService(transport, 'qwen3:4b-instruct');
 		service.setGlossary(['Verba']);
@@ -92,8 +93,16 @@ suite('LocalCleanupService', () => {
 		assert.strictEqual(body.stream, false);
 		assert.strictEqual(body.think, false);
 		assert.strictEqual(body.options.temperature, 0);
-		const expected = buildCleanupPrompt('Ähm das Meeting ist morgen', context, ['Verba'], []);
-		assert.deepStrictEqual(body.messages, [
+		assert.deepStrictEqual(body.messages, buildLocalCleanupMessages('Ähm das Meeting ist morgen', context, ['Verba'], []));
+	});
+
+	test('a template gets exactly core\'s shared cleanup prompt', async () => {
+		const transport = new FakeTransport(() => chat('fix(timer): resume after pause'));
+		const service = new LocalCleanupService(transport);
+		const context = { templatePrompt: 'Commit', detectedLanguage: 'en' as LanguageCode };
+		await service.process('fix timer', context);
+		const expected = buildCleanupPrompt('fix timer', context, [], []);
+		assert.deepStrictEqual(transport.posts[0].body.messages, [
 			{ role: 'system', content: expected.systemPrompt },
 			{ role: 'user', content: expected.userMessage },
 		]);
@@ -217,6 +226,101 @@ suite('LocalCleanupService', () => {
 			() => new LocalCleanupService(new FakeTransport(() => ({ status: 500, body: 'boom' }))).preload(),
 			/HTTP 500/,
 		);
+	});
+});
+
+suite('buildLocalCleanupMessages (VERBA-80)', () => {
+	const shared = (input: string, context: Parameters<typeof buildCleanupPrompt>[1], glossary: string[] = []) => {
+		const p = buildCleanupPrompt(input, context, glossary, []);
+		return [{ role: 'system', content: p.systemPrompt }, { role: 'user', content: p.userMessage }];
+	};
+
+	test('a plain cleanup gets mixed-language example turns, then the transcript with a clean-only reminder', () => {
+		const input = 'Der Build ist grün. We should ship it.';
+		const context = { detectedLanguage: 'de' as LanguageCode };
+		const prompt = buildCleanupPrompt(input, context, [], []);
+		const messages = buildLocalCleanupMessages(input, context);
+
+		assert.deepStrictEqual(messages[0], { role: 'system', content: prompt.systemPrompt });
+		const examples = messages.slice(1, -1);
+		assert.ok(examples.length >= 2 && examples.length % 2 === 0);
+		examples.forEach((m, i) => assert.strictEqual(m.role, i % 2 === 0 ? 'user' : 'assistant'));
+		assert.ok(examples.filter(m => m.role === 'user').every(m => /^<transcript>\n[\s\S]+\n<\/transcript>$/.test(m.content)));
+		const last = messages[messages.length - 1];
+		assert.strictEqual(last.role, 'user');
+		assert.ok(last.content.startsWith(prompt.userMessage));
+		assert.match(last.content, /do not translate/i);
+	});
+
+	test('every example answer keeps both languages of its transcript (the examples must not teach translating)', () => {
+		const messages = buildLocalCleanupMessages('Hallo', undefined);
+		const examples = messages.slice(1, -1);
+		const german = /\b(der|die|das|wir|du|ist|sind|nach|dort)\b/i;
+		const english = /\b(the|is|we|my|you|that|there)\b/i;
+		for (let i = 0; i < examples.length; i += 2) {
+			const [transcript, answer] = [examples[i].content, examples[i + 1].content];
+			assert.ok(german.test(transcript) && english.test(transcript), `example ${i / 2} is not mixed: ${transcript}`);
+			const kept = answer.split(/(?<=[.?!])\s+/);
+			assert.ok(kept.some(x => german.test(x) && !english.test(x)) && kept.some(x => english.test(x) && !german.test(x)), `example ${i / 2} lost a language: ${answer}`);
+			for (const sentence of kept) { assert.ok(transcript.includes(sentence.replace(/[.?!]$/, '').split(' ').slice(-3).join(' ')), `"${sentence}" is not from its transcript`); }
+		}
+	});
+
+	test('no context at all is a plain cleanup (examples are sent)', () => {
+		assert.ok(buildLocalCleanupMessages('Hallo', undefined).some(m => m.role === 'assistant'));
+	});
+
+	test('the bundled Freitext template gets the examples', () => {
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})));
+		assert.strictEqual(context.plainCleanup, true);
+		assert.ok(buildLocalCleanupMessages('Hallo', context).some(m => m.role === 'assistant'));
+	});
+
+	test('a custom Freitext prompt gets only the shared prompt (it may ask for a translation the examples would contradict)', () => {
+		const config = resolveConfig(new ObjectConfigProvider({ templates: [{ name: 'Freitext', prompt: 'Translate the dictation into English.' }] }));
+		const context = cleanupContextFor(config);
+		assert.strictEqual(context.plainCleanup, true);
+		assert.deepStrictEqual(buildLocalCleanupMessages('Hallo', context), shared('Hallo', context));
+	});
+
+	test('a main language other than German or English gets only the shared prompt (no de/en examples)', () => {
+		for (const lang of ['fr', 'es', 'it']) {
+			const context = { detectedLanguage: lang as LanguageCode };
+			assert.deepStrictEqual(buildLocalCleanupMessages('Bonjour', context), shared('Bonjour', context), lang);
+		}
+		const bundled = cleanupContextFor(resolveConfig(new ObjectConfigProvider({ language: 'fr' })));
+		assert.ok(!buildLocalCleanupMessages('Bonjour', bundled).some(m => m.role === 'assistant'));
+	});
+
+	test('a plain cleanup with a glossary adds the misheard-term hint to the system prompt only', () => {
+		const context = { detectedLanguage: 'en' as LanguageCode };
+		const prompt = buildCleanupPrompt('the cooper netties cluster', context, ['Kubernetes'], []);
+		const messages = buildLocalCleanupMessages('the cooper netties cluster', context, ['Kubernetes']);
+		assert.ok(messages[0].content.startsWith(prompt.systemPrompt));
+		const hint = messages[0].content.slice(prompt.systemPrompt.length);
+		assert.match(hint, /misheard.*terms listed above/);
+		assert.doesNotMatch(hint, /Kubernetes/, 'the term list stays in the shared prompt only (once)');
+		assert.doesNotMatch(buildLocalCleanupMessages('x', context)[0].content, /misheard/);
+	});
+
+	test('templates, a fixed output language and a selection get exactly the shared prompt (no examples)', () => {
+		const de = 'de' as LanguageCode;
+		const en = 'en' as LanguageCode;
+		const cases: Parameters<typeof buildCleanupPrompt>[1][] = [
+			{ templatePrompt: 'Commit', detectedLanguage: en },
+			{ templatePrompt: 'Freitext prompt', plainCleanup: true, outputLanguage: en },
+			{ outputLanguage: en },
+			{ selectedText: 'Der Server startet nicht.', detectedLanguage: de },
+			{ templatePrompt: 'Transform', selectedText: 'Text', detectedLanguage: de },
+		];
+		for (const context of cases) {
+			assert.deepStrictEqual(buildLocalCleanupMessages('Hallo', context, ['Verba']), shared('Hallo', context, ['Verba']), JSON.stringify(context));
+		}
+	});
+
+	test('an invalid outputLanguage does not count as fixed (the shared prompt ignores it, too)', () => {
+		const context = { outputLanguage: 'english' as unknown as LanguageCode };
+		assert.ok(buildLocalCleanupMessages('Hallo', context).some(m => m.role === 'assistant'));
 	});
 });
 

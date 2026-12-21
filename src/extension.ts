@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as https from 'https';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
 import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor, PreEditSelection } from './undoManager';
@@ -205,9 +205,10 @@ export function activate(context: vscode.ExtensionContext) {
 		if (currentGlossary.length > 0) {
 			console.log(`[Verba] Glossary loaded: ${currentGlossary.length} terms`);
 		}
-		if (currentGlossary.length > 80) {
+		const sent = currentGlossary.length > 0 ? truncateKeyterms(currentGlossary).length : 0;
+		if (sent < currentGlossary.length) {
 			vscode.window.showWarningMessage(
-				`Verba: Glossary has ${currentGlossary.length} terms (recommended limit: ~80). Excess terms may be ignored by Whisper.`
+				`Verba: Deepgram's keyterm limit takes only the first ${sent} of ${currentGlossary.length} glossary terms; the rest still guide the cleanup. Put the terms Deepgram must hear first or mark them important.`
 			);
 		}
 	}

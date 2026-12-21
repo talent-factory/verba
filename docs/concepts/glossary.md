@@ -16,7 +16,7 @@ Product names, technical jargon, and abbreviations often get mangled by speech-t
 | VS Code | `verba.glossary` setting in `settings.json` | `.verba-glossary.json` at the workspace root (merged with the global list) |
 | macOS | `glossary` array in `~/.config/verba/config.json` | — |
 
-See [VS Code Configuration](../vscode/configuration.md#glossary-dictionary) and [macOS Configuration](../macos/configuration.md) for the exact schema and examples. Keep the combined glossary to roughly 80 terms or fewer — beyond that, Deepgram's keyterm limit means excess terms may be silently dropped.
+See [VS Code Configuration](../vscode/configuration.md#glossary-dictionary) and [macOS Configuration](../macos/configuration.md) for the exact schema and examples. Deepgram accepts at most 500 tokens of keyterms per request and rejects a longer list, so Verba sends only the terms that fit and drops the rest from the end (the log says how many: `Glossary truncated: 26/190 terms sent as keyterms`). How many fit depends on the terms: each costs about 5 tokens plus its text, so roughly 50–60 short terms (`AWS`, `Verba`), 30–40 of ten characters, about 25 long code identifiers (`applyGlossary`, `TranscriptionService`) or 12 of forty characters. Punctuation, umlauts and emoji cost more per character. The cleanup is not limited this way: it always sees the whole glossary. Put the terms Deepgram must hear first, or mark them [important](#important-terms).
 
 ### Important terms
 

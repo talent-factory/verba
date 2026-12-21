@@ -112,8 +112,9 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
 
 ## Examples
 
-The flows below were run against the server the macOS app starts, with short
-test recordings. The results are abridged.
+The tool calls behind each flow were run against the server the macOS app
+starts, with short test recordings; the prompts show how you might ask an agent
+for them. The results are abridged.
 
 !!! note "The server does not record"
     `verba-mcp` only transcribes **audio files that already exist**. It has no
@@ -216,9 +217,20 @@ and `project` (from the repository's `.verba-glossary.json`). Passing the same
 cleanup. In the test, the same recording came back as:
 
 ```text
-without projectRoot, cleanup false: Der Fehler liegt in Apply Glossery im Cleanup Service.
-with projectRoot:                   Der Fehler liegt in applyGlossary im CleanupService.
+without projectRoot, raw: Der Fehler liegt in Apply Glossery im Cleanup Service.
+                          Bitte mit Deepgram Nova 3 testen.
+with projectRoot, raw:    Der Fehler liegt in applyGlossary im CleanupService.
+                          Bitte mit DeepCram Nova 3 testen.
+with projectRoot, text:   // Error in applyGlossary in CleanupService. Test with
+                          Deepgram Nova-3.        (template "Code Comment")
 ```
+
+Deepgram only gets the first terms that fit its limit, project terms before
+global ones: here 32 of 204 (`mcp.log`:
+`Glossary truncated: 32/204 terms sent as keyterms`), so the global term
+"Deepgram" was left out and misheard; the cleanup, which sees the whole
+glossary, fixed it. Mark the terms that must survive with `"important": true`
+([important terms](concepts/glossary.md#important-terms)); they are sent first.
 
 ### Find an earlier dictation
 

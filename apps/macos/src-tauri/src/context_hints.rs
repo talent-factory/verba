@@ -448,9 +448,16 @@ fn repo_terms(root: &str) -> Vec<String> {
             return Vec::new();
         }
     };
-    let Ok(top) = top.canonicalize() else {
+    // `core.worktree` in the repo's config could point the top level anywhere
+    // (`$HOME`): only a top level that holds its own `.git` (directory, or
+    // file in a linked worktree) and contains the pane's directory counts.
+    let (Ok(top), Ok(pane)) = (top.canonicalize(), PathBuf::from(root).canonicalize()) else {
         return Vec::new();
     };
+    if !pane.starts_with(&top) || std::fs::symlink_metadata(top.join(".git")).is_err() {
+        eprintln!("[Verba] context hints: the pane repo's work tree is outside the pane directory; repo skipped");
+        return Vec::new();
+    }
     let results = [
         // Untracked files only: `--modified` compares tracked content and may
         // run a clean filter (`filter.<driver>.clean`) named by the repo.
@@ -892,6 +899,24 @@ mod tests {
         assert!(terms.contains(&"committed_top_level".to_string()), "{terms:?}");
         assert!(terms.contains(&"untracked_in_sub".to_string()), "{terms:?}");
         assert!(!terms.contains(&"outside_secret_name".to_string()), "a symlink out of the repo is not read: {terms:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_repo_config_work_tree_outside_the_repo_is_refused() {
+        let base = std::env::temp_dir().join(format!("verba-ctx-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(base.join("home_file.rs"), "fn home_only_name() {}\n").unwrap();
+        let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&repo).args(args)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+        run(&["init", "-q"]);
+        // The work tree points at the parent (think `$HOME`), which contains the pane.
+        run(&["config", "core.worktree", base.to_str().unwrap()]);
+        let root = repo.to_str().unwrap();
+        assert!(repo_terms(root).is_empty());
+        assert!(!repo_cache().lock().unwrap().contains_key(root));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -31,11 +31,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # No step here uses git with the token (the upload uses `gh` with GH_TOKEN);
+          # keep it out of .git/config for npm ci, the build scripts and vsce.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tools/vsce/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -46,7 +53,14 @@ jobs:
           npm run test:unit
 
       - name: Package VSIX
-        run: npx @vscode/vsce package --allow-missing-repository
+        # The script installs the pinned vsce from tools/vsce (exact version, own
+        # lockfile with hashes) and runs it, so the release never fetches a fresh
+        # vsce from npm. tools/vsce is outside the root workspace on purpose: the
+        # root `npm ci` (also on the macOS signing runner) does not install it.
+        # That install uses --ignore-scripts: `vsce package` does not sign, so
+        # @vscode/vsce-sign's postinstall (which can download outside the lockfile)
+        # never needs to run.
+        run: npm run package:vsix
 
       - name: Upload VSIX to GitHub Release
         env:

@@ -62,7 +62,7 @@ just mcp-compile
 claude mcp add verba -- node /path/to/verba/packages/mcp/dist/cli.js
 ```
 
-Full guide: [MCP Server](docs/mcp-server.md)
+Full guide: [MCP Server](docs/mcp-server.md) — with the macOS app's quick start, worked examples (voice memo → ticket, meeting summary, project glossary, history search) and troubleshooting in [Examples](docs/mcp-server.md#examples).
 
 ## Features
 

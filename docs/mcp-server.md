@@ -110,6 +110,137 @@ launch, because macOS forgets its Keychain permission on every rebuild. Requirem
   names the offending path. A program running as you that can write into
   `Verba.app` remains out of reach of these checks.
 
+## Examples
+
+The flows below were run against the server the macOS app starts, with short
+test recordings. The results are abridged.
+
+!!! note "The server does not record"
+    `verba-mcp` only transcribes **audio files that already exist**. It has no
+    microphone access of its own. To dictate live into Claude Code or any other
+    agent, use the macOS app (hotkey or push-to-talk): it pastes the cleaned
+    text into the frontmost window.
+
+### Quick start with the macOS app
+
+1. Add to `~/.config/verba/config.json` (`mcp.exposeHistory` only if the
+   agent may read your past dictations, see [History](#history-opt-in)):
+
+    ```json
+    {
+      "mcp": {
+        "autoStart": true,
+        "exposeHistory": true
+      }
+    }
+    ```
+
+2. Restart Verba (tray menu → "Quit Verba" / "Verba beenden", then open it
+   again). The server now
+   listens on `127.0.0.1:7311`; `mcp.log` shows
+   `verba-mcp started on 127.0.0.1:7311` and `history tools enabled`.
+
+3. Register it with Claude Code for all your projects:
+
+    ```bash
+    claude mcp add --transport http --scope user verba http://127.0.0.1:7311/mcp \
+      --header "Authorization: Bearer $(cat ~/.config/verba/mcp-token)"
+    ```
+
+4. Check it: `claude mcp list` shows
+   `verba: http://127.0.0.1:7311/mcp (HTTP) - ✔ Connected`; inside Claude Code,
+   `/mcp` lists `verba` with its tools (`verba_list_history` and
+   `verba_search_history` only with `mcp.exposeHistory: true`).
+
+### Voice memo to ticket
+
+Record the bug report with any recorder and save it, e.g. as
+`~/Desktop/bug-report.wav`.
+
+> Transcribe ~/Desktop/bug-report.wav with Verba and create a ticket from it.
+
+The agent calls `verba_transcribe` with `path` (and a `template` if you name
+one; otherwise the active template from `config.json`). The cleanup removes
+filler words and applies your own corrections:
+
+```text
+rawTranscript: Bitte ein Ticket anlegen. Der Export als CSV bricht bei leeren
+               Feldern ab. Nein, warte, bei Feldern mit Semikolon Priorität hoch.
+text:          Bitte ein Ticket anlegen. Der Export als CSV bricht bei Feldern
+               mit Semikolon ab. Priorität hoch.
+```
+
+The agent then writes the ticket from `text` with its own tools.
+
+### Summarise a meeting recording
+
+> Transcribe ~/Desktop/sync.wav with Verba, template Markdown, language multi,
+> and list the decisions and owners.
+
+`language: "multi"` lets Deepgram detect the language; `template: "Markdown"`
+structures the text before the agent summarises it:
+
+```text
+rawTranscript: Quicksync. We decided to ship the release on Friday. Anna owns
+               the changelog.
+text:          # Quicksync
+
+               We decided to ship the release on Friday. Anna owns the changelog.
+```
+
+- **Cost:** each call bills your Deepgram key per audio minute (Nova-3
+  pre-recorded, about $0.0043/min as of 2026-03) plus the Claude cleanup
+  tokens. A one-hour meeting costs roughly $0.26 for the transcription alone.
+  The server does not track costs.
+- **Mixed languages:** in a test, a recording that switched from English to
+  German returned only the German part with `multi` and only the English part
+  with `en`. Check `rawTranscript` against the recording's length, and split
+  such recordings by language.
+
+### Raw transcript without cleanup
+
+> Transcribe ~/Desktop/note.wav with Verba, without cleanup.
+
+With `cleanup: false` no text goes to Claude (no Anthropic cost); `text` equals
+`rawTranscript` and `cleaned` is `false`. Useful when the agent should work on
+the exact wording, or for a quote.
+
+### Use the project glossary
+
+> Read the Verba glossary for this project, then transcribe ~/Desktop/review.wav
+> with projectRoot set to this repository.
+
+`verba_get_glossary` with `projectRoot` returns `global` (from `config.json`)
+and `project` (from the repository's `.verba-glossary.json`). Passing the same
+`projectRoot` to `verba_transcribe` sends those terms to Deepgram and the
+cleanup. In the test, the same recording came back as:
+
+```text
+without projectRoot, cleanup false: Der Fehler liegt in Apply Glossery im Cleanup Service.
+with projectRoot:                   Der Fehler liegt in applyGlossary im CleanupService.
+```
+
+### Find an earlier dictation
+
+Needs `mcp.exposeHistory: true` (and an app restart after setting it).
+
+> Search my Verba history for "Semikolon" and show me the cleaned text.
+
+The agent calls `verba_search_history` (`query`, taken literally) and gets
+`entries` with `createdAt`, `rawTranscript`, `cleanedText`, `templateName`,
+`targetAppName` and `delivery`; an empty match is `{"entries": []}`.
+`verba_list_history` (`limit`, `offset`) returns the newest dictations the
+same way.
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| `claude mcp list` shows `✘ Failed to connect — Server rejected the configured Authorization header (HTTP 401)` | The token in Claude Code's config is not the one in `~/.config/verba/mcp-token` (e.g. after `verba-mcp rotate-token`). Register the server again: `claude mcp remove verba --scope user`, then the `claude mcp add` command from the quick start. Adding a name that already exists fails with `MCP server verba already exists`. |
+| No server on port 7311 | Look at `~/Library/Logs/ch.talent-factory.verba/mcp.log`. Without a `verba-mcp started on …` line after the last launch, check `mcp.autoStart` in `config.json` and restart the app; a line ending in `(verba-mcp not started)` names the reason (bundle incomplete, Node version, file permissions). |
+| Port already in use | A standalone server stops with `port 7311 on 127.0.0.1 is already in use (is another verba-mcp running?)` (exit code 3). The app retries 5 times, 2 s apart, then logs `port 7311 is still in use after 5 retries (is a standalone verba-mcp running?); not restarting`. Stop the other process (`lsof -nP -iTCP:7311 -sTCP:LISTEN` shows it) and restart the app, or set another `mcp.port` and register that URL. |
+| History tools missing in `/mcp` | `mcp.exposeHistory` is read at server start: set it and restart the app. `mcp.log` then shows `history tools enabled`. |
+
 ## API keys
 
 The server only ever **reads** keys; it never stores or deletes them (core

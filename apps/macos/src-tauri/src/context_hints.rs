@@ -190,13 +190,18 @@ pub(crate) fn word_is_secretish(word: &str) -> bool {
     }
     word.match_indices(['=', ':']).any(|(at, _)| {
         let has_value = word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric());
-        // The name is the run of name characters right before the separator.
-        let before = word[..at].trim_end_matches(['"', '\'']);
-        let start = before
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .map_or(0, |i| i + 1);
-        has_value && is_secret_name(&before[start..])
+        has_value && is_secret_name(name_before(word, at))
     })
+}
+
+/// The name assigned at the separator at byte `at` of `word`: the run of
+/// name characters right before it (closing quotes skipped).
+fn name_before(word: &str, at: usize) -> &str {
+    let before = word[..at].trim_end_matches(['"', '\'']);
+    let start = before
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .map_or(0, |i| i + 1);
+    &before[start..]
 }
 
 /// Whether `word` on its own introduces a secret as the next word, without
@@ -228,10 +233,12 @@ fn is_separator(word: &str) -> bool {
 /// "hunter_two"`, `API_KEY = value`) or introduces its value directly
 /// (`--password value`, `Bearer value`, see [`introduces_a_value`]), the name
 /// goes as well. A secret name followed by a word without any `:` / `=`
-/// (tables, logs, `export` listings: `DB_PASSWORD | value`, a tab, quotes)
-/// stays a term, but the next word does not (VERBA-73, fail-closed); a secret
-/// name in that value position (a header row of names) is dropped and hands
-/// on to the word after it.
+/// (key/value rows in tables, logs, `export` listings: `DB_PASSWORD | value`,
+/// a tab, quotes) stays a term, but the next word does not (VERBA-73,
+/// fail-closed); a secret name in that value position (`DB_PASSWORD API_KEY
+/// value`) is dropped and hands on to the word after it. Not covered: a
+/// value in another row than its name (column tables with a header row) and
+/// the second word of a value with spaces.
 fn safe_words(text: &str) -> Vec<&str> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut out = Vec::new();
@@ -240,20 +247,30 @@ fn safe_words(text: &str) -> Vec<&str> {
     let mut value_position = false;
     while i < words.len() {
         let word = words[i];
-        let introduces = !word.contains([':', '=']) && introduces_a_value(word);
-        if introduces || names_a_secret(word) {
-            let value_inline = word
-                .find([':', '='])
-                .is_some_and(|at| word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric()));
+        // What the end of the word says about the next one: the part after
+        // the last `:` / `=` (the whole word without one) may introduce a
+        // value (`Authorization:Bearer`) or name a secret (`env:DB_PASSWORD`);
+        // a word ending in a separator assigns to the name before it
+        // (`"password":`, `url=x&password=`).
+        let last_sep = word.rfind([':', '=']);
+        let last = last_sep.map_or(word, |at| &word[at + 1..]);
+        let ends_assigned = last_sep.is_some_and(|at| {
+            !last.chars().any(|c| c.is_ascii_alphanumeric()) && is_secret_name(name_before(word, at))
+        });
+        let introduces = introduces_a_value(last);
+        let names_last = is_secret_name(last);
+        // `API_KEY=value` in one word: the word goes, the next one stays.
+        let value_inline = last_sep.is_some() && !ends_assigned && !introduces && !names_last && names_a_secret(word);
+        if ends_assigned || introduces || names_last || value_inline {
             // Separator words (`|`, `=`, quotes) between the name and its value.
             let mut j = i + 1;
-            let mut assigned = word.contains([':', '=']);
+            let mut assigned = ends_assigned || introduces;
             while j < words.len() && is_separator(words[j]) {
                 assigned |= words[j].contains([':', '=']);
                 j += 1;
             }
-            let assigned = introduces || assigned || (j < words.len() && words[j].starts_with([':', '=']));
-            if !assigned && !value_position && !word_is_secretish(word) {
+            let assigned = assigned || (j < words.len() && words[j].starts_with([':', '=']));
+            if !assigned && !value_inline && !value_position && !word_is_secretish(word) {
                 out.push(word);
             }
             if value_inline || j >= words.len() {
@@ -281,17 +298,17 @@ fn safe_words(text: &str) -> Vec<&str> {
 }
 
 /// Dotfiles that hold credentials.
-const SECRET_DOTFILES: &[&str] = &[".envrc", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".dockercfg"];
+const SECRET_DOTFILES: &[&str] = &[".envrc", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".dockercfg", ".htpasswd"];
 /// Extensions of key, certificate and keystore files.
-const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"];
+const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"];
 /// File-name stems of SSH private keys (prefix: `id_rsa`, `id_rsa.old`).
 const SSH_KEY_STEMS: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 
 /// Whether a file name (lower case) looks like it holds secrets: `.env`,
-/// `.env.*`, `*.env`, a credentials dotfile, a key/certificate file, an SSH
+/// `.env.*` / `.env-*` / `.env_*`, `*.env`, a credentials dotfile, a key/certificate file, an SSH
 /// private key, or a file named `credentials`, `secrets` or `client_secret*`.
 fn is_secret_file_name(name: &str) -> bool {
-    if name.starts_with(".env.") || name.ends_with(".env") || SECRET_DOTFILES.contains(&name) {
+    if [".env.", ".env-", ".env_"].iter().any(|p| name.starts_with(p)) || name.ends_with(".env") || SECRET_DOTFILES.contains(&name) {
         return true;
     }
     if name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && SECRET_EXTENSIONS.contains(&ext)) {
@@ -305,15 +322,15 @@ fn is_secret_file_name(name: &str) -> bool {
 
 /// Whether a window title or document path names a file that looks like it
 /// holds secrets (see [`is_secret_file_name`]): each part of it (split at
-/// whitespace, path separators, quotes and the separators editors put into
-/// titles) is checked as a file name. Fail-closed: a false positive only
+/// whitespace, path separators, quotes, `:` (`.env:12`, `file://`) and the
+/// separators editors put into titles) is checked as a file name. Fail-closed: a false positive only
 /// costs the hints of that window. A terminal whose title does not name the
 /// file (`zsh` after `cat .env`) is not caught here; [`safe_words`] filters
 /// its text.
 pub(crate) fn looks_like_secret_file(title_or_path: &str) -> bool {
     title_or_path
-        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '|' | '—' | '–' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | ',' | ';' | '●' | '•'))
-        .map(|part| part.trim_end_matches(':').to_ascii_lowercase())
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '|' | '—' | '–' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | ',' | ';' | '●' | '•'))
+        .map(str::to_ascii_lowercase)
         .any(|name| !name.is_empty() && is_secret_file_name(&name))
 }
 
@@ -839,6 +856,11 @@ mod tests {
             // A header row of names: each name hands on to the next.
             "DB_PASSWORD API_KEY hunterTwo user_name fooBar",
             "| DB_PASSWORD | API_KEY | hunterTwo | user_name | fooBar |",
+            // The name (or `Bearer`) at the end of a word with a separator.
+            "curl -H \"Authorization:Bearer hunterTwo\" user_name fooBar",
+            "{\"user\":\"bob\",\"password\": \"hunterTwo\"} user_name fooBar",
+            "url=x&password= hunterTwo user_name fooBar",
+            "env:DB_PASSWORD hunterTwo user_name fooBar",
         ] {
             let ids = extract_identifiers(text, 10);
             assert!(!ids.iter().any(|t| t == "hunterTwo" || t == "hunter_two"), "{text:?} -> {ids:?}");
@@ -868,6 +890,15 @@ mod tests {
             "cat ~/.pgpass",
             "store.p12",
             "release.keystore",
+            // Editors and terminals put `:line` after the name.
+            "nvim .env:12",
+            "~/proj/.env:5 - hx",
+            "server.pem:3",
+            ".env.local:1",
+            "AuthKey_ABC123.p8 — Downloads",
+            ".htpasswd",
+            ".env-local",
+            ".env_prod",
         ] {
             assert!(looks_like_secret_file(title), "{title:?}");
         }

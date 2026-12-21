@@ -5,6 +5,9 @@ import {
 	DeepgramProvider,
 	INVALID_DEEPGRAM_API_KEY_MESSAGE,
 	truncateKeyterms,
+	estimateKeytermTokens,
+	KEYTERM_TOKEN_BUDGET,
+	DEEPGRAM_KEYTERM_TOKEN_LIMIT,
 	resolveApiKey,
 	API_KEY_STORAGE_KEY,
 } from '../../deepgramProvider';
@@ -33,34 +36,126 @@ suite('truncateKeyterms', () => {
 	});
 
 	test('keeps every term when the estimated token budget is exactly met', () => {
-		// Each 9-char term ("aaaaaaa:2") is estimated at ceil(9/3) = 3 tokens.
-		// 66 terms * 3 tokens = 198 <= 200, so all 66 should survive.
-		const terms = Array.from({ length: 66 }, () => 'aaaaaaa');
+		// Each 6-letter term goes out as "aaaaaa:2": 5 + ceil(7 * 0.8) + 1 = 12 tokens.
+		// 40 terms * 12 = 480 === budget; a 41st would make 492.
+		const terms = Array.from({ length: 41 }, (_, i) => letters(i, 6));
 		const result = truncateKeyterms(terms);
-		assert.strictEqual(result.length, 66);
+		assert.deepStrictEqual(result, terms.slice(0, 40).map(sent));
+	});
+
+	test('the first term that does not fit ends the list, shorter ones after it are not sent', () => {
+		// 39 * 12 = 468 tokens; the 40-letter term (39) does not fit, 'ab' (9) would.
+		const fillers = Array.from({ length: 39 }, (_, i) => letters(i, 6));
+		const result = truncateKeyterms([...fillers, 'x'.repeat(40), 'ab']);
+		assert.deepStrictEqual(result, fillers.map(sent));
 	});
 
 	test('drops terms once the estimated token budget would be exceeded', () => {
-		const terms = Array.from({ length: 100 }, (_, i) => `term${i}`);
+		const terms = Array.from({ length: 150 }, (_, i) => `term${i}`);
 		const result = truncateKeyterms(terms);
 		assert.ok(result.length < terms.length);
 	});
 
-	test('keeps a single term exactly at the per-term budget boundary', () => {
-		// kt = term + ":2" (600 chars) → estimated = ceil(600/3) = 200 === MAX_TOKENS.
-		const term = 'x'.repeat(598);
-		const result = truncateKeyterms([term]);
-		assert.deepStrictEqual(result, [`${term}:2`]);
+	test('keeps a single term exactly at the budget boundary', () => {
+		// 591 letters + ":2" → 5 + ceil(592 * 0.8) + 1 = 480; one letter more → 481.
+		const term = 'x'.repeat(591);
+		assert.strictEqual(estimateKeytermTokens(sent(term)), KEYTERM_TOKEN_BUDGET);
+		assert.deepStrictEqual(truncateKeyterms([term]), [sent(term)]);
 	});
 
 	test('drops a single term whose own estimated cost alone exceeds the budget', () => {
-		// kt = term + ":2" (601 chars) → estimated = ceil(601/3) = 201 > MAX_TOKENS,
-		// so even the very first term never gets added.
-		const term = 'x'.repeat(599);
-		const result = truncateKeyterms([term]);
-		assert.deepStrictEqual(result, []);
+		const term = 'x'.repeat(592);
+		assert.strictEqual(estimateKeytermTokens(sent(term)), KEYTERM_TOKEN_BUDGET + 1);
+		assert.deepStrictEqual(truncateKeyterms([term]), []);
+	});
+
+	test('budget stays below Deepgram\'s documented limit of 500 tokens', () => {
+		assert.strictEqual(DEEPGRAM_KEYTERM_TOKEN_LIMIT, 500);
+		assert.ok(KEYTERM_TOKEN_BUDGET < DEEPGRAM_KEYTERM_TOKEN_LIMIT);
+	});
+
+	// Measured maxima against the live API (Nova-3, language=multi, VERBA-76):
+	// the most distinct terms of each shape that Deepgram still accepted.
+	// Measured without the ":2" suffix this release appends; the suffix only adds
+	// tokens and is part of the estimate.
+	// The truncated list must stay below what was measured to pass. The terms
+	// only match the measured shapes in length and character class, which is
+	// all the estimate looks at; they check the estimate, not Deepgram's tokenizer.
+	const measured: { name: string; make: (i: number) => string; max: number }[] = [
+		{ name: '3 letters', make: (i) => letters(i, 3), max: 75 },
+		{ name: '5 letters', make: (i) => letters(i, 5), max: 62 },
+		{ name: '10 letters', make: (i) => letters(i, 10), max: 44 },
+		{ name: '20 letters', make: (i) => letters(i, 20), max: 27 },
+		{ name: '40 letters', make: (i) => letters(i, 40), max: 15 },
+		{ name: '10 uppercase letters', make: (i) => letters(i, 10).toUpperCase(), max: 47 },
+		{ name: '40 uppercase letters', make: (i) => letters(i, 40).toUpperCase(), max: 17 },
+		{ name: 'SCREAMING_SNAKE of 40', make: (i) => `${letters(i, 8)}_${'q'.repeat(9)}_${'q'.repeat(10)}_${'q'.repeat(10)}`.toUpperCase(), max: 16 },
+		{ name: '10 digits', make: (i) => String(1_000_000_000 + i), max: 55 },
+		{ name: '40 digits', make: (i) => `${'1'.repeat(30)}${String(1_000_000_000 + i)}`, max: 23 },
+		{ name: 'punctuation (1 letter + 8)', make: (i) => `${letters(i, 1)}.-/@+_#:`, max: 39 },
+		{ name: 'punctuation (1 letter + 30)', make: (i) => `${letters(i, 1)}${'.-/@+_#:~!'.repeat(3)}`, max: 15 },
+		{ name: 'emoji (2 letters + 4 bytes)', make: (i) => `${letters(i, 2)}😀`, max: 52 },
+		{ name: 'umlauts (7 letters + 3 umlauts)', make: (i) => `äöü${letters(i, 7)}`, max: 44 },
+	];
+	for (const { name, make, max } of measured) {
+		test(`never sends more terms than Deepgram accepted: ${name}`, () => {
+			const terms = Array.from({ length: 200 }, (_, i) => make(i));
+			const result = truncateKeyterms(terms);
+			assert.strictEqual(new Set(result).size, result.length, 'terms must be distinct (Deepgram dedupes)');
+			assert.ok(result.length > 0);
+			assert.ok(result.length < max, `${result.length} terms sent, ${max} measured to pass`);
+		});
+	}
+
+	test('a glossary of 100 short acronyms no longer exceeds the limit (VERBA-76)', () => {
+		// The old estimate (ceil(length / 3), budget 200) sent all of these; Deepgram
+		// answered 400 "Keyterm limit exceeded" and the whole dictation failed.
+		const acronyms = Array.from({ length: 100 }, (_, i) => letters(i, 3).toUpperCase());
+		const result = truncateKeyterms(acronyms);
+		assert.ok(result.length < 75, `${result.length} terms sent, at most 75 three-letter terms fit`);
 	});
 });
+
+suite('estimateKeytermTokens', () => {
+	test('5 per term, 0.8 per ASCII letter or digit, rounded up', () => {
+		assert.strictEqual(estimateKeytermTokens('a'), 6);
+		assert.strictEqual(estimateKeytermTokens('Verba'), 9);
+		assert.strictEqual(estimateKeytermTokens('Kubernetes'), 13);
+		assert.strictEqual(estimateKeytermTokens('1000000000'), 13);
+	});
+
+	test('punctuation and spaces cost one token per byte', () => {
+		assert.strictEqual(estimateKeytermTokens('Nova-3'), 5 + 4 + 1);
+		assert.strictEqual(estimateKeytermTokens('@verba/core'), 5 + 8 + 2);
+		assert.strictEqual(estimateKeytermTokens('Claude Code'), 5 + 8 + 1);
+	});
+
+	test('non-ASCII text costs one token per UTF-8 byte', () => {
+		assert.strictEqual(estimateKeytermTokens('ä'), 5 + 2);
+		assert.strictEqual(estimateKeytermTokens('漢'), 5 + 3);
+		assert.strictEqual(estimateKeytermTokens('😀'), 5 + 4);
+	});
+});
+
+/** A glossary term as `truncateKeyterms` formats it for Deepgram. */
+function sent(term: string): string {
+	return `${term}:2`;
+}
+
+/**
+ * A distinct lowercase string for each index, padded with 'q' to at least the
+ * given length (longer when the index needs more letters).
+ */
+function letters(index: number, length: number): string {
+	const alphabet = 'abcdefghijklmnopqrstuvwxyz';
+	let out = '';
+	let n = index + 1;
+	while (n > 0) {
+		out = alphabet[(n - 1) % 26] + out;
+		n = Math.floor((n - 1) / 26);
+	}
+	return out.padStart(length, 'q');
+}
 
 suite('resolveApiKey', () => {
 	test('returns the stored key without prompting', async () => {

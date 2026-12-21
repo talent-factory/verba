@@ -66,9 +66,77 @@ function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
 export type ApiKeyPrompt = () => Promise<string | undefined>;
 
 /**
- * Truncates glossary terms to fit within Deepgram's 500-token keyterm budget.
- * Each keyterm is formatted as `term:2` (boost weight). Token count is estimated
- * using character length (BPE ≈ 1 token per 3 characters), with a safety margin.
+ * Deepgram's keyterm limit: "Key Terms are limited to 500 tokens per request",
+ * counted across all keyterms. A pre-recorded request over the limit fails with
+ * HTTP 400 ("Keyterm limit exceeded. The maximum number of tokens across all
+ * keyterms is 500."), a streaming connection is refused at the handshake —
+ * Deepgram does not trim the list itself, so an over-long list costs the whole
+ * dictation.
+ * Source: https://developers.deepgram.com/docs/keyterm (read 2026-12-21).
+ */
+export const DEEPGRAM_KEYTERM_TOKEN_LIMIT = 500;
+
+/**
+ * The budget `truncateKeyterms` fills: below the hard limit, because the
+ * per-term estimate is fitted to measurements, not to Deepgram's (unpublished)
+ * tokenizer.
+ */
+export const KEYTERM_TOKEN_BUDGET = 480;
+
+/**
+ * Upper estimate of the tokens one keyterm costs against
+ * {@link DEEPGRAM_KEYTERM_TOKEN_LIMIT}.
+ *
+ * Deepgram does not publish its tokenizer, so the formula is fitted to
+ * measurements against the live pre-recorded API (Nova-3, VERBA-76,
+ * 2026-12-21), by finding the largest list of distinct terms that still
+ * returns 200:
+ *
+ * - every term has a fixed cost of about 4–5 tokens before its text
+ *   (3-letter terms: at most 75 fit, 5-letter: 62, 10-letter: 44);
+ * - random ASCII letters cost about 0.73 tokens per character (20-letter: 27
+ *   fit, 40-letter: 15), uppercase no more (10: 47, 40: 17,
+ *   `SCREAMING_SNAKE` of 40: 16), digits less (10: 55, 40: 23); real words and code identifiers cost far less (the
+ *   repository's own glossary: 49 terms fit, ~0.35 per character);
+ * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
+ *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7
+ *   letters: 44, like 10 ASCII letters);
+ * - `language=multi` costs the most: the same 10-letter list fits 44 times
+ *   with `multi`, 58–61 times with `de`/`en`. Deepgram dedupes repeated terms.
+ *
+ * Hence 5 tokens per term, 0.8 per ASCII letter or digit, 1 per other UTF-8
+ * byte — at or above every measured case. A per-character estimate cannot tell
+ * a code identifier from a random string, so it overestimates real glossaries;
+ * underestimating would turn the request into a 400.
+ */
+export function estimateKeytermTokens(term: string): number {
+	let alphanumeric = 0;
+	let otherBytes = 0;
+	for (const char of term) {
+		if (/[A-Za-z0-9]/.test(char)) {
+			alphanumeric++;
+		} else {
+			otherBytes += utf8Length(char);
+		}
+	}
+	return 5 + Math.ceil(alphanumeric * 0.8) + otherBytes;
+}
+
+/** UTF-8 byte length of one code point (TextEncoder-free, so it runs everywhere core runs). */
+function utf8Length(char: string): number {
+	const codePoint = char.codePointAt(0) ?? 0;
+	if (codePoint < 0x80) { return 1; }
+	if (codePoint < 0x800) { return 2; }
+	if (codePoint < 0x10000) { return 3; }
+	return 4;
+}
+
+/**
+ * Truncates glossary terms to fit Deepgram's keyterm token limit
+ * ({@link KEYTERM_TOKEN_BUDGET}, estimated by {@link estimateKeytermTokens}).
+ * Each keyterm is formatted as `term:2`; the suffix is sent, so it counts too.
+ * Terms are kept in the given order: the first one that no longer fits ends
+ * the list.
  *
  * Exported as a standalone, SDK/DOM-free function so any Deepgram-backed
  * provider (this class, or a native reimplementation like the macOS app's
@@ -76,15 +144,13 @@ export type ApiKeyPrompt = () => Promise<string | undefined>;
  * maintaining a hand-copied duplicate that can silently drift.
  */
 export function truncateKeyterms(glossary: string[]): string[] {
-	const MAX_TOKENS = 200; // Very conservative — Deepgram's BPE tokenizer counts significantly more than char/3 estimate; hard limit is 500
 	const keyterms: string[] = [];
 	let tokenCount = 0;
 
 	for (const term of glossary) {
 		const kt = `${term}:2`;
-		// BPE tokenizers produce roughly 1 token per 3 characters (conservative)
-		const estimated = Math.max(1, Math.ceil(kt.length / 3));
-		if (tokenCount + estimated > MAX_TOKENS) {
+		const estimated = estimateKeytermTokens(kt);
+		if (tokenCount + estimated > KEYTERM_TOKEN_BUDGET) {
 			break;
 		}
 		keyterms.push(kt);
@@ -93,7 +159,7 @@ export function truncateKeyterms(glossary: string[]): string[] {
 
 	if (keyterms.length < glossary.length) {
 		console.log(
-			`[Verba] Glossary truncated: ${keyterms.length}/${glossary.length} terms sent as keyterms (${tokenCount} estimated tokens, limit ${MAX_TOKENS})`
+			`[Verba] Glossary truncated: ${keyterms.length}/${glossary.length} terms sent as keyterms (${tokenCount} estimated tokens, budget ${KEYTERM_TOKEN_BUDGET})`
 		);
 	}
 

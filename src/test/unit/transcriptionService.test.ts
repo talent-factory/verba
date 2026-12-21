@@ -300,8 +300,7 @@ suite('TranscriptionService', () => {
 			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Hello'));
 			sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
 
-			// Generate 200 terms like "term0:2" (7 chars → ceil(7/3)=3 tokens). Budget 200 → ~66 fit.
-			// But "term100:2"=9 chars→3 tokens, so expect truncation well below 200.
+			// "term0:2" is estimated at 11 tokens, "term10:2" at 12. Budget 480 → 40 fit.
 			const bigGlossary = Array.from({ length: 200 }, (_, i) => `term${i}`);
 			await service.process('/tmp/test.wav', bigGlossary);
 

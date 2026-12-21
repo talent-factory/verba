@@ -8,8 +8,8 @@ import { DEFAULT_LOCAL_CLEANUP_MODEL, isLanguageCode } from './config';
  * in `packages/core/eval/` (19/24 vs. Claude's 24/24), so hosts must say in
  * their UI that only the simplified local cleanup is active. VERBA-80 adds
  * worked examples for a plain cleanup ({@link buildLocalCleanupMessages}), so a
- * mixed German/English dictation stays mixed: 28/32 vs. 21/31 with the shared
- * prompt alone.
+ * mixed German/English dictation stays mixed: 28/32 on the eval testset (32
+ * cases since VERBA-80; with the shared prompt alone 21 of the 31 earlier ones).
  */
 
 /** Ollama's default address; loopback only, so a local cleanup never leaves the machine. */

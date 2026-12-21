@@ -127,7 +127,8 @@ export const KEYTERM_TOKEN_BUDGET = 480;
  * - every term has a fixed cost of about 4–5 tokens before its text
  *   (3-letter terms: at most 75 fit, 5-letter: 62, 10-letter: 44);
  * - random ASCII letters cost about 0.73 tokens per character (20-letter: 27
- *   fit, 40-letter: 15); real words and code identifiers cost far less (the
+ *   fit, 40-letter: 15), uppercase no more (10: 47, 40: 17,
+ *   `SCREAMING_SNAKE` of 40: 16), digits less (10: 55, 40: 23); real words and code identifiers cost far less (the
  *   repository's own glossary: 49 terms fit, ~0.35 per character);
  * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
  *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7

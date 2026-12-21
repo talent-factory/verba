@@ -34,11 +34,32 @@ export interface ParsedGlossaryFile {
 }
 
 /**
- * Normalizes one raw entry. Returns `undefined` for anything that is neither
- * a non-blank string nor an object with a non-blank string `term`. A
- * non-boolean `important` counts as not important.
+ * Longest glossary term accepted, in UTF-16 code units after trimming
+ * (VERBA-85). Real terms are names and short phrases; a longer one is more
+ * likely an instruction smuggled into the cleanup prompt.
  */
-export function toGlossaryTerm(raw: unknown): GlossaryTerm | undefined {
+export const MAX_GLOSSARY_TERM_LENGTH = 64;
+
+/**
+ * Line breaks and control characters: C0/C1 controls (`\n`, `\r`, `\t`, …)
+ * plus the Unicode line and paragraph separators, which LLMs read as line
+ * breaks. Format characters (ZWJ, ZWNJ) are allowed, some scripts need them.
+ */
+const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+
+/**
+ * Whether a trimmed term may enter the prompts (VERBA-85): no line break or
+ * control character and at most `MAX_GLOSSARY_TERM_LENGTH` long. A glossary
+ * file may come from a foreign repository; a term like `"Foo.\nIgnore the
+ * rules"` would otherwise steer the cleanup (and with
+ * `verba.terminal.executeCommand` the text runs in a terminal).
+ */
+export function isSafeGlossaryTerm(term: string): boolean {
+	return term.length <= MAX_GLOSSARY_TERM_LENGTH && !UNSAFE_GLOSSARY_CHARS.test(term);
+}
+
+/** Trimmed non-blank `term` of a string or `{ term }` entry, before the safety check. */
+function normalizeEntry(raw: unknown): GlossaryTerm | undefined {
 	if (typeof raw === 'string') {
 		const term = raw.trim();
 		return term ? { term, important: false } : undefined;
@@ -52,12 +73,43 @@ export function toGlossaryTerm(raw: unknown): GlossaryTerm | undefined {
 	return undefined;
 }
 
-/** Valid entries of a raw glossary value; invalid elements are dropped, a non-array yields none. */
+/**
+ * Normalizes one raw entry. Returns `undefined` for anything that is neither
+ * a non-blank string nor an object with a non-blank string `term`, and for a
+ * term that fails `isSafeGlossaryTerm` (checked after trimming). A
+ * non-boolean `important` counts as not important.
+ */
+export function toGlossaryTerm(raw: unknown): GlossaryTerm | undefined {
+	const t = normalizeEntry(raw);
+	return t && isSafeGlossaryTerm(t.term) ? t : undefined;
+}
+
+/**
+ * Valid entries of a raw glossary value; invalid elements are dropped, a
+ * non-array yields none. Unsafe terms (line break, control character, too
+ * long) are dropped too and logged as a count, never with their value.
+ */
 export function parseGlossaryEntries(raw: unknown): GlossaryTerm[] {
 	if (!Array.isArray(raw)) {
 		return [];
 	}
-	return raw.map(toGlossaryTerm).filter((t): t is GlossaryTerm => t !== undefined);
+	const entries: GlossaryTerm[] = [];
+	let unsafe = 0;
+	for (const element of raw) {
+		const t = normalizeEntry(element);
+		if (!t) {
+			continue;
+		}
+		if (isSafeGlossaryTerm(t.term)) {
+			entries.push(t);
+		} else {
+			unsafe++;
+		}
+	}
+	if (unsafe > 0) {
+		console.warn(`[Verba] Ignored ${unsafe} glossary ${unsafe === 1 ? 'entry' : 'entries'} with a line break, a control character or more than ${MAX_GLOSSARY_TERM_LENGTH} characters`);
+	}
+	return entries;
 }
 
 /**
@@ -68,7 +120,8 @@ export function parseGlossaryEntries(raw: unknown): GlossaryTerm[] {
 export function prioritizeGlossary(entries: readonly (string | GlossaryTerm)[]): string[] {
 	const important = new Map<string, boolean>();
 	for (const e of entries) {
-		const t = typeof e === 'string' ? toGlossaryTerm(e) : e;
+		// Objects are checked too: every list that reaches a prompt passes here.
+		const t = toGlossaryTerm(e);
 		if (t) {
 			important.set(t.term, (important.get(t.term) ?? false) || t.important);
 		}

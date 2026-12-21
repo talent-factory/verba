@@ -2,6 +2,7 @@ import Anthropic, { APIConnectionError, type ClientOptions } from '@anthropic-ai
 import { ProcessingStage, PipelineContext } from './pipeline';
 import { SecretStore, Notifier, deleteApiKeyIfUnchanged } from './adapters';
 import { isLanguageCode } from './config';
+import { isSafeGlossaryTerm } from './glossary';
 
 export interface Expansion {
 	abbreviation: string;
@@ -112,8 +113,13 @@ export function buildCleanupPrompt(
 	const languageHint = isLanguageCode(outputLang)
 		? `\nAlways write the output in the language identified by ISO code "${outputLang}", regardless of the transcript's language.\n`
 		: (isLanguageCode(langCode) ? `\nThe transcript's main language is: ${langCode}.` : '') + `\n${MIXED_LANGUAGE_INSTRUCTION}\n`;
-	const glossaryInstruction = glossary.length > 0
-		? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${glossary.join(', ')}.`
+	// Defense in depth (VERBA-85): the hosts' glossary already passed
+	// `toGlossaryTerm`, but this is where a term enters the prompt, so a term
+	// with a line break/control character or over the length limit is dropped
+	// here too. Safe terms stay byte-identical (unlike `sanitize`, quotes stay).
+	const promptGlossary = glossary.filter(isSafeGlossaryTerm);
+	const glossaryInstruction = promptGlossary.length > 0
+		? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${promptGlossary.join(', ')}.`
 		: '';
 	const expansionInstruction = expansions.length > 0
 		? `\nExpandiere folgende Abkuerzungen im Text (ersetze die Kurzform durch die Langform): ${expansions.map(e => `"${sanitize(e.abbreviation)}" → "${sanitize(e.expansion)}"`).join(', ')}.`

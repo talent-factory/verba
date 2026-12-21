@@ -34,6 +34,15 @@ Important terms are listed first wherever the glossary is used: they are the fir
 
 Deepgram's Nova-3 `keyterm` parameter has no weights or boost values, so "important" means priority, not a stronger bias for the same term. Verba sends every keyterm as the plain term.
 
+### Rules for terms
+
+A glossary term ends up in prompts (Claude or local cleanup, whisper.cpp) and in Deepgram's keyterms, and a project glossary may come from a repository you did not write. So Verba accepts a term only if, after trimming surrounding whitespace:
+
+- it contains no line break or control character (`\n`, `\r`, tab, other C0/C1 controls, U+2028/U+2029), and
+- it is at most 64 characters long.
+
+Any other entry is ignored on every surface (global settings, `config.json`, `.verba-glossary.json`, `verba-mcp`); the log says how many entries were dropped, never their text, and the remaining terms stay in use. Quotes, commas, accents and joiners (ZWJ/ZWNJ) are fine. "Verba: Generate Glossary" rewrites `.verba-glossary.json` without ignored entries.
+
 ### Adaptive dictionary generator (VS Code)
 
 Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. The **`dictation.generateGlossary`** command ("Verba: Generate Glossary") scans your workspace — metadata files, exported source symbols, and headings/bold terms in docs — for likely candidates, then shows them in a multi-select Quick Pick so you can review before anything is written. Accepted terms are merged into `.verba-glossary.json`.

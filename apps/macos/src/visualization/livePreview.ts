@@ -8,10 +8,11 @@ import type { ConfigProvider } from '@verba/core';
 
 /**
  * Characters that fit the HUD label: the pill is 300 px wide (`tauri.conf.json`)
- * and does not wrap; dot, icon, gaps and padding leave room for about this
- * many characters of the 13 px system font.
+ * and does not wrap; dot, icon, gaps and padding leave the label about 200 px,
+ * which this many characters of the 13 px system font fit with room to spare.
+ * The label cuts at the right, so a longer text would hide the newest words.
  */
-export const PREVIEW_MAX_CHARS = 34;
+export const PREVIEW_MAX_CHARS = 26;
 
 /** As the cleanup progress (VERBA-66): each update re-shows the pill. */
 export const PREVIEW_INTERVAL_MS = 250;
@@ -55,7 +56,7 @@ export class PreviewThrottle<T> {
 	) {}
 
 	push(value: T): void {
-		const wait = this.lastAt + this.intervalMs - Date.now();
+		const wait = this.lastAt + this.intervalMs - performance.now(); // monotonic: a clock change must not stall it
 		if (wait <= 0 && this.timer === null) {
 			this.fire(value);
 			return;
@@ -78,7 +79,7 @@ export class PreviewThrottle<T> {
 	}
 
 	private fire(value: T): void {
-		this.lastAt = Date.now();
+		this.lastAt = performance.now();
 		this.show(value);
 	}
 }

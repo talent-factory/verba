@@ -685,7 +685,8 @@ fn emit_preview(app: &AppHandle, session_id: u64, index: u32, text: String) {
         index,
         text,
     };
-    if let Err(e) = app.emit("continuous:preview", payload) {
+    // Only the main WebView listens; spoken text goes to no other window.
+    if let Err(e) = app.emit_to("main", "continuous:preview", payload) {
         eprintln!("[Verba] continuous: could not emit the preview of utterance {index}: {e}");
     }
 }
@@ -752,7 +753,9 @@ const STALLED: &str = "Deepgram connection stalled — check your network connec
 /// Runs one session on the two halves of a socket. `emit` gets every finished
 /// utterance, `preview` the utterance in progress (index, text, whether this
 /// message emitted an utterance) after every
-/// Deepgram message while the session runs — not during Stop/Cancel (VERBA-71);
+/// Deepgram message while the session runs, and again on every watchdog tick
+/// so a Secure Input turned on while Deepgram is silent still takes a shown
+/// preview down — not during Stop/Cancel (VERBA-71);
 /// `stop_capture` mutes the microphone (called once, when the loop ends).
 /// Generic over the socket so the tests drive it without a network.
 #[allow(clippy::too_many_arguments)]
@@ -818,6 +821,8 @@ where
             },
             Some(err) = mic_err_rx.recv() => break Err(format!("the microphone failed: {err}")),
             _ = watchdog.tick() => {
+                // Unchanged text passes the gate as nothing; only Secure Input acts here.
+                preview(seg.emitted(), seg.preview(), false);
                 // Queued audio counts (a slow send must not look like a dead microphone).
                 if last_audio.elapsed() >= MIC_SILENT_AFTER && audio_rx.is_empty() {
                     break Err("the microphone stopped delivering audio".into());
@@ -1409,7 +1414,13 @@ mod tests {
             || {},
             16000,
             |u| emitted.borrow_mut().push(u.text),
-            |i, t, _| previews.borrow_mut().push((i, t)),
+            |i, t, _| {
+                // Watchdog ticks repeat the current state; keep the changes.
+                let mut p = previews.borrow_mut();
+                if p.last() != Some(&(i, t.clone())) && !(p.is_empty() && t.is_empty()) {
+                    p.push((i, t));
+                }
+            },
         )
         .await;
         assert_eq!(
@@ -1423,6 +1434,40 @@ mod tests {
             "raw previews; the gate in continuous_start filters them"
         );
         assert_eq!(*emitted.borrow(), vec!["Hallo Welt.".to_string()]);
+        drop(h);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_ticks_offer_the_preview_again_while_deepgram_is_silent() {
+        // Without audio the session ends after MIC_SILENT_AFTER; until then
+        // every tick re-offers the preview, so the gate can react to Secure Input.
+        let (h, ch, server_rx) = harness();
+        h.server_tx
+            .unbounded_send(Ok(Message::text(results("Hallo", false))))
+            .unwrap();
+        let offers = RefCell::new(0usize);
+        run_session(
+            1,
+            fmpsc::unbounded::<Message>()
+                .0
+                .sink_map_err(|_| WsError::ConnectionClosed),
+            server_rx,
+            ch,
+            || {},
+            16000,
+            |_| {},
+            |i, t, ended| {
+                if i == 0 && t == "Hallo" && !ended {
+                    *offers.borrow_mut() += 1;
+                }
+            },
+        )
+        .await;
+        assert!(
+            *offers.borrow() >= 3,
+            "the message and later ticks offer it, got {}",
+            offers.borrow()
+        );
         drop(h);
     }
 

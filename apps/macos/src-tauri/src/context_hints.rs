@@ -334,6 +334,22 @@ pub(crate) fn looks_like_secret_file(title_or_path: &str) -> bool {
         .any(|name| !name.is_empty() && is_secret_file_name(&name))
 }
 
+/// Why nothing may be read from a window, before any of its text is read:
+/// a secure text field has focus (wins), or its title or document names a
+/// secret-looking file (VERBA-73). `None`: the text may be read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    Secure,
+    SecretFile,
+}
+
+pub(crate) fn withheld(secure_focus: bool, title: Option<&str>, document: Option<&str>) -> Option<Withheld> {
+    if secure_focus {
+        return Some(Withheld::Secure);
+    }
+    title.into_iter().chain(document).any(looks_like_secret_file).then_some(Withheld::SecretFile)
+}
+
 /// Identifiers in free text (window content), most frequent first. Words
 /// that may carry a secret contribute nothing (see [`safe_words`]).
 pub(crate) fn extract_identifiers(text: &str, max: usize) -> Vec<String> {
@@ -651,9 +667,9 @@ mod ax {
         let focused = element(&app, "AXFocusedUIElement");
         if let Some(focused) = &focused {
             bounded(focused);
-            if is_secure(focused) {
-                return WindowText::Secure;
-            }
+        }
+        if focused.as_ref().is_some_and(is_secure) {
+            return WindowText::Secure;
         }
         // The focused window; when there is none (app not active), its main
         // or first window.
@@ -666,7 +682,7 @@ mod ax {
             string(w, "AXTitle")
         });
         let document = window.as_ref().and_then(|w| string(w, "AXDocument"));
-        if title.iter().chain(document.iter()).any(|s| looks_like_secret_file(s)) {
+        if withheld(false, title.as_deref(), document.as_deref()).is_some() {
             return WindowText::SecretFile;
         }
         let mut text = String::new();
@@ -868,6 +884,15 @@ mod tests {
         }
         // The name itself stays a hint when nothing is assigned to it.
         assert_eq!(extract_identifiers("DB_PASSWORD | hunterTwo", 10), vec!["DB_PASSWORD"]);
+    }
+
+    #[test]
+    fn a_secure_field_or_a_secret_file_withholds_the_window() {
+        assert_eq!(withheld(true, Some(".env — app"), None), Some(Withheld::Secure), "secure wins");
+        assert_eq!(withheld(false, Some("app — Zed"), Some("file:///Users/me/proj/.env")), Some(Withheld::SecretFile));
+        assert_eq!(withheld(false, Some(".env.local — verba — Visual Studio Code"), None), Some(Withheld::SecretFile));
+        assert_eq!(withheld(false, Some("main.rs — verba"), Some("file:///Users/me/proj/main.rs")), None);
+        assert_eq!(withheld(false, None, None), None);
     }
 
     #[test]

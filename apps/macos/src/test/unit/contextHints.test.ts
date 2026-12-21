@@ -79,8 +79,10 @@ suite('contextHints: transcription.contextHints', () => {
 		assert.strictEqual((await loadConfig(async () => '{"transcription":{"contextHints":false}}')).contextHints, false);
 		assert.strictEqual((await loadConfig(async () => '{"transcription":{"contextHints":true}}')).contextHints, true);
 		// Unlike the provider, an unreadable file never keeps an earlier opt-in.
-		const previous = { provider: 'deepgram', localModel: 'base' } as const;
+		const previous = { provider: 'deepgram', localModel: 'base', contextHints: true } as const;
 		assert.strictEqual((await loadConfig(async () => '{ not json', () => {}, previous)).contextHints, false);
+		const unreadable = loadConfig(async () => { throw new Error('EACCES'); }, () => {}, previous);
+		assert.strictEqual(await unreadable.then((c) => c.contextHints, () => false), false);
 	});
 });
 

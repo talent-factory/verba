@@ -183,16 +183,27 @@ fn send_error_message(e: reqwest::Error) -> String {
     }
 }
 
+/// Model version pinned for `language=multi` (VERBA-74): the 55-language
+/// model Deepgram serves since 2026-10-23 drops one language of a recording
+/// that switches languages; this pinned 10-language model keeps both. Mirrors
+/// core's `DEEPGRAM_MULTI_BATCH_VERSION` (test-checked).
+const MULTI_BATCH_VERSION: &str = "2026-01-27.9107";
+
 /// Builds the Deepgram `/listen` query params. `language` is passed through
 /// verbatim ("multi" for multilingual code-switching, or a specific code like
 /// "de"). `detect_language` is intentionally NOT set — combining it with an
-/// explicit `language` produced wrong-language transcripts.
+/// explicit `language` produced wrong-language transcripts. `multi` pins
+/// [`MULTI_BATCH_VERSION`].
 fn build_query_params(language: String, keyterms: &[String]) -> Vec<(&'static str, String)> {
+    let is_multi = language == "multi";
     let mut params: Vec<(&'static str, String)> = vec![
         ("model", "nova-3".to_string()),
         ("language", language),
         ("smart_format", "true".to_string()),
     ];
+    if is_multi {
+        params.push(("version", MULTI_BATCH_VERSION.to_string()));
+    }
     for kt in keyterms {
         params.push(("keyterm", kt.clone()));
     }
@@ -253,15 +264,44 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         .unwrap_or("")
         .to_string();
 
-    let detected_language = channel
-        .and_then(|c| c.get("detected_language"))
-        .and_then(|l| l.as_str())
-        .map(|s| s.to_string());
+    let detected_language = channel.and_then(detected_language_of);
 
     TranscriptionResult {
         text,
         detected_language,
         audio_duration_sec: None,
+    }
+}
+
+/// The language of a result channel (VERBA-74), or `None` when the recording
+/// mixes languages; mirrors core's `detectedLanguageOf`. With `language=multi`
+/// Deepgram sends no `detected_language` but `alternatives[0].languages` and
+/// `words[].language`, either of which may be absent. The languages come from
+/// `languages`, else from the word tags: exactly one → that language; several
+/// → `None` (a single-language cleanup hint made Claude translate the other
+/// part); none → `detected_language`, else `None`.
+fn detected_language_of(channel: &serde_json::Value) -> Option<String> {
+    let non_empty = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let alternative = channel.get("alternatives").and_then(|a| a.get(0));
+    let collect = |key: &str, pick: &dyn Fn(&serde_json::Value) -> Option<String>| -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let items = alternative.and_then(|a| a.get(key)).and_then(|v| v.as_array());
+        for language in items.into_iter().flatten().filter_map(pick) {
+            if !found.contains(&language) {
+                found.push(language);
+            }
+        }
+        found
+    };
+
+    let mut found = collect("languages", &non_empty);
+    if found.is_empty() {
+        found = collect("words", &|w| w.get("language").and_then(non_empty));
+    }
+    match found.len() {
+        1 => found.pop(),
+        0 => channel.get("detected_language").and_then(non_empty),
+        _ => None,
     }
 }
 
@@ -276,6 +316,21 @@ mod tests {
         assert!(p.contains(&("language", "de".to_string())));
         assert!(p.contains(&("model", "nova-3".to_string())));
         assert!(p.iter().all(|(k, _)| *k != "detect_language"));
+    }
+
+    #[test]
+    fn build_query_params_pins_the_model_version_only_for_multi() {
+        let multi = build_query_params("multi".to_string(), &[]);
+        assert!(multi.contains(&("version", MULTI_BATCH_VERSION.to_string())));
+        let fixed = build_query_params("de".to_string(), &[]);
+        assert!(fixed.iter().all(|(k, _)| *k != "version"));
+    }
+
+    #[test]
+    fn multi_batch_version_matches_core() {
+        let ts = include_str!("../../../../packages/core/src/deepgramProvider.ts");
+        let expected = format!("export const DEEPGRAM_MULTI_BATCH_VERSION = '{MULTI_BATCH_VERSION}';");
+        assert!(ts.contains(&expected), "core's DEEPGRAM_MULTI_BATCH_VERSION drifted from MULTI_BATCH_VERSION");
     }
 
     #[test]
@@ -371,6 +426,47 @@ mod tests {
     fn the_duration_is_serialized_for_the_frontend() {
         let r = TranscriptionResult { text: "x".into(), detected_language: None, audio_duration_sec: Some(2.0) };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
+    }
+
+    #[test]
+    fn detected_language_of_mirrors_core_detected_language_of() {
+        // Same cases as core's `detectedLanguageOf` suite (VERBA-74); keep in step by hand.
+        let single = json!({ "alternatives": [{ "languages": ["de"] }], "detected_language": "fr" });
+        assert_eq!(detected_language_of(&single), Some("de".to_string()));
+
+        let mixed = json!({ "alternatives": [{ "languages": ["en", "de"] }] });
+        assert_eq!(detected_language_of(&mixed), None);
+
+        let words_single = json!({ "alternatives": [{ "words": [
+            { "language": "en" }, { "language": "en" }, { "word": "x" }
+        ] }] });
+        assert_eq!(detected_language_of(&words_single), Some("en".to_string()));
+
+        let words_mixed = json!({ "alternatives": [{ "words": [{ "language": "de" }, { "language": "en" }] }] });
+        assert_eq!(detected_language_of(&words_mixed), None);
+
+        let legacy = json!({ "alternatives": [{ "languages": [] }], "detected_language": "de" });
+        assert_eq!(detected_language_of(&legacy), Some("de".to_string()));
+
+        let none = json!({ "alternatives": [{ "languages": [""], "words": [] }], "detected_language": "" });
+        assert_eq!(detected_language_of(&none), None);
+
+        let languages_win = json!({ "alternatives": [{
+            "languages": ["de"], "words": [{ "language": "en" }, { "language": "de" }]
+        }] });
+        assert_eq!(detected_language_of(&languages_win), Some("de".to_string()));
+
+        let malformed = json!({ "alternatives": [{ "languages": "en", "words": "x" }] });
+        assert_eq!(detected_language_of(&malformed), None);
+        assert_eq!(detected_language_of(&json!(null)), None);
+    }
+
+    #[test]
+    fn parse_transcription_reads_the_multi_language_list() {
+        let body = json!({
+            "results": { "channels": [{ "alternatives": [{ "transcript": "hallo", "languages": ["de"] }] }] }
+        });
+        assert_eq!(parse_transcription(&body).detected_language, Some("de".to_string()));
     }
 
     #[test]

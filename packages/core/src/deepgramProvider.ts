@@ -62,6 +62,20 @@ function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
 	return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
+/**
+ * Model version pinned for `language=multi` pre-recorded requests (VERBA-74).
+ *
+ * Since 2026-10-23 `nova-3` + `multi` serves a 55-language model that, in our
+ * tests, drops one language of a recording that switches languages (an
+ * English-then-German clip came back German only, whatever the order, pauses,
+ * `language_hint` or word counts). Deepgram keeps the previous 10-language
+ * model pinnable by `version`; it returns both parts. Fixed languages (`de`,
+ * `en`, …) are not pinned. Mirrored by `MULTI_BATCH_VERSION` in the macOS
+ * app's `transcribe.rs` (test-checked). Streaming (continuous dictation) is
+ * not pinned.
+ */
+export const DEEPGRAM_MULTI_BATCH_VERSION = '2026-01-27.9107';
+
 /** Prompts the host user for a Deepgram API key. Returns undefined if cancelled. */
 export type ApiKeyPrompt = () => Promise<string | undefined>;
 
@@ -131,6 +145,43 @@ export async function resolveApiKey(
 	return key;
 }
 
+/**
+ * The language of a Deepgram pre-recorded result channel (VERBA-74), or
+ * `undefined` when the recording mixes languages.
+ *
+ * With `language=multi` Deepgram sends no channel-level `detected_language`;
+ * it lists the languages on the alternative instead (`languages`) and tags
+ * each word (`words[].language`); either may be absent. The languages come
+ * from `languages`, else from the word tags. Exactly one → that language.
+ * Several → `undefined`: the value becomes the cleanup's "respond in the same
+ * language" hint, and a single language there made Claude translate the other
+ * part of a code-switching dictation. None → the channel's
+ * `detected_language` (sent only with `detect_language`), else `undefined`.
+ *
+ * Mirrored by `detected_language_of` in the macOS app's `transcribe.rs`; its
+ * test repeats these cases by hand, so keep both in step.
+ */
+export function detectedLanguageOf(channel: unknown): string | undefined {
+	const ch = channel as {
+		detected_language?: unknown;
+		alternatives?: Array<{ languages?: unknown; words?: unknown }>;
+	} | undefined;
+	const alternative = ch?.alternatives?.[0];
+	const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+	let found = new Set(Array.isArray(alternative?.languages) ? alternative.languages.filter(nonEmpty) : []);
+	if (found.size === 0 && Array.isArray(alternative?.words)) {
+		found = new Set(alternative.words.map((word: { language?: unknown }) => word?.language).filter(nonEmpty));
+	}
+	if (found.size === 1) {
+		return [...found][0];
+	}
+	if (found.size > 1) {
+		return undefined;
+	}
+	return nonEmpty(ch?.detected_language) ? ch.detected_language : undefined;
+}
+
 export class DeepgramProvider implements TranscriptionBackend {
 	readonly name = 'Deepgram Transcription';
 	private _client: any = null;
@@ -161,12 +212,14 @@ export class DeepgramProvider implements TranscriptionBackend {
 		const client = this.getClient(apiKey);
 
 		const audioBuffer = toSdkAudioSource(await this.readAudioFile(source));
-		const isAutoLanguage = this._language === 'auto';
+		// No `detect_language` with `multi`: detection overrides `language` and
+		// collapses a code-switching recording to one language (VERBA-74).
+		const language = this._language === 'auto' ? 'multi' : this._language;
 		const options: Record<string, unknown> = {
 			model: 'nova-3',
-			language: isAutoLanguage ? 'multi' : this._language,
+			language,
 			smart_format: true,
-			...(isAutoLanguage ? { detect_language: true } : {}),
+			...(language === 'multi' ? { version: DEEPGRAM_MULTI_BATCH_VERSION } : {}),
 		};
 
 		if (glossary?.length) {
@@ -199,7 +252,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 
 		const channel = response.result.results?.channels?.[0];
 		const rawText = channel?.alternatives?.[0]?.transcript || '';
-		const detectedLanguage: string | undefined = channel?.detected_language || undefined;
+		const detectedLanguage = detectedLanguageOf(channel);
 		console.log(`[Verba] Deepgram raw response (${rawText.length} chars, lang=${detectedLanguage ?? 'unknown'}): ${rawText.substring(0, 200)}`);
 
 		return { text: validateTranscript(rawText), detectedLanguage };

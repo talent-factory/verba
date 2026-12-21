@@ -6,6 +6,8 @@ import {
 	INVALID_DEEPGRAM_API_KEY_MESSAGE,
 	truncateKeyterms,
 	resolveApiKey,
+	detectedLanguageOf,
+	DEEPGRAM_MULTI_BATCH_VERSION,
 	API_KEY_STORAGE_KEY,
 } from '../../deepgramProvider';
 
@@ -149,7 +151,59 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.deepStrictEqual(result, { text: 'hello world', detectedLanguage: 'en' });
 		const options = transcribeFile.firstCall.args[1];
 		assert.strictEqual(options.language, 'multi');
-		assert.strictEqual(options.detect_language, true);
+	});
+
+	test('auto sends multi without detect_language, which would collapse code-switching (VERBA-74)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.resolves(okResponse('hi', undefined));
+
+		await provider.transcribe('audio.wav');
+
+		const options = transcribeFile.firstCall.args[1];
+		assert.strictEqual(options.language, 'multi');
+		assert.ok(!('detect_language' in options), 'detect_language must not be sent');
+		assert.strictEqual(options.version, DEEPGRAM_MULTI_BATCH_VERSION, 'multi pins the code-switching model');
+	});
+
+	test('a fixed language keeps the current model (no version pin)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('en');
+		transcribeFile.resolves(okResponse('hi', undefined));
+
+		await provider.transcribe('audio.wav');
+
+		assert.ok(!('version' in transcribeFile.firstCall.args[1]));
+	});
+
+	test('an explicit multi is pinned like auto', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('multi');
+		transcribeFile.resolves(okResponse('hi', undefined));
+
+		await provider.transcribe('audio.wav');
+
+		assert.strictEqual(transcribeFile.firstCall.args[1].version, DEEPGRAM_MULTI_BATCH_VERSION);
+	});
+
+	test('reads the language of a multi response from the alternative (VERBA-74)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.resolves({
+			result: { results: { channels: [{ alternatives: [{ transcript: 'Hallo Welt', languages: ['de'] }] }] } },
+		});
+
+		assert.deepStrictEqual(await provider.transcribe('audio.wav'), { text: 'Hallo Welt', detectedLanguage: 'de' });
+	});
+
+	test('a mixed multi response keeps both parts and sets no detectedLanguage (VERBA-74)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.resolves({
+			result: { results: { channels: [{ alternatives: [{
+				transcript: 'Today we ship. Danach Doku.',
+				languages: ['en', 'de'],
+			}] }] } },
+		});
+
+		assert.deepStrictEqual(await provider.transcribe('audio.wav'), { text: 'Today we ship. Danach Doku.', detectedLanguage: undefined });
 	});
 
 	test('uses a fixed language and omits detect_language when set', async () => {
@@ -295,5 +349,38 @@ suite('DeepgramProvider audio source normalization (VERBA-60)', () => {
 		} finally {
 			fetchStub.restore();
 		}
+	});
+});
+
+suite('detectedLanguageOf (VERBA-74)', () => {
+	// Mirrored by `detected_language_of` in apps/macos/src-tauri/src/transcribe.rs.
+	test('returns the only entry of languages', () => {
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['de'] }], detected_language: 'fr' }), 'de');
+	});
+
+	test('returns undefined for a mixed recording, so the cleanup gets no single-language hint', () => {
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['en', 'de'] }] }), undefined);
+	});
+
+	test('languages wins over the word tags (no merging of both sources)', () => {
+		const channel = { alternatives: [{ languages: ['de'], words: [{ language: 'en' }, { language: 'de' }] }] };
+		assert.strictEqual(detectedLanguageOf(channel), 'de');
+	});
+
+	test('falls back to the word languages', () => {
+		const single = { alternatives: [{ words: [{ language: 'en' }, { language: 'en' }, { word: 'x' }] }] };
+		assert.strictEqual(detectedLanguageOf(single), 'en');
+		const mixed = { alternatives: [{ words: [{ language: 'de' }, { language: 'en' }] }] };
+		assert.strictEqual(detectedLanguageOf(mixed), undefined);
+	});
+
+	test('falls back to the channel detected_language of a detect_language response', () => {
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: [] }], detected_language: 'de' }), 'de');
+	});
+
+	test('returns undefined without any language or for malformed fields', () => {
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: [''], words: [] }], detected_language: '' }), undefined);
+		assert.strictEqual(detectedLanguageOf(undefined), undefined);
+		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: 'en', words: 'x' }] }), undefined);
 	});
 });

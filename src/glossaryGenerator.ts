@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { isSafeGlossaryTerm } from '@verba/core';
 
 // Lazy-load vscode module so pure functions remain testable outside the extension host.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -34,6 +35,9 @@ export function filterTerms(raw: string[], existingTerms: string[]): string[] {
 	for (const term of raw) {
 		const trimmed = term.trim();
 		if (trimmed.length < 3) { continue; }
+		// A candidate the glossary would ignore (heading over 64 chars, bold span
+		// across a line break) is not offered at all (VERBA-85).
+		if (!isSafeGlossaryTerm(trimmed)) { continue; }
 		if (STOPWORDS.has(trimmed)) { continue; }
 		if (existing.has(trimmed)) { continue; }
 		if (seen.has(trimmed)) { continue; }

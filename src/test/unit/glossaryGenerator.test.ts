@@ -3,6 +3,11 @@ import * as assert from 'assert';
 import { filterTerms, STOPWORDS, GlossaryGenerator } from '../../glossaryGenerator';
 
 suite('filterTerms', () => {
+	test('drops candidates the glossary would ignore (VERBA-85)', () => {
+		const heading = 'A very long markdown heading that goes on well past sixty-four chars';
+		assert.deepStrictEqual(filterTerms([heading, 'Bold\nspan', 'Verba'], []), ['Verba']);
+	});
+
 	test('removes terms shorter than 3 characters', () => {
 		const result = filterTerms(['ab', 'cd', 'TypeScript', 'Go'], []);
 		assert.deepStrictEqual(result, ['TypeScript']);

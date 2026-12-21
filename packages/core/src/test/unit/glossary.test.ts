@@ -216,6 +216,20 @@ suite('unsafe glossary terms (VERBA-85)', () => {
 		assert.strictEqual(none, empty, 'no glossary instruction is left for an all-unsafe list');
 	});
 
+	test('the local cleanup gives no misheard-term hint for an all-unsafe list', () => {
+		const context = { detectedLanguage: 'de' } as const;
+		const plain = buildLocalCleanupMessages('text', context, []);
+		assert.deepStrictEqual(buildLocalCleanupMessages('text', context, [INJECTION]), plain);
+		assert.notDeepStrictEqual(buildLocalCleanupMessages('text', context, ['Verba']), plain, 'a safe term still adds the list and hint');
+	});
+
+	test('a file of only unsafe entries yields no terms and no "file ignored" warning', () => {
+		const r = parseGlossaryFile(JSON.stringify(UNSAFE));
+		assert.deepStrictEqual(r.terms, []);
+		assert.strictEqual(r.warning, undefined);
+		sinon.assert.calledOnce(warn);
+	});
+
 	test('the Claude prompt stays byte-identical for normal terms', () => {
 		const glossary = ['Verba', 'Acme, Inc.', 'Say "hi"', 'Café', 'a\u200Db'];
 		const { systemPrompt } = buildCleanupPrompt('text', undefined, glossary);

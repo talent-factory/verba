@@ -116,7 +116,7 @@ export function buildCleanupPrompt(
 	// Defense in depth (VERBA-85): the hosts' glossary already passed
 	// `toGlossaryTerm`, but this is where a term enters the prompt, so a term
 	// with a line break/control character or over the length limit is dropped
-	// here too. Safe terms stay byte-identical (unlike `sanitize`, quotes stay).
+	// here too (dropped, not trimmed: hosts pass trimmed terms). Safe terms stay byte-identical (unlike `sanitize`, quotes stay).
 	const promptGlossary = glossary.filter(isSafeGlossaryTerm);
 	const glossaryInstruction = promptGlossary.length > 0
 		? `\nBehalte folgende Begriffe exakt bei (nicht uebersetzen, nicht kuerzen, nicht aendern): ${promptGlossary.join(', ')}.`

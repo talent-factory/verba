@@ -424,8 +424,10 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
 /// the cut-off first line is dropped too: the cut could have lost the secret
 /// name in front of its value on that line (`…WORD=value` of
 /// `DB_PASSWORD=value`, or the whole name of `DB_PASSWORD | value`), and the
-/// word filter only sees what is left. Without a line break after the cut,
-/// nothing is kept (fail-closed).
+/// word filter only sees what is left. The first word after that line break
+/// goes as well: the filter reads across lines, so it may be the value of a
+/// name that ended the dropped line (`DB_PASSWORD\nvalue`). Without a line
+/// break after the cut, nothing is kept (fail-closed).
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
@@ -433,7 +435,11 @@ fn tail(text: &str, max: usize) -> &str {
     }
     let skip = len - max;
     let cut = text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..]);
-    cut.find(['\n', '\r']).map_or("", |i| &cut[i..])
+    let Some(line) = cut.find(['\n', '\r']).map(|i| &cut[i..]) else {
+        return "";
+    };
+    let word = line.trim_start();
+    word.find(char::is_whitespace).map_or("", |i| &word[i..])
 }
 
 /// The window text after the AX walk: the first `vetted` bytes (focused
@@ -1083,12 +1089,18 @@ mod tests {
     #[test]
     fn tail_keeps_the_end_at_a_char_boundary() {
         assert_eq!(tail("abc", 5), "abc");
-        assert_eq!(tail("äöü\nxyz", 4), "\nxyz", "cuts at a char boundary, then at the next line");
+        assert_eq!(tail("äöü\nxyz abc", 8), " abc", "cuts at a char boundary, then at the next line and word");
         assert_eq!(tail("xäö", 2), "", "no line break after the cut: nothing");
         assert_eq!(tail("abc def", 4), "", "a cut-off line is dropped whole");
-        assert_eq!(tail("ab\r\ncd", 3), "\ncd");
+        assert_eq!(tail("ab\r\ncd ef\ngh", 9), " ef\ngh");
         // A cut inside, before or behind the secret name must not leave its value.
-        for text in ["a DB_PASSWORD=hunter_two b\nnext", "DB_PASSWORD hunterTwo\nnext", "DB_PASSWORD | hunterTwo\nnext"] {
+        for text in [
+            "a DB_PASSWORD=hunter_two b\nnext",
+            "DB_PASSWORD hunterTwo\nnext",
+            "DB_PASSWORD | hunterTwo\nnext",
+            "x DB_PASSWORD\nhunterTwo next",
+            "x DB_PASSWORD\n\n  hunterTwo next",
+        ] {
             for max in 1..text.chars().count() {
                 let kept = tail(text, max);
                 assert!(!kept.contains("hunter"), "{text:?} cut to {max}: {kept:?}");

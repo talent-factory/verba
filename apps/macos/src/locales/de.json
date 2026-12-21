@@ -62,6 +62,10 @@
   "notify.menuShortcutInvalid": "Verba: shortcuts.openMenu {value} ist kein gültiges Kürzel — es gilt Ctrl+Alt+M. Möglich sind Modifier plus eine Taste (z. B. \"Ctrl+Alt+M\"), mindestens zwei Modifier allein (z. B. \"Ctrl+Alt+Cmd\") oder null zum Ausschalten.",
   "notify.menuShortcutTaken": "Verba: Das Menü-Kürzel {accelerator} liess sich nicht registrieren — eventuell nutzt es eine andere App.",
   "notify.menuShortcutFailed": "Verba: Das Menü-Kürzel liess sich nicht aktivieren.",
+  "notify.pasteLastInvalid": "Verba: shortcuts.pasteLast {value} ist kein gültiges Kürzel — es gilt Ctrl+Alt+V. Möglich sind Modifier plus eine Taste (z. B. \"Ctrl+Alt+V\") oder null zum Ausschalten; nicht das Menü-Kürzel.",
+  "notify.pasteLastInvalidOff": "Verba: shortcuts.pasteLast {value} ist kein gültiges Kürzel — „Letztes Diktat einfügen“ ist aus, weil das Menü-Kürzel Ctrl+Alt+V belegt. Möglich sind Modifier plus eine Taste (z. B. \"Ctrl+Shift+V\").",
+  "notify.pasteLastTaken": "Verba: Das Kürzel {accelerator} für „Letztes Diktat einfügen“ liess sich nicht registrieren — eventuell nutzt es eine andere App.",
+  "notify.pasteLastHistoryOff": "Verba: Die Historie ist ausgeschaltet (history.enabled) — es gibt kein letztes Diktat zum Einfügen.",
   "notify.keychainReadFailed": "Verba: Der API-Key liess sich nicht aus dem Schlüsselbund lesen ({error}). Erlaube Verba den Zugriff, wenn macOS fragt, oder in der Schlüsselbundverwaltung. Du wirst stattdessen nach dem Key gefragt.",
   "notify.keychainSaveFailed": "Verba: Der API-Key liess sich nicht im Schlüsselbund speichern ({error}). Er wird vorerst verwendet, nach einem Neustart wirst du aber erneut gefragt.",
   "notify.costStoreUnavailable": "Verba: Gespeicherte Kosten liessen sich nicht laden — die Kostenerfassung ist bis zum Neustart von Verba aus (Gespeichertes bleibt unverändert).",
@@ -181,6 +185,7 @@
   "menu.micListFailed": "Geräteliste nicht verfügbar",
   "audio.deviceFallback": "Mikrofon „{name}“ nicht gefunden – es wird das Standard-Mikrofon verwendet.",
   "menu.openHistory": "Historie öffnen…",
+  "menu.pasteLast": "Letztes Diktat einfügen",
   "menu.saveAudio": "Audio in Historie speichern",
   "menu.openCosts": "Kostenübersicht…",
   "menu.openKeys": "API-Keys verwalten…",
@@ -299,5 +304,15 @@
   "menu.cleanupProviderInvalid": "Bereinigung: ⚠ ungültig in config.json (übersprungen)",
   "menu.cleanupLocal": "Lokal – Ollama (vereinfacht)",
   "menu.cleanupLocalModel": "Modell: {model} (in config.json: cleanup.localModel)",
-  "tray.localCleanupHint": "Nur vereinfachte lokale Bereinigung aktiv"
+  "tray.localCleanupHint": "Nur vereinfachte lokale Bereinigung aktiv",
+
+  "pasteLast.empty": "Noch kein Diktat in der Historie – nichts zum Einfügen.",
+  "pasteLast.unavailable": "Historie nicht lesbar: {error}",
+  "pasteLast.needsAccessibility": "Verba braucht die Bedienungshilfen-Berechtigung, um einzufügen (Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen).",
+  "pasteLast.modifiersHeld": "Nicht eingefügt: Die Kürzel-Tasten waren noch gedrückt. Tasten loslassen und erneut versuchen.",
+  "pasteLast.secureInput": "Nicht eingefügt: Secure Input ist aktiv (z. B. ein Passwortfeld).",
+  "pasteLast.verbaFrontmost": "Nicht eingefügt: Ein Verba-Fenster ist vorne. Zur Ziel-App wechseln und erneut versuchen.",
+  "pasteLast.focusChanged": "Nicht eingefügt: Der Fokus hat gewechselt, während ein Menü offen war. Erneut versuchen.",
+  "pasteLast.internalError": "interner Fehler",
+  "pasteLast.failed": "Einfügen fehlgeschlagen: {error}"
 }

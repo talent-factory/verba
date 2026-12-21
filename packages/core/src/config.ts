@@ -134,10 +134,20 @@ export interface ShortcutsConfig {
 	openMenu: MenuShortcut | null;
 	/** The raw `shortcuts.openMenu` value when it was rejected and the default applies, for a host warning. */
 	openMenuInvalid?: string;
+	/**
+	 * Pastes the last dictation again (VERBA-69): a classic shortcut in the
+	 * global-shortcut plugin's format (e.g. `"Control+Alt+V"`); `null` = off.
+	 */
+	pasteLast: string | null;
+	/** The raw `shortcuts.pasteLast` value when it was rejected and the default applies, for a host warning. */
+	pasteLastInvalid?: string;
 }
 
 /** Default `shortcuts.openMenu`: Control + Option + M (a classic shortcut). */
 export const DEFAULT_OPEN_MENU_SHORTCUT = 'Ctrl+Alt+M';
+
+/** Default `shortcuts.pasteLast`: Control + Option + V (VERBA-69). */
+export const DEFAULT_PASTE_LAST_SHORTCUT = 'Ctrl+Alt+V';
 
 /** The macOS dictation hotkey; `shortcuts.openMenu` must not take it over. */
 const DICTATION_HOTKEY_MODIFIERS: readonly ShortcutModifier[] = ['control', 'option'];
@@ -209,17 +219,72 @@ export function parseMenuShortcut(raw: string): MenuShortcut | undefined {
 	return { kind: 'accelerator', accelerator: [...ordered.map((m) => ACCELERATOR_NAMES[m]), key].join('+') };
 }
 
-/** Resolves `shortcuts.*`. `null`/`""` switch the menu shortcut off; anything invalid falls back to the default and is reported in `openMenuInvalid`. */
-function resolveShortcuts(provider: ConfigProvider): ShortcutsConfig {
-	const raw = provider.get<unknown>('shortcuts.openMenu', DEFAULT_OPEN_MENU_SHORTCUT);
-	if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
-		return { openMenu: null };
-	}
+/** The macOS continuous-dictation hotkey (VERBA-65), in the plugin's format: `shortcuts.pasteLast` must not take it. */
+const CONTINUOUS_HOTKEY_ACCELERATOR = 'Control+Alt+Shift+D';
+
+/** `null`/`""` switch a shortcut off. */
+function isOff(raw: unknown): boolean {
+	return raw === null || (typeof raw === 'string' && raw.trim() === '');
+}
+
+/**
+ * Resolves `shortcuts.pasteLast` (VERBA-69). Only a classic shortcut: a
+ * modifier-only combination would need the event tap (`openMenu` owns that
+ * path); the menu shortcut's accelerator, its modifier-only combination plus
+ * a key, and the continuous-dictation hotkey are taken by Verba itself.
+ */
+function parsePasteLastShortcut(raw: unknown, openMenu: MenuShortcut | null): string | undefined {
 	const parsed = typeof raw === 'string' ? parseMenuShortcut(raw) : undefined;
-	if (parsed) { return { openMenu: parsed }; }
+	if (parsed?.kind !== 'accelerator') { return undefined; }
+	if (parsed.accelerator === CONTINUOUS_HOTKEY_ACCELERATOR) { return undefined; }
+	if (openMenu?.kind === 'accelerator' && openMenu.accelerator === parsed.accelerator) { return undefined; }
+	// A modifier-only menu combination plus a key: the global shortcut may hide
+	// the key from the event tap, so the release would also open the menu.
+	if (openMenu?.kind === 'modifiers') {
+		const names = parsed.accelerator.split('+').slice(0, -1);
+		const menuNames = openMenu.modifiers.map((m) => ACCELERATOR_NAMES[m]);
+		if (names.length === menuNames.length && menuNames.every((n) => names.includes(n))) { return undefined; }
+	}
+	return parsed.accelerator;
+}
+
+/** Resolves `shortcuts.*`. `null`/`""` switch a shortcut off; anything invalid falls back to the default and is reported in `…Invalid`. */
+function resolveShortcuts(provider: ConfigProvider): ShortcutsConfig {
+	const rawOpenMenu = provider.get<unknown>('shortcuts.openMenu', DEFAULT_OPEN_MENU_SHORTCUT);
+	let openMenu: MenuShortcut | null = null;
+	let openMenuInvalid: string | undefined;
+	if (!isOff(rawOpenMenu)) {
+		const parsed = typeof rawOpenMenu === 'string' ? parseMenuShortcut(rawOpenMenu) : undefined;
+		if (parsed) {
+			openMenu = parsed;
+		} else {
+			openMenu = parseMenuShortcut(DEFAULT_OPEN_MENU_SHORTCUT) ?? null;
+			openMenuInvalid = JSON.stringify(rawOpenMenu);
+		}
+	}
+
+	const rawPasteLast = provider.get<unknown>('shortcuts.pasteLast', undefined);
+	// The default too may collide with a custom menu shortcut: then it is off.
+	const defaultPasteLast = parsePasteLastShortcut(DEFAULT_PASTE_LAST_SHORTCUT, openMenu) ?? null;
+	let pasteLast: string | null = null;
+	let pasteLastInvalid: string | undefined;
+	if (rawPasteLast === undefined) {
+		pasteLast = defaultPasteLast;
+	} else if (!isOff(rawPasteLast)) {
+		const parsed = parsePasteLastShortcut(rawPasteLast, openMenu);
+		if (parsed) {
+			pasteLast = parsed;
+		} else {
+			pasteLast = defaultPasteLast;
+			pasteLastInvalid = JSON.stringify(rawPasteLast);
+		}
+	}
+
 	return {
-		openMenu: parseMenuShortcut(DEFAULT_OPEN_MENU_SHORTCUT) ?? null,
-		openMenuInvalid: JSON.stringify(raw),
+		openMenu,
+		...(openMenuInvalid !== undefined ? { openMenuInvalid } : {}),
+		pasteLast,
+		...(pasteLastInvalid !== undefined ? { pasteLastInvalid } : {}),
 	};
 }
 
@@ -281,9 +346,10 @@ export interface VerbaConfig {
 		submitKey?: string;
 		holdThresholdMs?: number;
 	};
-	/** macOS only (VERBA-46): `openMenu` opens the tray menu; `null`/`""` = off. */
+	/** macOS only (VERBA-46/69): `openMenu` opens the tray menu, `pasteLast` pastes the last dictation again; `null`/`""` = off. */
 	shortcuts?: {
 		openMenu?: string | null;
+		pasteLast?: string | null;
 	};
 	/** macOS only (VERBA-50): interface language, `auto` | `de` | `en`. */
 	uiLanguage?: string;

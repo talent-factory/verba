@@ -93,6 +93,8 @@ fn setting_title(key: &str) -> String {
 const MENU_ID_CONTINUOUS: &str = "continuous:toggle";
 /// Opens the dictation history window (VERBA-13).
 const MENU_ID_OPEN_HISTORY: &str = "history:open";
+/// Pastes the last dictation again (VERBA-69); the main WebView decides.
+const MENU_ID_PASTE_LAST: &str = "history:paste-last";
 /// Toggles `history.saveAudio` (a JSON bool, unlike the string `set:` keys).
 const MENU_ID_TOGGLE_SAVE_AUDIO: &str = "history:toggle-save-audio";
 const SAVE_AUDIO_KEY: &str = "history.saveAudio";
@@ -482,6 +484,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     let continuous_sep = PredefinedMenuItem::separator(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let history_open = MenuItem::with_id(app, MENU_ID_OPEN_HISTORY, tr("menu.openHistory"), true, None::<&str>)?;
+    let paste_last = MenuItem::with_id(app, MENU_ID_PASTE_LAST, tr("menu.pasteLast"), true, None::<&str>)?;
     let save_audio = CheckMenuItem::with_id(
         app,
         MENU_ID_TOGGLE_SAVE_AUDIO,
@@ -567,6 +570,7 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
         &ui_language,
         &sep,
         &history_open,
+        &paste_last,
         &save_audio,
     ]);
     if let Some(item) = &costs_info {
@@ -605,6 +609,8 @@ enum MenuAction {
     ToggleContinuous,
     /// Show the dictation history window.
     OpenHistory,
+    /// Paste the last dictation again (VERBA-69).
+    PasteLast,
     /// Flip the `history.saveAudio` bool.
     ToggleSaveAudio,
     /// Show the About panel (VERBA-49).
@@ -638,6 +644,7 @@ fn parse_menu_id(id: &str) -> Option<MenuAction> {
         permissions::MENU_ID_RESTART => Some(MenuAction::Restart),
         MENU_ID_CONTINUOUS => Some(MenuAction::ToggleContinuous),
         MENU_ID_OPEN_HISTORY => Some(MenuAction::OpenHistory),
+        MENU_ID_PASTE_LAST => Some(MenuAction::PasteLast),
         MENU_ID_TOGGLE_SAVE_AUDIO => Some(MenuAction::ToggleSaveAudio),
         crate::about::MENU_ID => Some(MenuAction::About),
         crate::costs::MENU_ID_OPEN => Some(MenuAction::OpenCosts),
@@ -685,6 +692,12 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
             let _ = app.emit_to("main", "continuous:toggle", ());
         }
         Some(MenuAction::OpenHistory) => crate::history_cmd::open_window(app),
+        // Same path as the shortcut: the main WebView checks that no dictation
+        // runs and that the history is on, then calls `history_paste_last`,
+        // whose paste waits for this menu to close (VERBA-59).
+        Some(MenuAction::PasteLast) => {
+            let _ = app.emit_to("main", "history:paste-last", ());
+        }
         Some(MenuAction::About) => crate::about::open(app),
         Some(MenuAction::OpenCosts) => crate::costs::open_window(app),
         Some(MenuAction::OpenKeys) => crate::keys::open_window(app),
@@ -873,6 +886,7 @@ mod tests {
     #[test]
     fn parses_the_continuous_id() {
         assert_eq!(parse_menu_id(MENU_ID_CONTINUOUS), Some(MenuAction::ToggleContinuous));
+        assert_eq!(parse_menu_id(MENU_ID_PASTE_LAST), Some(MenuAction::PasteLast));
         assert!(!MENU_ID_CONTINUOUS.starts_with("set"));
         // Both labels exist in both languages (they are not literal `tr("…")` calls).
         for lang in [crate::i18n::Lang::De, crate::i18n::Lang::En] {

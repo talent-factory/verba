@@ -329,12 +329,12 @@ suite('shortcuts.openMenu (VERBA-46)', () => {
 
 	test('defaults to Control + Option + M', () => {
 		const cfg = resolve({});
-		assert.deepStrictEqual(cfg.shortcuts, { openMenu: DEFAULT });
+		assert.deepStrictEqual(cfg.shortcuts, { openMenu: DEFAULT, pasteLast: 'Control+Alt+V' });
 	});
 
 	test('null or an empty string switches it off', () => {
-		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: null } }).shortcuts, { openMenu: null });
-		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: '  ' } }).shortcuts, { openMenu: null });
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: null } }).shortcuts, { openMenu: null, pasteLast: 'Control+Alt+V' });
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: '  ' } }).shortcuts, { openMenu: null, pasteLast: 'Control+Alt+V' });
 	});
 
 	test('an invalid value falls back to the default and is reported', () => {
@@ -347,7 +347,7 @@ suite('shortcuts.openMenu (VERBA-46)', () => {
 
 	test('a valid value is used and not reported', () => {
 		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+Cmd' } }).shortcuts;
-		assert.deepStrictEqual(s, { openMenu: CTRL_ALT_CMD });
+		assert.deepStrictEqual(s, { openMenu: CTRL_ALT_CMD, pasteLast: 'Control+Alt+V' });
 	});
 
 	test('parses modifier-only combinations in any spelling and order', () => {
@@ -375,6 +375,61 @@ suite('shortcuts.openMenu (VERBA-46)', () => {
 		]) {
 			assert.strictEqual(parseMenuShortcut(raw), undefined, raw);
 		}
+	});
+});
+
+suite('shortcuts.pasteLast (VERBA-69)', () => {
+	test('defaults to Control + Option + V', () => {
+		assert.strictEqual(resolve({}).shortcuts.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(resolve({}).shortcuts.pasteLastInvalid, undefined);
+	});
+
+	test('null or an empty string switches it off', () => {
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: null } }).shortcuts.pasteLast, null);
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: ' ' } }).shortcuts.pasteLast, null);
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: null } }).shortcuts.pasteLastInvalid, undefined);
+	});
+
+	test('a valid classic shortcut is used in the plugin format', () => {
+		const s = resolve({ shortcuts: { pasteLast: 'cmd+alt+l' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Alt+Command+L');
+		assert.strictEqual(s.pasteLastInvalid, undefined);
+	});
+
+	test('modifier-only combinations, invalid values and the dictation hotkeys fall back to the default and are reported', () => {
+		for (const bad of ['Ctrl+Alt+Cmd', '⌃⌥⌘', 'Cmd+V', 'Ctrl+Alt+D', 'Ctrl+Alt+Shift+D', 'Hyper+X', 42, true]) {
+			const s = resolve({ shortcuts: { pasteLast: bad } }).shortcuts;
+			assert.strictEqual(s.pasteLast, 'Control+Alt+V', `fallback for ${JSON.stringify(bad)}`);
+			assert.strictEqual(s.pasteLastInvalid, JSON.stringify(bad));
+		}
+	});
+
+	test('the menu shortcut\'s accelerator is rejected', () => {
+		const s = resolve({ shortcuts: { pasteLast: 'Ctrl+Alt+M' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+M'));
+	});
+
+	test('the menu\'s modifier-only combination plus a key is rejected', () => {
+		const s = resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Cmd+V' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+Cmd+V'));
+		// An extra modifier makes the menu combination unclean: allowed.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Shift+Cmd+V' } }).shortcuts.pasteLast, 'Control+Alt+Shift+Command+V');
+		// The default Ctrl+Alt+V does not hold Command: it stays on.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘' } }).shortcuts.pasteLast, 'Control+Alt+V');
+		// ⌃⌥ alone is no valid menu combination, so it never blocks Ctrl+Alt+V.
+	});
+
+	test('a menu shortcut on Ctrl+Alt+V switches the default off', () => {
+		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+V' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, null);
+		assert.strictEqual(s.pasteLastInvalid, undefined);
+	});
+
+	test('both shortcuts are independent', () => {
+		const s = resolve({ shortcuts: { openMenu: null, pasteLast: 'Ctrl+Shift+V' } }).shortcuts;
+		assert.deepStrictEqual(s, { openMenu: null, pasteLast: 'Control+Shift+V' });
 	});
 });
 

@@ -60,6 +60,8 @@ export async function createDictationController(): Promise<{
 	notifier: TauriNotifier;
 	/** The live config's `shortcuts` section (VERBA-46), re-read after every reload. */
 	shortcuts: () => ShortcutsConfig;
+	/** The live `history.enabled` (VERBA-69: no last dictation to paste while it is off). */
+	historyEnabled: () => boolean;
 	/**
 	 * The `activation.holdThresholdMs` the controller uses (read once at startup, like the controller),
 	 * rounded to whole ms (VERBA-46: a right-⌘/⌥ held that long may record, so no menu).
@@ -392,6 +394,7 @@ export async function createDictationController(): Promise<{
 		reloadConfig,
 		notifier,
 		shortcuts: () => configState.current.shortcuts,
+		historyEnabled: () => configState.current.history.enabled,
 		holdThresholdMs: Math.round(holdThresholdMs),
 		holdCanRecord: () => configState.current.activation.mode !== 'toggle',
 		costs,

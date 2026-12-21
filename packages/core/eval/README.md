@@ -1,6 +1,6 @@
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 24 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 31 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -20,3 +20,13 @@ Results of 2026-12-20 (Apple M4 Pro, Ollama 0.40, warm model) are in
 instead of an embedded llama.cpp (a second ggml next to whisper-rs, plus
 bundling/signing), `qwen3:4b-instruct` as the local model, Claude as the
 default provider.
+
+VERBA-77 (2026-12-21) added 7 `mixed-language` cases (German with English
+sentences and the reverse, with and without a language hint, plus two guards
+that must still translate). A case can set `"language": null` (no detected
+language, as for a recording Deepgram tags with two languages) and
+`selectedText`. `EVAL_ONLY=<regex>` runs only the matching case ids:
+
+```bash
+EVAL_ONLY=mixed node packages/core/eval/run-cleanup-eval.mjs claude
+```

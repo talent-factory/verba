@@ -166,6 +166,8 @@ Measured on 2026-12-20 (Apple M4 Pro, 48 GB, Ollama 0.40, warm model) with the p
 | qwen3:1.7b | 1.4 GB | 10 | 0.2 s | often leaves fillers and self-corrections in |
 | qwen3:0.6b | 0.5 GB | 4 | 0.1 s | unusable |
 
+**Mixed-language dictation (VERBA-77, measured 2026-12-21):** the testset gained 7 `mixed-language` cases (31 in all): German dictations with English sentences and the reverse, with and without a language hint, plus two guards that must still translate (a template with a fixed `outputLanguage`, *Transform Selection* asked to translate). With the prompt rule that keeps every sentence in its spoken language, Claude Haiku 4.5 passes 31/31 (two runs; before the rule 28/31: a German or English language hint made it translate the other part). `qwen3:4b-instruct` passes 21/31: of the 24 earlier cases 18 (`en-glossary` now fails, "Kubernetes" stays misheard), of the 7 new ones only the two guards — the local model still turns a mixed dictation into one language, whatever wording was tried. Use Claude for mixed dictation; the local cleanup stays "simplified".
+
 `qwen3:4b` (the thinking variant behind the plain tag) is unusable for this: it writes its reasoning into the answer and took ~50 s per dictation. Use the `-instruct` tag. The first dictation after Ollama loaded the model takes a few seconds longer.
 
 ## Costs

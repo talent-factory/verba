@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 
 import { APIConnectionError, APIConnectionTimeoutError } from '@anthropic-ai/sdk';
-import { CleanupConnectionError, CleanupService, stripOuterCodeFence } from '../../cleanupService';
+import { buildCleanupPrompt, CleanupConnectionError, CleanupService, stripOuterCodeFence } from '../../cleanupService';
 import { CLAUDE_COST_MODEL } from '../../costs';
 import { PipelineContext } from '../../pipeline';
 import type { LanguageCode } from '../../config';
@@ -1110,10 +1110,12 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: de'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: de"),
 				'system prompt should contain language hint');
-			assert.ok(callArgs.system.includes('Respond in the same language'),
-				'system prompt should instruct Claude to respond in the same language');
+			assert.ok(!callArgs.system.includes('Respond in the same language'),
+				'the hint must not ask for a single output language (VERBA-77)');
+			assert.ok(callArgs.system.includes('Do not translate.'),
+				'the hint must keep passages in other languages untranslated (VERBA-77)');
 		});
 
 		test('includes language hint with template prompt when detectedLanguage is provided', async () => {
@@ -1129,7 +1131,7 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: en'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: en"),
 				'template system prompt should contain language hint');
 		});
 
@@ -1142,7 +1144,7 @@ suite('CleanupService', () => {
 			await service.process('test input');
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(!callArgs.system.includes('The transcript language is'),
+			assert.ok(!callArgs.system.includes("The transcript\'s main language is"),
 				'system prompt should not contain language hint when no language detected');
 		});
 
@@ -1156,7 +1158,7 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(!callArgs.system.includes('The transcript language is'),
+			assert.ok(!callArgs.system.includes("The transcript\'s main language is"),
 				'system prompt should not contain language hint when detectedLanguage is absent');
 		});
 
@@ -1170,7 +1172,7 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(!callArgs.system.includes('The transcript language is'),
+			assert.ok(!callArgs.system.includes("The transcript\'s main language is"),
 				'should reject non-ISO 639-1 language codes');
 		});
 
@@ -1184,7 +1186,7 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: deu'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: deu"),
 				'should accept 3-letter language codes');
 		});
 
@@ -1198,8 +1200,42 @@ suite('CleanupService', () => {
 			await service.process('test input', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: de-CH'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: de-CH"),
 				'should accept BCP-47 codes with region tag');
+		});
+	});
+
+	suite('mixed-language dictation (VERBA-77)', () => {
+		const RULE = 'Do not translate. Each sentence stays in the language it was spoken in';
+
+		test('adds the keep-languages rule to the default cleanup prompt without any language hint', () => {
+			// A recording Deepgram tags with two languages has no detectedLanguage (VERBA-74).
+			const { systemPrompt } = buildCleanupPrompt('Der Build ist grün. We ship tomorrow.', undefined);
+			assert.ok(systemPrompt.includes(RULE));
+			assert.ok(!systemPrompt.includes("main language"));
+		});
+
+		test('adds the rule to the template framing, yielding to a template that asks for a translation', () => {
+			const { systemPrompt } = buildCleanupPrompt('x', { templatePrompt: 'Translate it.' });
+			assert.ok(systemPrompt.includes(RULE));
+			assert.ok(systemPrompt.includes('unless the instructions below explicitly ask for a translation or a specific output language'));
+			assert.ok(systemPrompt.indexOf(RULE) < systemPrompt.indexOf('Translate it.'),
+				'the template instructions follow the rule, so "below" refers to them');
+		});
+
+		test('treats a detected or fixed cleanup language as the main language, not as an output language', () => {
+			const { systemPrompt } = buildCleanupPrompt('x', { templatePrompt: 'Clean up.', detectedLanguage: 'de' });
+			assert.ok(systemPrompt.includes("The transcript's main language is: de."));
+			assert.ok(systemPrompt.includes(RULE));
+			assert.ok(!systemPrompt.includes('Respond in the same language'));
+		});
+
+		test('leaves the output-language fixation of a template unchanged and without the rule', () => {
+			const { systemPrompt } = buildCleanupPrompt('x', {
+				templatePrompt: 'Clean up.', detectedLanguage: 'de', outputLanguage: 'en' as LanguageCode,
+			});
+			assert.ok(systemPrompt.includes('\nAlways write the output in the language identified by ISO code "en", regardless of the transcript\'s language.\n'));
+			assert.ok(!systemPrompt.includes(RULE));
 		});
 	});
 
@@ -1214,8 +1250,10 @@ suite('CleanupService', () => {
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
 			assert.ok(callArgs.system.includes('Always write the output in the language identified by ISO code "en"'),
 				'system prompt should contain the fixation directive');
-			assert.ok(!callArgs.system.includes('Respond in the same language'),
-				'the same-language hint must be suppressed when a fixation is set');
+			assert.ok(!callArgs.system.includes("The transcript's main language is"),
+				'the detected-language hint must be suppressed when a fixation is set');
+			assert.ok(!callArgs.system.includes('Do not translate.'),
+				'the mixed-language rule must not contradict the fixation (VERBA-77)');
 		});
 
 		test('accepts a regional locale code such as en-US', async () => {
@@ -1238,7 +1276,7 @@ suite('CleanupService', () => {
 			await service.process('test', context);
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: de'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: de"),
 				'without a fixation, the existing detectedLanguage hint applies');
 		});
 
@@ -1746,7 +1784,7 @@ suite('CleanupService', () => {
 			await service.processStreaming('test input', context, sinon.stub());
 
 			const callArgs = fakeClient.messages.stream.firstCall.args[0];
-			assert.ok(callArgs.system.includes('The transcript language is: de'),
+			assert.ok(callArgs.system.includes("The transcript\'s main language is: de"),
 				'streaming system prompt should contain language hint');
 		});
 
@@ -1757,7 +1795,7 @@ suite('CleanupService', () => {
 			await service.processStreaming('test input', undefined, sinon.stub());
 
 			const callArgs = fakeClient.messages.stream.firstCall.args[0];
-			assert.ok(!callArgs.system.includes('The transcript language is'),
+			assert.ok(!callArgs.system.includes("The transcript\'s main language is"),
 				'streaming system prompt should not contain language hint when absent');
 		});
 
@@ -1769,7 +1807,7 @@ suite('CleanupService', () => {
 			await service.processStreaming('test input', context, sinon.stub());
 
 			const callArgs = fakeClient.messages.stream.firstCall.args[0];
-			assert.ok(!callArgs.system.includes('The transcript language is'),
+			assert.ok(!callArgs.system.includes("The transcript\'s main language is"),
 				'should reject non-ISO 639-1 language codes');
 		});
 	});

@@ -17,7 +17,9 @@ const require = createRequire(import.meta.url);
 const core = require(join(here, '..', 'dist', 'index.js'));
 const { buildCleanupPrompt, DEFAULT_TEMPLATES, stripOuterCodeFence } = core;
 
-const testset = JSON.parse(readFileSync(join(here, 'cleanup-testset.json'), 'utf8')).cases;
+// EVAL_ONLY=<regex> runs only the cases whose id matches (for prompt iteration).
+const only = process.env.EVAL_ONLY ? new RegExp(process.env.EVAL_ONLY) : null;
+const testset = JSON.parse(readFileSync(join(here, 'cleanup-testset.json'), 'utf8')).cases.filter(c => !only || only.test(c.id));
 const OLLAMA_URL = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
 const CLAUDE_MODEL = 'claude-haiku-4-5-20251001';
 
@@ -25,9 +27,10 @@ function promptFor(c) {
 	const tpl = c.template ? DEFAULT_TEMPLATES.find(t => t.name === c.template) : undefined;
 	if (c.template && !tpl) throw new Error(`unknown template ${c.template}`);
 	// Production hosts pass the language the transcriber detected; mirror that
-	// (case id prefix `en-` = English, everything else German).
-	const detectedLanguage = c.language ?? (c.id.startsWith('en-') ? 'en' : 'de');
-	const context = { templatePrompt: tpl?.prompt, outputLanguage: c.outputLanguage, detectedLanguage };
+	// (case id prefix `en-` = English, everything else German). `"language": null`
+	// = no detected language, as for a recording Deepgram tags with two languages.
+	const detectedLanguage = 'language' in c ? (c.language ?? undefined) : (c.id.startsWith('en-') ? 'en' : 'de');
+	const context = { templatePrompt: tpl?.prompt, outputLanguage: c.outputLanguage, detectedLanguage, selectedText: c.selectedText };
 	return buildCleanupPrompt(c.input, context, c.glossary ?? [], c.expansions ?? []);
 }
 

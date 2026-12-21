@@ -84,8 +84,8 @@ export async function loadConfig(
 		resolved.cleanupProvider = previous?.cleanupProvider ?? PROVIDER_UNKNOWN;
 		resolved.cleanupLocalModel = previous?.cleanupLocalModel ?? resolved.cleanupLocalModel;
 	}
-	// VERBA-68: screen content goes to Deepgram only when the file says so or
-	// is silent about it; a file we could not read may hold an opt-out.
+	// VERBA-68/73: screen content goes to Deepgram only when the file opts in
+	// (`transcription.contextHints: true`); never from a file we could not read.
 	const contextHints = !malformed && resolveContextHintsEnabled(obj);
 	return { ...resolved, history, contextHints, livePreview: resolveLivePreview(provider, obj, malformed) };
 }

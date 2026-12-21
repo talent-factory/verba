@@ -10,10 +10,11 @@ export const MAX_CONTEXT_TERMS = 40;
 
 /**
  * `transcription.contextHints` (macOS only, not in core's schema), read from
- * the parsed `config.json` object: absent → on; a boolean → as written.
- * Anything else is read as an attempted opt-out and turns the hints off, since
- * they are screen content sent to Deepgram: a non-boolean value (`"false"`,
- * `0`), the flat key `"transcription.contextHints"` unless it is `true`, and a
+ * the parsed `config.json` object. Opt-in (VERBA-73): the hints are screen
+ * content sent to Deepgram, so only `transcription: { contextHints: true }`
+ * turns them on; absent → off. Everything else is off too, with a warning
+ * when it looks like a mistyped setting: a non-boolean value (`"true"`, `1`),
+ * the flat key `"transcription.contextHints"` (whatever its value) and a
  * `transcription` that is not an object.
  */
 export function resolveContextHintsEnabled(config: Record<string, unknown>): boolean {
@@ -21,16 +22,16 @@ export function resolveContextHintsEnabled(config: Record<string, unknown>): boo
 		console.warn(`[Verba] ${why}; context hints off`);
 		return false;
 	};
-	if ('transcription.contextHints' in config && config['transcription.contextHints'] !== true) {
+	if ('transcription.contextHints' in config) {
 		return warnOff('`"transcription.contextHints"` must be nested as `transcription: { contextHints }`');
 	}
 	const transcription = config.transcription;
-	if (transcription === undefined) { return true; }
+	if (transcription === undefined) { return false; }
 	if (!transcription || typeof transcription !== 'object' || Array.isArray(transcription)) {
 		return warnOff('`transcription` is not an object');
 	}
 	const raw = (transcription as Record<string, unknown>).contextHints;
-	if (raw === undefined) { return true; }
+	if (raw === undefined) { return false; }
 	if (typeof raw !== 'boolean') {
 		return warnOff('`transcription.contextHints` is not true/false');
 	}

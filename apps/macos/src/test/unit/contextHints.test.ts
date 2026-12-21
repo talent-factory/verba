@@ -51,30 +51,38 @@ suite('contextHints: mergeTerms', () => {
 suite('contextHints: transcription.contextHints', () => {
 	const resolve = resolveContextHintsEnabled;
 
-	test('on when absent, as written when a boolean', () => {
-		assert.strictEqual(resolve({}), true);
+	test('opt-in (VERBA-73): off when absent, as written when a boolean', () => {
+		assert.strictEqual(resolve({}), false);
+		assert.strictEqual(resolve({ transcription: {} }), false);
+		assert.strictEqual(resolve({ transcription: { provider: 'local' } }), false);
 		assert.strictEqual(resolve({ transcription: { contextHints: true } }), true);
 		assert.strictEqual(resolve({ transcription: { contextHints: false } }), false);
 	});
 
-	test('anything else is read as an opt-out', () => {
+	test('only the boolean true turns them on', () => {
+		assert.strictEqual(resolve({ transcription: { contextHints: 'true' } }), false);
+		assert.strictEqual(resolve({ transcription: { contextHints: 1 } }), false);
 		assert.strictEqual(resolve({ transcription: { contextHints: 'false' } }), false);
-		assert.strictEqual(resolve({ transcription: { contextHints: 0 } }), false);
 	});
 
-	test('a flat key or a non-object transcription is an opt-out too', () => {
+	test('a flat key or a non-object transcription is off', () => {
 		assert.strictEqual(resolve({ 'transcription.contextHints': false }), false);
-		assert.strictEqual(resolve({ 'transcription.contextHints': 'off' }), false);
-		assert.strictEqual(resolve({ 'transcription.contextHints': true }), true);
+		assert.strictEqual(resolve({ 'transcription.contextHints': true }), false);
+		assert.strictEqual(resolve({ 'transcription.contextHints': true, transcription: { contextHints: true } }), false);
 		assert.strictEqual(resolve({ transcription: 'deepgram' }), false);
 		assert.strictEqual(resolve({ transcription: null }), false);
-		assert.strictEqual(resolve({ transcription: { provider: 'local' } }), true);
 	});
 
-	test('loadConfig: off while config.json is malformed (it may hold an opt-out)', async () => {
+	test('loadConfig: off when absent or while config.json is malformed', async () => {
 		assert.strictEqual((await loadConfig(async () => '{ not json')).contextHints, false);
-		assert.strictEqual((await loadConfig(async () => '{}')).contextHints, true);
+		assert.strictEqual((await loadConfig(async () => '{}')).contextHints, false);
 		assert.strictEqual((await loadConfig(async () => '{"transcription":{"contextHints":false}}')).contextHints, false);
+		assert.strictEqual((await loadConfig(async () => '{"transcription":{"contextHints":true}}')).contextHints, true);
+		// Unlike the provider, an unreadable file never keeps an earlier opt-in.
+		const previous = { provider: 'deepgram', localModel: 'base', contextHints: true } as const;
+		assert.strictEqual((await loadConfig(async () => '{ not json', () => {}, previous)).contextHints, false);
+		const unreadable = loadConfig(async () => { throw new Error('EACCES'); }, () => {}, previous);
+		assert.strictEqual(await unreadable.then((c) => c.contextHints, () => false), false);
 	});
 });
 

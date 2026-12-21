@@ -17,9 +17,14 @@
 //!   names declared in its working set (untracked and recently committed
 //!   files per `git`). Cached per repo for a short while.
 //!
-//! Privacy: nothing while Secure Event Input is on or a secure text field has
-//! focus; without the Accessibility grant the window part is skipped
-//! silently (no prompt). Terms are never stored or logged, only counted.
+//! Privacy: opt-in (`transcription.contextHints: true`, VERBA-73; the
+//! frontend does not call this command otherwise). Nothing while Secure
+//! Event Input is on, a secure text field has focus, or the window's title
+//! or document names a secret-looking file (`.env`, `*.pem`, `id_rsa`,
+//! `credentials`, see [`looks_like_secret_file`]); secret names and the word
+//! after them never become terms (see [`safe_words`]). Without the
+//! Accessibility grant the window part is skipped silently (no prompt).
+//! Terms are never stored or logged, only counted.
 //! Pure extraction (`extract_identifiers`, `declared_names`) is unit-tested.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -132,7 +137,7 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// Substrings that mark a secret name wherever they occur.
-const SECRET_SUBSTRINGS: &[&str] = &["passw", "secret", "credential", "apikey", "bearer"];
+const SECRET_SUBSTRINGS: &[&str] = &["passw", "passphr", "secret", "credential", "apikey", "bearer", "cookie"];
 
 /// Suffixes that mark a secret name glued together without a separator
 /// (`GITHUBTOKEN`, `PRIVATEKEY`, `AUTHToken`).
@@ -185,13 +190,21 @@ pub(crate) fn word_is_secretish(word: &str) -> bool {
     }
     word.match_indices(['=', ':']).any(|(at, _)| {
         let has_value = word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric());
-        // The name is the run of name characters right before the separator.
-        let before = word[..at].trim_end_matches(['"', '\'']);
-        let start = before
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .map_or(0, |i| i + 1);
-        has_value && is_secret_name(&before[start..])
+        has_value && is_secret_name(name_before(word, at))
     })
+}
+
+/// The name assigned at the separator at byte `at` of `word`: the run of
+/// name characters right before it (closing quotes skipped).
+fn name_before(word: &str, at: usize) -> &str {
+    let before = word[..at].trim_end_matches(['"', '\'']);
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        // Past the whole char: `Größe:` must not slice inside `ß`.
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    &before[start..]
 }
 
 /// Whether `word` on its own introduces a secret as the next word, without
@@ -217,43 +230,161 @@ fn is_separator(word: &str) -> bool {
     word.chars().all(|c| !c.is_ascii_alphanumeric())
 }
 
+/// What the end of a word says about the next one (see [`safe_words`]).
+struct Lead {
+    /// The word has a `:` / `=`.
+    has_sep: bool,
+    /// It ends in a separator that assigns to a secret name (`"password":`).
+    ends_assigned: bool,
+    /// Its last part introduces a value (`Bearer`, `--password`).
+    introduces: bool,
+    /// Its last part names a secret (`DB_PASSWORD`, `env:API_KEY`).
+    names_last: bool,
+}
+
+fn lead(word: &str) -> Lead {
+    let last_sep = word.rfind([':', '=']);
+    let last = last_sep.map_or(word, |at| &word[at + 1..]);
+    Lead {
+        has_sep: last_sep.is_some(),
+        ends_assigned: last_sep.is_some_and(|at| {
+            !last.chars().any(|c| c.is_ascii_alphanumeric()) && is_secret_name(name_before(word, at))
+        }),
+        introduces: introduces_a_value(last),
+        names_last: is_secret_name(last),
+    }
+}
+
+/// Whether the word filter treats `word` as a secret name or the start of a
+/// value, so it handles the word after it on its own.
+fn leads_a_secret(word: &str) -> bool {
+    let l = lead(word);
+    l.ends_assigned || l.introduces || l.names_last || names_a_secret(word)
+}
+
 /// The words of `text` that may become terms: drops every word that may
-/// carry a secret (see [`word_is_secretish`]) and, when a secret name is
-/// assigned with spaces (`"password": "hunter_two"`, `API_KEY = value`) or
-/// introduces its value directly (`--password value`, `Bearer value`, see
-/// [`introduces_a_value`]), the name and the value word after it as well.
+/// carry a secret (see [`word_is_secretish`]) and the value word after a
+/// secret name. When the name is assigned with spaces (`"password":
+/// "hunter_two"`, `API_KEY = value`) or introduces its value directly
+/// (`--password value`, `Bearer value`, see [`introduces_a_value`]), the name
+/// goes as well. A secret name followed by a word without any `:` / `=`
+/// (key/value rows in tables, logs, `export` listings: `DB_PASSWORD | value`,
+/// a tab, quotes) stays a term, but the next word does not (VERBA-73,
+/// fail-closed); a secret name in that value position (`DB_PASSWORD API_KEY
+/// value`) is dropped and hands on to the word after it. Not covered: a
+/// value in another row than its name (column tables with a header row) and
+/// the second word of a value with spaces.
 fn safe_words(text: &str) -> Vec<&str> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut out = Vec::new();
     let mut i = 0;
+    // `words[i]` follows a secret name: it may be its value, never a term.
+    let mut value_position = false;
     while i < words.len() {
         let word = words[i];
-        let introduces = !word.contains([':', '=']) && introduces_a_value(word);
-        if introduces || names_a_secret(word) {
-            // `name:` / `name =` / `name: value` / `--name value`: skip the
-            // name, any separator words and, if the value was not in this
-            // word, the next word.
-            let value_inline = word
-                .find([':', '='])
-                .is_some_and(|at| word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric()));
+        // What the end of the word says about the next one: the part after
+        // the last `:` / `=` (the whole word without one) may introduce a
+        // value (`Authorization:Bearer`) or name a secret (`env:DB_PASSWORD`);
+        // a word ending in a separator assigns to the name before it
+        // (`"password":`, `url=x&password=`).
+        let Lead { has_sep, ends_assigned, introduces, names_last } = lead(word);
+        // `API_KEY=value` in one word: the word goes, the next one stays.
+        let value_inline = has_sep && !ends_assigned && !introduces && !names_last && names_a_secret(word);
+        if ends_assigned || introduces || names_last || value_inline {
+            // Separator words (`|`, `=`, quotes) between the name and its value.
             let mut j = i + 1;
-            let mut assigned = word.contains([':', '=']);
+            let mut assigned = ends_assigned || introduces;
             while j < words.len() && is_separator(words[j]) {
                 assigned |= words[j].contains([':', '=']);
                 j += 1;
             }
-            if introduces || assigned || (j < words.len() && words[j].starts_with([':', '='])) {
-                let value_next = !value_inline && j < words.len();
-                i = if value_next { j + 1 } else { j };
-                continue;
+            let assigned = assigned || (j < words.len() && words[j].starts_with([':', '=']));
+            if !assigned && !value_inline && !value_position && !word_is_secretish(word) {
+                out.push(word);
             }
+            if value_inline || j >= words.len() {
+                // `name=value` in one word, or nothing follows.
+                value_position = false;
+                i = j;
+            } else if assigned {
+                // `name: value` / `name = value` / `--name value`: skip the value word.
+                value_position = false;
+                i = j + 1;
+            } else {
+                // `NAME | value`: the next word is in value position.
+                value_position = true;
+                i = j;
+            }
+            continue;
         }
-        if !word_is_secretish(word) {
+        if !value_position && !word_is_secretish(word) {
             out.push(word);
         }
+        value_position = false;
         i += 1;
     }
     out
+}
+
+/// Dotfiles that hold credentials.
+const SECRET_DOTFILES: &[&str] = &[".envrc", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".dockercfg", ".htpasswd"];
+/// Extensions of key, certificate and keystore files.
+const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx", "gpg", "asc"];
+/// File-name stems of SSH private keys (prefix: `id_rsa`, `id_rsa.old`).
+const SSH_KEY_STEMS: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+
+/// Whether a file name (lower case) looks like it holds secrets: `.env`,
+/// `.env.*` / `.env-*` / `.env_*`, `*.env`, a credentials dotfile, a key/certificate file, an SSH
+/// private key, or a file named `credentials`, `secret(s)`, `client_secret*`
+/// or `service-account*` (the list is not complete; the word filter stays).
+fn is_secret_file_name(name: &str) -> bool {
+    if [".env.", ".env-", ".env_"].iter().any(|p| name.starts_with(p)) || name.ends_with(".env") || SECRET_DOTFILES.contains(&name) {
+        return true;
+    }
+    if name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && SECRET_EXTENSIONS.contains(&ext)) {
+        return true;
+    }
+    let stem = name.trim_start_matches('.').split('.').next().unwrap_or("");
+    SSH_KEY_STEMS.iter().any(|k| stem.starts_with(k))
+        || matches!(stem, "credentials" | "secrets" | "secret")
+        || ["client_secret", "service-account", "service_account"].iter().any(|p| stem.starts_with(p))
+}
+
+/// Whether a window title or document path names a file that looks like it
+/// holds secrets (see [`is_secret_file_name`]): each part of it (split at
+/// whitespace, path separators, quotes, `:` (`.env:12`, `file://`) and the
+/// separators editors put into titles) is checked as a file name. Fail-closed: a false positive only
+/// costs the hints of that window. A terminal whose title does not name the
+/// file (`zsh` after `cat .env`) is not caught here; [`safe_words`] filters
+/// its text.
+pub(crate) fn looks_like_secret_file(title_or_path: &str) -> bool {
+    title_or_path
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '|' | '—' | '–' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | ',' | ';' | '●' | '•'))
+        .map(str::to_ascii_lowercase)
+        .any(|name| !name.is_empty() && is_secret_file_name(&name))
+}
+
+/// Why nothing may be read from a window, before any of its text is read:
+/// a secure text field has focus (wins), its title or document names a
+/// secret-looking file, or neither could be read (no window, an AX timeout,
+/// an untitled window), so the check cannot be made (VERBA-73, fail-closed).
+/// `None`: the text may be read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    Secure,
+    SecretFile,
+    Unlabeled,
+}
+
+pub(crate) fn withheld(secure_focus: bool, title: Option<&str>, document: Option<&str>) -> Option<Withheld> {
+    if secure_focus {
+        return Some(Withheld::Secure);
+    }
+    let labels: Vec<&str> = title.into_iter().chain(document).filter(|s| !s.trim().is_empty()).collect();
+    if labels.is_empty() {
+        return Some(Withheld::Unlabeled);
+    }
+    labels.into_iter().any(looks_like_secret_file).then_some(Withheld::SecretFile)
 }
 
 /// Identifiers in free text (window content), most frequent first. Words
@@ -315,14 +446,52 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
         .collect()
 }
 
-/// The last `max` characters of `text` (at a char boundary).
+/// The last `max` characters of `text` (at a char boundary). When it cuts,
+/// the cut-off first line is dropped too: the cut could have lost the secret
+/// name in front of its value on that line (`…WORD=value` of
+/// `DB_PASSWORD=value`, or the whole name of `DB_PASSWORD | value`), and the
+/// word filter only sees what is left. The filter reads across lines, so the
+/// first word after the line break (separators such as `|` skipped) may be
+/// the value of a name that ended the dropped line (`DB_PASSWORD\nvalue`),
+/// so it always goes; while a dropped word itself leads a secret
+/// (`DB_PASSWORD value`, `Bearer value`), the next word goes as well, as in
+/// the filter's value position. Without a line break after the cut, nothing
+/// is kept (fail-closed).
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
         return text;
     }
     let skip = len - max;
-    text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..])
+    let cut = text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..]);
+    let Some(mut rest) = cut.find(['\n', '\r']).map(|i| &cut[i..]) else {
+        return "";
+    };
+    loop {
+        let word_start = rest.len() - rest.trim_start().len();
+        let after = &rest[word_start..];
+        let word_end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let word = &after[..word_end];
+        if word.is_empty() {
+            return "";
+        }
+        rest = &after[word_end..];
+        if !is_separator(word) && !leads_a_secret(word) {
+            return rest;
+        }
+    }
+}
+
+/// The window text after the AX walk: the first `vetted` bytes (focused
+/// value and title, cleared by the title check) always, the text the walk
+/// read only when the walk was `complete`. A walk stopped by a budget may
+/// have read a split editor's text before reaching the tab that names its
+/// `.env` (fail-closed).
+fn walk_result(mut text: String, vetted: usize, complete: bool) -> String {
+    if !complete {
+        text.truncate(vetted);
+    }
+    text
 }
 
 /// Source files worth reading for declarations.
@@ -553,41 +722,73 @@ mod ax {
         matches!(role, "AXStaticText" | "AXTextArea" | "AXTextField" | "AXHeading")
     }
 
-    /// The text of the focused element and of the focused window of `pid`, or
-    /// `None` when a secure text field has focus (nothing may be read then).
-    pub fn window_text(pid: i32) -> Option<String> {
+    /// What may be read from the frontmost app.
+    pub enum WindowText {
+        /// The text of the focused element and of the focused window.
+        Text(String),
+        /// A secure text field has focus: nothing may be read.
+        Secure,
+        /// The window's title or document, or the title/description of an
+        /// element in it (a tab, a split editor), names a file that looks like
+        /// it holds secrets (`.env`, a key file): nothing is read (VERBA-73).
+        SecretFile,
+        /// Neither title nor document could be read: the secret-file check
+        /// cannot be made, so nothing is read (fail-closed).
+        Unlabeled,
+    }
+
+    /// The text of the focused element and of the focused window of `pid`.
+    /// Both checks (secure field, secret-looking file) come before any text
+    /// is read.
+    pub fn window_text(pid: i32) -> WindowText {
         let app = AXUIElement::application(pid);
         bounded(&app);
-        let mut text = String::new();
-        if let Some(focused) = element(&app, "AXFocusedUIElement") {
-            bounded(&focused);
-            if is_secure(&focused) {
-                return None;
-            }
-            if let Some(value) = string(&focused, "AXValue") {
-                text.push_str(tail(&value, MAX_TEXT_CHARS));
-                text.push('\n');
-            }
+        let focused = element(&app, "AXFocusedUIElement");
+        if let Some(focused) = &focused {
+            bounded(focused);
+        }
+        if focused.as_ref().is_some_and(is_secure) {
+            return WindowText::Secure;
         }
         // The focused window; when there is none (app not active), its main
         // or first window.
         let first_window = || app.attribute(&AXAttribute::windows()).ok().and_then(|w| w.iter().next().map(|w| AXUIElement::clone(&w)));
-        let Some(window) = element(&app, "AXFocusedWindow")
+        let window = element(&app, "AXFocusedWindow")
             .or_else(|| element(&app, "AXMainWindow"))
-            .or_else(first_window)
-        else {
-            return Some(text);
+            .or_else(first_window);
+        let title = window.as_ref().and_then(|w| {
+            bounded(w);
+            string(w, "AXTitle")
+        });
+        let document = window.as_ref().and_then(|w| string(w, "AXDocument"));
+        match withheld(false, title.as_deref(), document.as_deref()) {
+            Some(Withheld::SecretFile) => return WindowText::SecretFile,
+            Some(_) => return WindowText::Unlabeled,
+            None => {}
+        }
+        let mut text = String::new();
+        if let Some(value) = focused.as_ref().and_then(|f| string(f, "AXValue")) {
+            text.push_str(tail(&value, MAX_TEXT_CHARS));
+            text.push('\n');
+        }
+        // Checked above: a window with a title or document exists.
+        let Some(window) = window else {
+            return WindowText::Unlabeled;
         };
-        bounded(&window);
-        if let Some(title) = string(&window, "AXTitle") {
+        if let Some(title) = title {
             text.push_str(&title);
             text.push('\n');
         }
+        // Focused value and title are vetted by the title check above; text
+        // the walk reads is vetted only by a full walk (every tab label seen).
+        let vetted = text.len();
         let deadline = Instant::now() + AX_WALK_BUDGET;
         let mut queue = std::collections::VecDeque::from([window]);
         let mut visited = 0;
+        let mut complete = true;
         while let Some(el) = queue.pop_front() {
             if visited >= MAX_AX_NODES || Instant::now() >= deadline || text.len() >= MAX_TEXT_CHARS {
+                complete = false;
                 break;
             }
             visited += 1;
@@ -595,6 +796,12 @@ mod ax {
             let role = string(&el, "AXRole").unwrap_or_default();
             if role == "AXSecureTextField" || is_secure(&el) {
                 continue;
+            }
+            // A tab or split editor of another file (VS Code with its
+            // accessibility support on shows every editor group).
+            let labels = [string(&el, "AXTitle"), string(&el, "AXDescription")];
+            if labels.iter().flatten().any(|l| looks_like_secret_file(l)) {
+                return WindowText::SecretFile;
             }
             if is_text_role(&role) {
                 if let Some(value) = string(&el, "AXValue") {
@@ -606,7 +813,7 @@ mod ax {
                 queue.extend(children.iter().map(|c| AXUIElement::clone(&c)));
             }
         }
-        Some(text)
+        WindowText::Text(super::walk_result(text, vetted, complete))
     }
 }
 
@@ -629,13 +836,16 @@ fn collect(editor_apps: &[String], terminal_apps: &[String]) -> (Vec<String>, St
     }
     let (window, window_note) = if unsafe { AXIsProcessTrusted() } {
         match ax::window_text(front.pid) {
-            Some(text) => {
+            ax::WindowText::Text(text) => {
                 let terms = extract_identifiers(&text, MAX_TERMS);
                 let note = format!("window {} ({} chars)", terms.len(), text.chars().count());
                 (terms, note)
             }
-            // A secure text field has focus: nothing from any source.
-            None => return (Vec::new(), "skipped: secure text field focused".into()),
+            // A secure text field has focus or a secret-looking file is open:
+            // nothing from any source (no title or path in the log).
+            ax::WindowText::Secure => return (Vec::new(), "skipped: secure text field focused".into()),
+            ax::WindowText::SecretFile => return (Vec::new(), "skipped: window shows a secret-looking file".into()),
+            ax::WindowText::Unlabeled => return (Vec::new(), "skipped: window title unreadable".into()),
         }
     } else {
         (Vec::new(), "window skipped (no Accessibility permission)".into())
@@ -743,8 +953,99 @@ mod tests {
     }
 
     #[test]
+    fn the_word_after_a_secret_name_is_dropped_without_an_assignment() {
+        // VERBA-73: tables, logs and `export` listings put only spaces, a tab,
+        // `|` or quotes between a compound secret name and its value.
+        for text in [
+            "DB_PASSWORD | hunterTwo\nuser_name fooBar",
+            "DB_PASSWORD\thunterTwo\tuser_name\tfooBar",
+            "\"DB_PASSWORD\" hunterTwo user_name fooBar",
+            "| DB_PASSWORD | hunterTwo | user_name | fooBar |",
+            "API_KEY 'hunter_two' user_name fooBar",
+            "accessToken \"hunterTwo\", user_name fooBar",
+            // A header row of names: each name hands on to the next.
+            "DB_PASSWORD API_KEY hunterTwo user_name fooBar",
+            "| DB_PASSWORD | API_KEY | hunterTwo | user_name | fooBar |",
+            // The name (or `Bearer`) at the end of a word with a separator.
+            "curl -H \"Authorization:Bearer hunterTwo\" user_name fooBar",
+            "{\"user\":\"bob\",\"password\": \"hunterTwo\"} user_name fooBar",
+            "url=x&password= hunterTwo user_name fooBar",
+            "env:DB_PASSWORD hunterTwo user_name fooBar",
+        ] {
+            let ids = extract_identifiers(text, 10);
+            assert!(!ids.iter().any(|t| t == "hunterTwo" || t == "hunter_two"), "{text:?} -> {ids:?}");
+            assert!(ids.contains(&"user_name".to_string()) && ids.contains(&"fooBar".to_string()), "{text:?} -> {ids:?}");
+        }
+        // The name itself stays a hint when nothing is assigned to it.
+        assert_eq!(extract_identifiers("DB_PASSWORD | hunterTwo", 10), vec!["DB_PASSWORD"]);
+    }
+
+    #[test]
+    fn a_secure_field_or_a_secret_file_withholds_the_window() {
+        assert_eq!(withheld(true, Some(".env — app"), None), Some(Withheld::Secure), "secure wins");
+        assert_eq!(withheld(false, Some("app — Zed"), Some("file:///Users/me/proj/.env")), Some(Withheld::SecretFile));
+        assert_eq!(withheld(false, Some(".env.local — verba — Visual Studio Code"), None), Some(Withheld::SecretFile));
+        assert_eq!(withheld(false, Some("main.rs — verba"), Some("file:///Users/me/proj/main.rs")), None);
+        assert_eq!(withheld(false, None, None), Some(Withheld::Unlabeled), "no title to check: fail-closed");
+        assert_eq!(withheld(false, Some("  "), None), Some(Withheld::Unlabeled));
+        assert_eq!(withheld(false, None, Some("file:///Users/me/proj/main.rs")), None);
+    }
+
+    #[test]
+    fn secret_files_are_recognized_by_title_or_path() {
+        for title in [
+            ".env — verba — Visual Studio Code",
+            ".env.local - Cursor",
+            "vim .env.production",
+            "● .envrc — app",
+            "prod.env",
+            "server.pem — certs",
+            "tls.key",
+            "id_rsa",
+            "nano ~/.ssh/id_ed25519",
+            "file:///Users/me/.aws/credentials",
+            "credentials.json — gcloud",
+            "secrets.yaml — deploy — Zed",
+            "client_secret.json",
+            "~/.netrc",
+            "cat ~/.pgpass",
+            "store.p12",
+            "release.keystore",
+            "secret.yaml — deploy — Zed",
+            "service-account-prod.json",
+            "backup.gpg",
+            // Editors and terminals put `:line` after the name.
+            "nvim .env:12",
+            "~/proj/.env:5 - hx",
+            "server.pem:3",
+            ".env.local:1",
+            "AuthKey_ABC123.p8 — Downloads",
+            ".htpasswd",
+            ".env-local",
+            ".env_prod",
+        ] {
+            assert!(looks_like_secret_file(title), "{title:?}");
+        }
+        for title in [
+            "keyboard.ts — verba",
+            "credentialStore.ts — verba — Visual Studio Code",
+            "env.ts",
+            "environment.rs",
+            "venv",
+            "context_hints.rs — verba",
+            "zsh",
+            "key_points.md",
+            "",
+        ] {
+            assert!(!looks_like_secret_file(title), "{title:?}");
+        }
+    }
+
+    #[test]
     fn secrets_in_urls_and_after_flags_are_dropped() {
         for text in [
+            "export KEYSTORE_PASSPHRASE=hunterTwo user_name fooBar",
+            "SESSION_COOKIE hunterTwo user_name fooBar",
             "DATABASE_URL=postgres://admin:hunterTwo@db:5432/app user_name fooBar",
             "open https://host/cb?token=hunterTwo user_name fooBar",
             "curl https://host/x?a=1&api_key=hunterTwo user_name fooBar",
@@ -828,8 +1129,55 @@ mod tests {
     #[test]
     fn tail_keeps_the_end_at_a_char_boundary() {
         assert_eq!(tail("abc", 5), "abc");
-        assert_eq!(tail("äöüxyz", 3), "xyz");
-        assert_eq!(tail("xäö", 2), "äö");
+        assert_eq!(tail("äöü\nxyz abc", 8), " abc", "cuts at a char boundary, then at the next line and word");
+        assert_eq!(tail("xäö", 2), "", "no line break after the cut: nothing");
+        assert_eq!(tail("abc def", 4), "", "a cut-off line is dropped whole");
+        assert_eq!(tail("ab\r\ncd ef\ngh", 9), " ef\ngh");
+        // A cut inside, before or behind the secret name must not leave its value.
+        for text in [
+            "a DB_PASSWORD=hunter_two b\nnext",
+            "DB_PASSWORD hunterTwo\nnext",
+            "DB_PASSWORD | hunterTwo\nnext",
+            "x DB_PASSWORD\nhunterTwo next",
+            "x DB_PASSWORD\n\n  hunterTwo next",
+            "x\nDB_PASSWORD hunterTwo next",
+            "x DB_PASSWORD\n| hunterTwo next",
+            "x\nBearer hunterTwo next",
+            "x\n| DB_PASSWORD | hunterTwo next",
+            "x\n\"password\": hunterTwo next",
+            "x DB_PASSWORD\nsecretSauce42 next",
+            "x DB_PASSWORD\nAPI_KEY_hunter next",
+            "x\nDB_PASSWORD API_KEY hunterTwo next",
+        ] {
+            for max in 1..=text.chars().count() {
+                let words = safe_words(tail(text, max));
+                assert!(!words.iter().any(|w| w.contains("hunter")), "{text:?} cut to {max}: {words:?}");
+            }
+        }
+        // The first word after the line break always goes; one that leads a
+        // secret takes the next word with it (also when that leads one).
+        assert_eq!(tail("x\n| fooBar baz", 13), " baz");
+        assert_eq!(tail("x\nDB_PASSWORD value keep", 23), " keep");
+        assert_eq!(tail("x\nDB_PASSWORD | API_KEY value keep", 33), " keep");
+        assert!(!safe_words(tail("x DB_PASSWORD\nsecretSauce42 next", 30)).contains(&"secretSauce42"));
+    }
+
+    #[test]
+    fn an_incomplete_walk_keeps_only_the_vetted_text() {
+        let text = "focusedValue\nTitle\nsplitEditorText\n".to_string();
+        let vetted = "focusedValue\nTitle\n".len();
+        assert_eq!(walk_result(text.clone(), vetted, true), text);
+        assert_eq!(walk_result(text, vetted, false), "focusedValue\nTitle\n");
+    }
+
+    #[test]
+    fn non_ascii_words_before_a_separator_do_not_panic() {
+        for text in ["Größe: 10", "für: x", "«Hinweis»: y", "Größe:10", "Straße=1 fooBar", "ÄÖÜ_PASSWORD: zz"] {
+            let _ = safe_words(text);
+            let _ = extract_identifiers(text, 40);
+        }
+        assert_eq!(name_before("Größe:", "Größe".len()), "e");
+        assert_eq!(name_before("ß_PASSWORD=", "ß_PASSWORD".len()), "_PASSWORD");
     }
 
     #[test]

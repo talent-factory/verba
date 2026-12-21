@@ -134,53 +134,17 @@ suite('DeepgramTauriProvider', () => {
 		assert.ok(fallbackKeyterms(primary).length < primary.length);
 	});
 
-	test('after a keyterm fallback, the same glossary goes out as its fallback at once, without retry (VERBA-82)', async () => {
-		invoke.onFirstCall().resolves({ text: 'hi', audioDurationSec: 2, keytermFallback: true });
-		invoke.resolves({ text: 'hi', audioDurationSec: 2 });
-
-		await provider.transcribe('/tmp/rec.wav', glossary);
-		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the duration of the kept response is passed on');
-		await provider.transcribe('/tmp/rec.wav', glossary);
-
-		const primary = truncateKeyterms(glossary);
-		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, fallbackKeyterms(primary));
-		assert.strictEqual(invoke.secondCall.args[1].fallbackKeyterms, null);
-
-		// A changed glossary is sent in full again, with its own fallback.
-		const changed = ['Verba', ...glossary];
-		await provider.transcribe('/tmp/rec.wav', changed);
-		assert.deepStrictEqual(invoke.thirdCall.args[1].keyterms, truncateKeyterms(changed));
-		assert.ok(Array.isArray(invoke.thirdCall.args[1].fallbackKeyterms));
-	});
-
-	test('a keyterm limit error that ends the transcription is remembered too (VERBA-82)', async () => {
+	test('always sends the full list with its fallback; Rust remembers a rejection (VERBA-82)', async () => {
 		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): Bad Request: Keyterm limit exceeded. Remove or shorten glossary terms.'));
-		invoke.resolves({ text: 'hi' });
+		invoke.resolves({ text: 'hi', audioDurationSec: 2 });
 
 		await assert.rejects(() => provider.transcribe('/tmp/rec.wav', glossary), /Keyterm limit exceeded/);
 		await provider.transcribe('/tmp/rec.wav', glossary);
 
-		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, fallbackKeyterms(truncateKeyterms(glossary)));
-		assert.strictEqual(invoke.secondCall.args[1].fallbackKeyterms, null);
-	});
-
-	test('another error does not mark the list as rejected (VERBA-82)', async () => {
-		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): corrupt or unsupported data'));
-		invoke.resolves({ text: 'hi' });
-
-		await assert.rejects(() => provider.transcribe('/tmp/rec.wav', glossary));
-		await provider.transcribe('/tmp/rec.wav', glossary);
-
-		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, truncateKeyterms(glossary));
-	});
-
-	test('a successful first request does not mark the list as rejected (VERBA-82)', async () => {
-		invoke.resolves({ text: 'hi' });
-
-		await provider.transcribe('/tmp/rec.wav', glossary);
-		await provider.transcribe('/tmp/rec.wav', glossary);
-
-		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, truncateKeyterms(glossary));
+		const primary = truncateKeyterms(glossary);
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, primary);
+		assert.deepStrictEqual(invoke.secondCall.args[1].fallbackKeyterms, fallbackKeyterms(primary));
+		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the duration of the kept response is passed on');
 	});
 
 	test('clears the stored key and rethrows a friendly message when the sentinel arrives as an Error', async () => {

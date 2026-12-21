@@ -56,11 +56,6 @@ pub struct TranscriptionResult {
     /// (billed) response; `None` if the header is unusable.
     #[serde(rename = "audioDurationSec", skip_serializing_if = "Option::is_none")]
     audio_duration_sec: Option<f64>,
-    /// Deepgram rejected `keyterms` as over its limit and the transcript came
-    /// from the retry with `fallback_keyterms` (VERBA-82). The frontend then
-    /// sends that list's fallback at once next time.
-    #[serde(rename = "keytermFallback", skip_serializing_if = "std::ops::Not::not")]
-    keyterm_fallback: bool,
 }
 
 /// Duration in seconds of a PCM WAV file: the `data` chunk size divided by the
@@ -130,7 +125,14 @@ pub async fn deepgram_transcribe(
     // request id it runs unmediated, exactly as before. The VERBA-78 and
     // VERBA-82 retries run inside, so a cancel stops them too.
     let work = async {
-        let mut plan = RetryPlan::new(keyterms, fallback_keyterms, pinned);
+        let known = REJECTED_KEYTERMS.lock().ok().and_then(|g| *g);
+        let mut plan = RetryPlan::new(keyterms, fallback_keyterms, pinned, known);
+        if plan.known_to_fail {
+            eprintln!(
+                "[Verba] deepgram_transcribe: keyterms rejected before; sending the shorter list of {} at once",
+                plan.keyterms.len()
+            );
+        }
         let mut audio = audio;
         let outcome = loop {
             // The audio is kept only while a retry is still possible.
@@ -147,7 +149,12 @@ pub async fn deepgram_transcribe(
                         "[Verba] deepgram_transcribe: Deepgram refused model version {MULTI_BATCH_VERSION} ({message}); retrying once without version"
                     );
                 }
-                Next::RetryWithFallback { message, rejected, sending } => {
+                Next::RetryWithFallback { message, rejected, sending, remember } => {
+                    // Remembered at once (not after the retry), so a cancel or a
+                    // failed retry does not make the next dictation upload twice.
+                    if let Ok(mut guard) = REJECTED_KEYTERMS.lock() {
+                        *guard = Some(remember);
+                    }
                     eprintln!(
                         "[Verba] deepgram_transcribe: Deepgram rejected {rejected} keyterms as over its limit ({message}); retrying once with {sending}"
                     );
@@ -155,11 +162,7 @@ pub async fn deepgram_transcribe(
             }
         };
         // Only the kept response carries the duration, so the cost is counted once.
-        outcome.map(|result| TranscriptionResult {
-            audio_duration_sec,
-            keyterm_fallback: plan.fallback_used,
-            ..result
-        })
+        outcome.map(|result| TranscriptionResult { audio_duration_sec, ..result })
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -186,8 +189,43 @@ enum Attempt {
 enum Next {
     Finish(Result<TranscriptionResult, String>),
     RetryUnpinned { message: String },
-    RetryWithFallback { message: String, rejected: usize, sending: usize },
+    RetryWithFallback { message: String, rejected: usize, sending: usize, remember: RejectedKeyterms },
 }
+
+/// A keyterm list Deepgram rejected as over its limit (VERBA-82), remembered
+/// until the app quits like [`PIN_REFUSED`]: a hash of its first `len` terms,
+/// the part its fallback kept. That is the glossary; context hints (VERBA-68)
+/// come after it and change with every dictation, so matching the whole list
+/// would never hit. Only a hash, never the terms (they may come from the screen).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RejectedKeyterms {
+    len: usize,
+    hash: u64,
+}
+
+impl RejectedKeyterms {
+    /// `rejected` is never empty (an empty list cannot exceed the limit).
+    fn of(rejected: &[String], fallback_len: usize) -> Self {
+        let len = fallback_len.max(1).min(rejected.len());
+        Self { len, hash: hash_terms(&rejected[..len]) }
+    }
+
+    /// Whether `keyterms` starts like the rejected list. A wrong match only
+    /// sends the shorter list; it never fails a dictation.
+    fn matches(&self, keyterms: &[String]) -> bool {
+        keyterms.len() >= self.len && hash_terms(&keyterms[..self.len]) == self.hash
+    }
+}
+
+fn hash_terms(terms: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    terms.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// See [`RejectedKeyterms`].
+static REJECTED_KEYTERMS: std::sync::Mutex<Option<RejectedKeyterms>> = std::sync::Mutex::new(None);
 
 /// The retries one transcription may still take: each at most once, so a
 /// transcription makes at most three requests (VERBA-78 version pin, VERBA-82
@@ -197,15 +235,23 @@ struct RetryPlan {
     keyterms: Vec<String>,
     fallback: Option<Vec<String>>,
     pinned: bool,
-    fallback_used: bool,
+    /// The list starts like one Deepgram rejected before: its fallback is sent
+    /// at once, without a keyterm retry.
+    known_to_fail: bool,
 }
 
 impl RetryPlan {
     /// A fallback is kept only if it is shorter than `keyterms`: sending the
-    /// same list again could only be rejected again.
-    fn new(keyterms: Vec<String>, fallback: Option<Vec<String>>, pinned: bool) -> Self {
+    /// same list again could only be rejected again. If `keyterms` starts like
+    /// a list rejected before (`known`), the fallback is sent instead, at once.
+    fn new(keyterms: Vec<String>, fallback: Option<Vec<String>>, pinned: bool, known: Option<RejectedKeyterms>) -> Self {
         let fallback = fallback.filter(|f| f.len() < keyterms.len());
-        Self { keyterms, fallback, pinned, fallback_used: false }
+        if let (Some(rejected), Some(_)) = (known, &fallback) {
+            if rejected.matches(&keyterms) {
+                return Self { keyterms: fallback.unwrap_or_default(), fallback: None, pinned, known_to_fail: true };
+            }
+        }
+        Self { keyterms, fallback, pinned, known_to_fail: false }
     }
 
     fn can_retry(&self) -> bool {
@@ -222,9 +268,9 @@ impl RetryPlan {
             Attempt::VersionRejected { message } => Next::Finish(Err(message)),
             Attempt::KeytermLimit { message } => match self.fallback.take() {
                 Some(fallback) => {
+                    let remember = RejectedKeyterms::of(&self.keyterms, fallback.len());
                     let rejected = std::mem::replace(&mut self.keyterms, fallback).len();
-                    self.fallback_used = true;
-                    Next::RetryWithFallback { message, rejected, sending: self.keyterms.len() }
+                    Next::RetryWithFallback { message, rejected, sending: self.keyterms.len(), remember }
                 }
                 None => Next::Finish(Err(keyterm_limit_error(&message))),
             },
@@ -444,7 +490,6 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         text,
         detected_language,
         audio_duration_sec: None,
-        keyterm_fallback: false,
     }
 }
 
@@ -624,14 +669,18 @@ mod tests {
 
     #[test]
     fn a_keyterm_limit_is_retried_once_with_the_fallback() {
-        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), false);
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), false, None);
         assert!(plan.can_retry());
         assert_eq!(
             plan.next(keyterm_limit()),
-            Next::RetryWithFallback { message: "limit".into(), rejected: 50, sending: 30 }
+            Next::RetryWithFallback {
+                message: "limit".into(),
+                rejected: 50,
+                sending: 30,
+                remember: RejectedKeyterms::of(&terms(50), 30)
+            }
         );
         assert_eq!(plan.keyterms, terms(30));
-        assert!(plan.fallback_used);
         assert!(!plan.can_retry());
         // The fallback rejected too: reported, no third request.
         assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
@@ -640,18 +689,18 @@ mod tests {
     #[test]
     fn no_retry_without_a_shorter_fallback() {
         for fallback in [None, Some(terms(50)), Some(terms(60))] {
-            let mut plan = RetryPlan::new(terms(50), fallback, false);
+            let mut plan = RetryPlan::new(terms(50), fallback, false, None);
             assert!(!plan.can_retry());
             assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
-            assert!(!plan.fallback_used);
+            assert_eq!(plan.keyterms, terms(50));
         }
         // No keyterms at all: an empty fallback is not shorter.
-        assert!(!RetryPlan::new(vec![], Some(vec![]), false).can_retry());
+        assert!(!RetryPlan::new(vec![], Some(vec![]), false, None).can_retry());
     }
 
     #[test]
     fn keyterm_then_version_retry_makes_three_requests() {
-        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true);
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true, None);
         assert!(matches!(plan.next(keyterm_limit()), Next::RetryWithFallback { .. }));
         assert!(plan.pinned, "the keyterm retry keeps the pin");
         assert!(plan.can_retry());
@@ -665,7 +714,7 @@ mod tests {
 
     #[test]
     fn version_then_keyterm_retry_makes_three_requests() {
-        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true);
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), true, None);
         assert!(matches!(plan.next(version_rejected()), Next::RetryUnpinned { .. }));
         assert!(plan.can_retry());
         assert!(matches!(plan.next(keyterm_limit()), Next::RetryWithFallback { sending: 30, .. }));
@@ -681,7 +730,7 @@ mod tests {
         for pinned in [true, false] {
             for fallback in [None, Some(terms(2)), Some(terms(5)), Some(terms(9))] {
                 for sequence in 0..8u8 {
-                    let mut plan = RetryPlan::new(terms(5), fallback.clone(), pinned);
+                    let mut plan = RetryPlan::new(terms(5), fallback.clone(), pinned, None);
                     let mut requests = 0;
                     for step in 0..3 {
                         let attempt = if sequence >> step & 1 == 1 { keyterm_limit() } else { version_rejected() };
@@ -699,10 +748,49 @@ mod tests {
     }
 
     #[test]
+    fn a_list_starting_like_a_rejected_one_sends_its_fallback_at_once() {
+        // Rejected: 50 terms (glossary of 30 + hints), fallback kept the first 30.
+        let remember = RejectedKeyterms::of(&terms(50), 30);
+        // Same glossary, other context hints after it.
+        let mut next: Vec<String> = terms(30);
+        next.extend((0..15).map(|i| format!("hint{i}")));
+        let plan = RetryPlan::new(next.clone(), Some(terms(28)), true, Some(remember));
+        assert!(plan.known_to_fail);
+        assert_eq!(plan.keyterms, terms(28));
+        assert!(plan.fallback.is_none(), "no second keyterm retry");
+        assert!(plan.pinned, "the version retry stays possible");
+        // Another glossary: the full list again, with its retry.
+        let mut other = vec!["Verba".to_string()];
+        other.extend(terms(40));
+        let plan = RetryPlan::new(other.clone(), Some(terms(20)), false, Some(remember));
+        assert!(!plan.known_to_fail);
+        assert_eq!(plan.keyterms, other);
+        // No shorter fallback: nothing to send instead, the list goes out as is.
+        let plan = RetryPlan::new(next.clone(), None, false, Some(remember));
+        assert!(!plan.known_to_fail);
+        assert_eq!(plan.keyterms, next);
+    }
+
+    #[test]
+    fn the_remembered_prefix_is_what_the_fallback_kept() {
+        let remember = RejectedKeyterms::of(&terms(50), 30);
+        assert_eq!(remember.len, 30);
+        assert!(remember.matches(&terms(30)));
+        assert!(remember.matches(&terms(60)));
+        assert!(!remember.matches(&terms(29)));
+        let mut changed = terms(50);
+        changed[3] = "changed".into();
+        assert!(!remember.matches(&changed));
+        // An empty fallback (a single term halved) still remembers that term.
+        let single = RejectedKeyterms::of(&terms(1), 0);
+        assert_eq!(single.len, 1);
+        assert!(!single.matches(&[]));
+    }
+
+    #[test]
     fn a_finished_attempt_is_passed_through() {
-        let mut plan = RetryPlan::new(terms(5), Some(terms(2)), true);
+        let mut plan = RetryPlan::new(terms(5), Some(terms(2)), true, None);
         assert_eq!(plan.next(Attempt::Done(Err("boom".into()))), Next::Finish(Err("boom".into())));
-        assert!(!plan.fallback_used);
     }
 
     #[test]
@@ -744,7 +832,6 @@ mod tests {
                 text: "hello world".to_string(),
                 detected_language: Some("en".to_string()),
                 audio_duration_sec: None,
-                keyterm_fallback: false,
             }
         );
     }
@@ -804,18 +891,8 @@ mod tests {
 
     #[test]
     fn the_duration_is_serialized_for_the_frontend() {
-        let r = TranscriptionResult {
-            text: "x".into(),
-            detected_language: None,
-            audio_duration_sec: Some(2.0),
-            keyterm_fallback: false,
-        };
+        let r = TranscriptionResult { text: "x".into(), detected_language: None, audio_duration_sec: Some(2.0) };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
-        let fallback = TranscriptionResult { keyterm_fallback: true, ..r };
-        assert_eq!(
-            serde_json::to_value(&fallback).unwrap(),
-            json!({ "text": "x", "audioDurationSec": 2.0, "keytermFallback": true })
-        );
     }
 
     #[test]

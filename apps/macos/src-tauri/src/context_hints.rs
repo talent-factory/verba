@@ -341,8 +341,17 @@ const SAFE_GIT_CONFIG: &[&str] = &[
     "-c", "gpg.x509.program=/usr/bin/false",
     // No network: a partial clone would fetch missing objects lazily
     // through the repo's remote/transport config.
+    // `protocol.<name>.allow` wins over `protocol.allow`, so each is set.
     "-c", "protocol.allow=never",
+    "-c", "protocol.file.allow=never",
+    "-c", "protocol.ext.allow=never",
+    "-c", "protocol.ssh.allow=never",
+    "-c", "protocol.git.allow=never",
+    "-c", "protocol.http.allow=never",
+    "-c", "protocol.https.allow=never",
     "-c", "core.sshCommand=/usr/bin/false",
+    "-c", "core.askPass=/usr/bin/false",
+    "-c", "credential.helper=",
     "-c", "diff.renames=false",
 ];
 
@@ -366,6 +375,8 @@ fn git_within(root: &str, args: &[&str], timeout: Duration) -> Result<String, St
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_PROTOCOL_FROM_USER", "0")
+        .env("GIT_ASKPASS", "/usr/bin/false")
+        .env("SSH_ASKPASS", "/usr/bin/false")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()

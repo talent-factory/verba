@@ -248,7 +248,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 		try {
 			response = await this.requestWithVersionFallback(client, audioBuffer, options);
 		} catch (err: unknown) {
-			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403)) {
+			// A 403 refusing the model (the retry, or a fixed language) is not a bad key (VERBA-78).
+			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403) && !isVersionRejection(err)) {
 				this._client = null;
 				const deleted = await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey);
 				throw new Error(deleted ? INVALID_DEEPGRAM_API_KEY_MESSAGE : REPLACED_DEEPGRAM_API_KEY_MESSAGE);

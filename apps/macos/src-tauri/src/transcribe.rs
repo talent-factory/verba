@@ -148,6 +148,7 @@ pub async fn deepgram_transcribe(
 }
 
 /// Outcome of one `/listen` request (VERBA-78).
+#[derive(Debug, PartialEq)]
 enum Attempt {
     /// Final: a transcript or an error for the frontend.
     Done(Result<TranscriptionResult, String>),
@@ -159,7 +160,7 @@ enum Attempt {
 /// Sends one request. `pinned` says whether `params` carry the version pin,
 /// so only then can a refusal become [`Attempt::VersionRejected`]. The body of
 /// a 401/403 is read first: a refused model was seen as a 403, which must not
-/// clear the API key.
+/// clear the API key ([`classify`]).
 async fn request_once(
     client: &reqwest::Client,
     api_key: &str,
@@ -193,18 +194,27 @@ async fn request_once(
         }
     };
 
-    if pinned && is_version_rejection(status, &raw_body) {
-        return Attempt::VersionRejected { message: build_error_message(status, &raw_body) };
+    classify(status, &raw_body, pinned)
+}
+
+/// Turns one response into an [`Attempt`] (VERBA-78; pure, tested). A refusal
+/// of the model ([`is_version_rejection`]) is checked before the 401/403 key
+/// path: pinned, it asks for the retry; unpinned (the retry itself or a fixed
+/// language), it is an ordinary error, never `deepgram_unauthorized`, so a
+/// valid key is not cleared because the account lacks a model.
+fn classify(status: u16, raw_body: &str, pinned: bool) -> Attempt {
+    if is_version_rejection(status, raw_body) {
+        let message = build_error_message(status, raw_body);
+        return if pinned { Attempt::VersionRejected { message } } else { Attempt::Done(Err(message)) };
     }
-    if unauthorized {
+    if status == 401 || status == 403 {
         return Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string()));
     }
     if !(200..300).contains(&status) {
-        return Attempt::Done(Err(build_error_message(status, &raw_body)));
+        return Attempt::Done(Err(build_error_message(status, raw_body)));
     }
-
     Attempt::Done(
-        serde_json::from_str::<serde_json::Value>(&raw_body)
+        serde_json::from_str::<serde_json::Value>(raw_body)
             .map(|body| parse_transcription(&body))
             .map_err(|e| format!("Transcription failed ({status}): could not parse response: {e}")),
     )
@@ -412,6 +422,44 @@ mod tests {
         assert!(!is_version_rejection(400, r#"{"err_msg":"corrupt or unsupported data"}"#));
         assert!(!is_version_rejection(403, r#"{"err_msg":"Invalid credentials."}"#));
         assert!(!is_version_rejection(400, ""));
+    }
+
+    #[test]
+    fn classify_retries_only_a_pinned_model_refusal() {
+        let no_access = r#"{"err_msg":"Project does not have access to the requested model."}"#;
+        let no_such = r#"{"err_msg":"No such model/version combination found."}"#;
+        assert!(matches!(classify(403, no_access, true), Attempt::VersionRejected { .. }));
+        assert!(matches!(classify(400, no_such, true), Attempt::VersionRejected { .. }));
+        // The retry (unpinned) is never retried again.
+        assert!(matches!(classify(400, no_such, false), Attempt::Done(Err(_))));
+    }
+
+    #[test]
+    fn classify_never_takes_a_model_refusal_for_a_bad_key() {
+        let no_access = r#"{"err_msg":"Project does not have access to the requested model."}"#;
+        for pinned in [true, false] {
+            assert_ne!(classify(403, no_access, pinned), Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string())));
+        }
+        assert_eq!(
+            classify(403, no_access, false),
+            Attempt::Done(Err("Transcription failed (403): Project does not have access to the requested model.".to_string()))
+        );
+    }
+
+    #[test]
+    fn classify_keeps_the_key_path_for_real_auth_errors() {
+        let unauthorized = Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string()));
+        assert_eq!(classify(403, r#"{"err_msg":"Invalid credentials."}"#, true), unauthorized);
+        assert_eq!(classify(401, r#"{"err_msg":"Invalid credentials."}"#, true), unauthorized);
+        assert_eq!(classify(401, r#"{"err_msg":"model"}"#, true), unauthorized);
+        assert!(matches!(classify(429, r#"{"err_msg":"model"}"#, true), Attempt::Done(Err(m)) if m.contains("429")));
+    }
+
+    #[test]
+    fn classify_parses_a_success() {
+        let body = r#"{"results":{"channels":[{"alternatives":[{"transcript":"hallo","languages":["de"]}]}]}}"#;
+        let Attempt::Done(Ok(result)) = classify(200, body, true) else { panic!("expected a transcript") };
+        assert_eq!(result.text, "hallo");
     }
 
     #[test]

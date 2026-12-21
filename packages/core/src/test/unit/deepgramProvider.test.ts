@@ -324,6 +324,28 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.strictEqual(secretStorage.delete.called, false);
 	});
 
+	test('a 403 for bad credentials on a pinned request still clears the key, without a retry (VERBA-78)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		transcribeFile.rejects(apiError(403, '{"err_code":"FORBIDDEN","err_msg":"Invalid credentials."}'));
+
+		await assert.rejects(() => provider.transcribe('audio.wav'), /Invalid Deepgram API key/);
+		assert.strictEqual(transcribeFile.callCount, 1);
+		assert.strictEqual(secretStorage.delete.calledOnceWith(API_KEY_STORAGE_KEY), true);
+	});
+
+	test('a 403 refusing the model on the retry keeps the key (VERBA-78)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		transcribeFile.rejects(apiError(403, NO_MODEL_ACCESS));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			await assert.rejects(() => provider.transcribe('audio.wav'), /Transcription failed: .*requested model/);
+		} finally {
+			warn.restore();
+		}
+		assert.strictEqual(transcribeFile.callCount, 2);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
 	test('a failed retry is reported like any other error (VERBA-78)', async () => {
 		const { provider, transcribeFile } = makeProvider();
 		transcribeFile.resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });

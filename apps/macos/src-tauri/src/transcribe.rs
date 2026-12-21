@@ -9,6 +9,7 @@
 //! concrete `TranscriptionBackend` (from `@verba/core`) that calls it.
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::cancel::{run_cancellable, CancelRegistry, Cancelled};
@@ -105,7 +106,7 @@ pub async fn deepgram_transcribe(
         .map_err(|e| format!("Transcription failed: could not read recording: {e}"))?;
     let audio_duration_sec = wav_duration_sec(&audio);
 
-    let params = build_query_params(language, &keyterms);
+    let pinned = should_pin(&language, &PIN_REFUSED);
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -117,52 +118,120 @@ pub async fn deepgram_transcribe(
     // `withTranscribeTimeout` firing `cancel_request` with `request_id`) stops
     // the reqwest mid-flight instead of letting it run to the 30s `reqwest`
     // timeout and still bill Deepgram for a discarded result (TF-521). With no
-    // request id it runs unmediated, exactly as before.
+    // request id it runs unmediated, exactly as before. The VERBA-78 retry runs
+    // inside, so a cancel stops it too.
     let work = async {
-        let response = client
-            .post("https://api.deepgram.com/v1/listen")
-            .query(&params)
-            .header("Authorization", format!("Token {api_key}"))
-            .header("Content-Type", "audio/wav")
-            .body(audio)
-            .send()
-            .await
-            .map_err(send_error_message)?;
-
-        let status = response.status();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(DEEPGRAM_UNAUTHORIZED.to_string());
-        }
-
-        let raw_body = response.text().await.map_err(|e| {
-            format!(
-                "Transcription failed ({}): could not read response body: {}",
-                status.as_u16(),
-                e.without_url()
-            )
-        })?;
-
-        if !status.is_success() {
-            return Err(build_error_message(status.as_u16(), &raw_body));
-        }
-
-        let body: serde_json::Value = serde_json::from_str(&raw_body).map_err(|e| {
-            format!(
-                "Transcription failed ({}): could not parse response: {e}",
-                status.as_u16()
-            )
-        })?;
-
-        Ok::<TranscriptionResult, String>(TranscriptionResult {
-            audio_duration_sec,
-            ..parse_transcription(&body)
-        })
+        let params = build_query_params(&language, &keyterms, pinned);
+        // Only a pinned request can be retried, so only then is the audio kept.
+        let (first_body, retry_body) = if pinned { (audio.clone(), audio) } else { (audio, Vec::new()) };
+        let outcome = match request_once(&client, &api_key, &params, first_body, pinned).await {
+            Attempt::VersionRejected { message } => {
+                // Remembered until the app quits: later `multi` dictations go
+                // out unpinned at once instead of uploading the audio twice.
+                PIN_REFUSED.store(true, Ordering::Relaxed);
+                // Refused requests are not billed; only the retry's result
+                // carries the duration, so the cost is counted once.
+                eprintln!(
+                    "[Verba] deepgram_transcribe: Deepgram refused model version {MULTI_BATCH_VERSION} ({message}); retrying once without version"
+                );
+                let unpinned = build_query_params(&language, &keyterms, false);
+                match request_once(&client, &api_key, &unpinned, retry_body, false).await {
+                    Attempt::Done(result) => result,
+                    Attempt::VersionRejected { message } => Err(message),
+                }
+            }
+            Attempt::Done(result) => result,
+        };
+        outcome.map(|result| TranscriptionResult { audio_duration_sec, ..result })
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
         Ok(result) => result,
         Err(Cancelled) => Err("deepgram_transcribe cancelled".to_string()),
     }
+}
+
+/// Outcome of one `/listen` request (VERBA-78).
+#[derive(Debug, PartialEq)]
+enum Attempt {
+    /// Final: a transcript or an error for the frontend.
+    Done(Result<TranscriptionResult, String>),
+    /// Deepgram refused the pinned model version; retry without it.
+    /// `message` is the status-coded error, without URL or keyterms.
+    VersionRejected { message: String },
+}
+
+/// Sends one request. `pinned` says whether `params` carry the version pin,
+/// so only then can a refusal become [`Attempt::VersionRejected`]. The body of
+/// a 401/403 is read first: a refused model was seen as a 403, which must not
+/// clear the API key ([`classify`]).
+async fn request_once(
+    client: &reqwest::Client,
+    api_key: &str,
+    params: &[(&'static str, String)],
+    audio: Vec<u8>,
+    pinned: bool,
+) -> Attempt {
+    let response = match client
+        .post("https://api.deepgram.com/v1/listen")
+        .query(params)
+        .header("Authorization", format!("Token {api_key}"))
+        .header("Content-Type", "audio/wav")
+        .body(audio)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => return Attempt::Done(Err(send_error_message(e))),
+    };
+
+    let status = response.status().as_u16();
+    let unauthorized = status == 401 || status == 403;
+    let raw_body = match response.text().await {
+        Ok(body) => body,
+        Err(_) if unauthorized => return Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string())),
+        Err(e) => {
+            return Attempt::Done(Err(format!(
+                "Transcription failed ({status}): could not read response body: {}",
+                e.without_url()
+            )))
+        }
+    };
+
+    classify(status, &raw_body, pinned)
+}
+
+/// Turns one response into an [`Attempt`] (VERBA-78; pure, tested). A refusal
+/// of the model ([`is_version_rejection`]) is checked before the 401/403 key
+/// path: pinned, it asks for the retry; unpinned (the retry itself or a fixed
+/// language), it is an ordinary error, never `deepgram_unauthorized`, so a
+/// valid key is not cleared because the account lacks a model.
+fn classify(status: u16, raw_body: &str, pinned: bool) -> Attempt {
+    if is_version_rejection(status, raw_body) {
+        let message = build_error_message(status, raw_body);
+        return if pinned { Attempt::VersionRejected { message } } else { Attempt::Done(Err(message)) };
+    }
+    if status == 401 || status == 403 {
+        return Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string()));
+    }
+    if !(200..300).contains(&status) {
+        return Attempt::Done(Err(build_error_message(status, raw_body)));
+    }
+    Attempt::Done(
+        serde_json::from_str::<serde_json::Value>(raw_body)
+            .map(|body| parse_transcription(&body))
+            .map_err(|e| format!("Transcription failed ({status}): could not parse response: {e}")),
+    )
+}
+
+/// Whether Deepgram refused the pinned model version (VERBA-78): status
+/// 400/403/404 and a body naming the model or version ("No such
+/// model/version combination found", "Project does not have access to the
+/// requested model"). 401, 429, 5xx never are. Mirrors core's
+/// `isVersionRejection`.
+fn is_version_rejection(status: u16, raw_body: &str) -> bool {
+    let body = raw_body.to_lowercase();
+    matches!(status, 400 | 403 | 404) && (body.contains("model") || body.contains("version"))
 }
 
 /// The error for a request that got no HTTP response. Without the URL:
@@ -189,19 +258,30 @@ fn send_error_message(e: reqwest::Error) -> String {
 /// core's `DEEPGRAM_MULTI_BATCH_VERSION` (test-checked).
 const MULTI_BATCH_VERSION: &str = "2026-01-27.9107";
 
+/// Set once Deepgram refused [`MULTI_BATCH_VERSION`] (VERBA-78); until the app
+/// quits, `multi` requests are then sent without the pin.
+static PIN_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a request in `language` carries the version pin: only `multi`, and
+/// only while Deepgram has not refused the pin in this process.
+fn should_pin(language: &str, refused: &AtomicBool) -> bool {
+    language == "multi" && !refused.load(Ordering::Relaxed)
+}
+
 /// Builds the Deepgram `/listen` query params. `language` is passed through
 /// verbatim ("multi" for multilingual code-switching, or a specific code like
 /// "de"). `detect_language` is intentionally NOT set — combining it with an
 /// explicit `language` produced wrong-language transcripts. `multi` pins
-/// [`MULTI_BATCH_VERSION`].
-fn build_query_params(language: String, keyterms: &[String]) -> Vec<(&'static str, String)> {
+/// [`MULTI_BATCH_VERSION`] when `pin_version` is set (`false` for the VERBA-78
+/// retry).
+fn build_query_params(language: &str, keyterms: &[String], pin_version: bool) -> Vec<(&'static str, String)> {
     let is_multi = language == "multi";
     let mut params: Vec<(&'static str, String)> = vec![
         ("model", "nova-3".to_string()),
-        ("language", language),
+        ("language", language.to_string()),
         ("smart_format", "true".to_string()),
     ];
-    if is_multi {
+    if is_multi && pin_version {
         params.push(("version", MULTI_BATCH_VERSION.to_string()));
     }
     for kt in keyterms {
@@ -312,7 +392,7 @@ mod tests {
 
     #[test]
     fn build_query_params_sets_language_and_omits_detect_language() {
-        let p = build_query_params("de".to_string(), &[]);
+        let p = build_query_params("de", &[], true);
         assert!(p.contains(&("language", "de".to_string())));
         assert!(p.contains(&("model", "nova-3".to_string())));
         assert!(p.iter().all(|(k, _)| *k != "detect_language"));
@@ -320,10 +400,89 @@ mod tests {
 
     #[test]
     fn build_query_params_pins_the_model_version_only_for_multi() {
-        let multi = build_query_params("multi".to_string(), &[]);
+        let multi = build_query_params("multi", &[], true);
         assert!(multi.contains(&("version", MULTI_BATCH_VERSION.to_string())));
-        let fixed = build_query_params("de".to_string(), &[]);
+        let fixed = build_query_params("de", &[], true);
         assert!(fixed.iter().all(|(k, _)| *k != "version"));
+    }
+
+    #[test]
+    fn the_retry_params_drop_only_the_version() {
+        let keyterms = ["Verba".to_string()];
+        let pinned = build_query_params("multi", &keyterms, true);
+        let unpinned = build_query_params("multi", &keyterms, false);
+        let expected: Vec<_> = pinned.iter().filter(|(k, _)| *k != "version").cloned().collect();
+        assert_eq!(unpinned, expected);
+        assert_eq!(pinned.len(), unpinned.len() + 1);
+    }
+
+    #[test]
+    fn a_refused_model_version_is_a_version_rejection() {
+        let no_such = r#"{"err_code":"Bad Request","err_msg":"Bad Request: No such model/version combination found."}"#;
+        let no_access = r#"{"err_code":"INSUFFICIENT_PERMISSIONS","err_msg":"Project does not have access to the requested model."}"#;
+        assert!(is_version_rejection(400, no_such));
+        assert!(is_version_rejection(404, no_such));
+        assert!(is_version_rejection(403, no_access));
+        assert!(is_version_rejection(400, "unknown VERSION"));
+    }
+
+    #[test]
+    fn other_errors_are_not_a_version_rejection() {
+        let model = r#"{"err_msg":"model"}"#;
+        assert!(!is_version_rejection(401, model));
+        assert!(!is_version_rejection(429, model));
+        assert!(!is_version_rejection(500, model));
+        assert!(!is_version_rejection(200, model));
+        assert!(!is_version_rejection(400, r#"{"err_msg":"corrupt or unsupported data"}"#));
+        assert!(!is_version_rejection(403, r#"{"err_msg":"Invalid credentials."}"#));
+        assert!(!is_version_rejection(400, ""));
+    }
+
+    #[test]
+    fn classify_retries_only_a_pinned_model_refusal() {
+        let no_access = r#"{"err_msg":"Project does not have access to the requested model."}"#;
+        let no_such = r#"{"err_msg":"No such model/version combination found."}"#;
+        assert!(matches!(classify(403, no_access, true), Attempt::VersionRejected { .. }));
+        assert!(matches!(classify(400, no_such, true), Attempt::VersionRejected { .. }));
+        // The retry (unpinned) is never retried again.
+        assert!(matches!(classify(400, no_such, false), Attempt::Done(Err(_))));
+    }
+
+    #[test]
+    fn classify_never_takes_a_model_refusal_for_a_bad_key() {
+        let no_access = r#"{"err_msg":"Project does not have access to the requested model."}"#;
+        for pinned in [true, false] {
+            assert_ne!(classify(403, no_access, pinned), Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string())));
+        }
+        assert_eq!(
+            classify(403, no_access, false),
+            Attempt::Done(Err("Transcription failed (403): Project does not have access to the requested model.".to_string()))
+        );
+    }
+
+    #[test]
+    fn classify_keeps_the_key_path_for_real_auth_errors() {
+        let unauthorized = Attempt::Done(Err(DEEPGRAM_UNAUTHORIZED.to_string()));
+        assert_eq!(classify(403, r#"{"err_msg":"Invalid credentials."}"#, true), unauthorized);
+        assert_eq!(classify(401, r#"{"err_msg":"Invalid credentials."}"#, true), unauthorized);
+        assert_eq!(classify(401, r#"{"err_msg":"model"}"#, true), unauthorized);
+        assert!(matches!(classify(429, r#"{"err_msg":"model"}"#, true), Attempt::Done(Err(m)) if m.contains("429")));
+    }
+
+    #[test]
+    fn classify_parses_a_success() {
+        let body = r#"{"results":{"channels":[{"alternatives":[{"transcript":"hallo","languages":["de"]}]}]}}"#;
+        let Attempt::Done(Ok(result)) = classify(200, body, true) else { panic!("expected a transcript") };
+        assert_eq!(result.text, "hallo");
+    }
+
+    #[test]
+    fn a_refused_pin_is_not_sent_again() {
+        let refused = AtomicBool::new(false);
+        assert!(should_pin("multi", &refused));
+        assert!(!should_pin("de", &refused));
+        refused.store(true, Ordering::Relaxed);
+        assert!(!should_pin("multi", &refused));
     }
 
     #[test]
@@ -335,7 +494,7 @@ mod tests {
 
     #[test]
     fn build_query_params_appends_keyterms() {
-        let p = build_query_params("multi".to_string(), &["Verba:2".to_string()]);
+        let p = build_query_params("multi", &["Verba:2".to_string()], true);
         assert!(p.contains(&("keyterm", "Verba:2".to_string())));
     }
 

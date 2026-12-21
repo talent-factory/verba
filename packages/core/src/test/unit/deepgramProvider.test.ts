@@ -9,6 +9,7 @@ import {
 	detectedLanguageOf,
 	DEEPGRAM_MULTI_BATCH_VERSION,
 	API_KEY_STORAGE_KEY,
+	isVersionRejection,
 } from '../../deepgramProvider';
 
 // Fake SecretStore matching the SecretStore interface in adapters.ts
@@ -276,6 +277,149 @@ suite('DeepgramProvider.transcribe', () => {
 		transcribeFile.resolves(okResponse('', 'en'));
 
 		await assert.rejects(() => provider.transcribe('audio.wav'), /No speech detected/);
+	});
+
+	// VERBA-78: a refused version pin is retried once without `version`.
+	function apiError(status: number, message: string): Error {
+		return Object.assign(new Error(message), { status });
+	}
+	const NO_SUCH_VERSION =
+		'{"err_code":"Bad Request","err_msg":"Bad Request: No such model/version combination found.","request_id":"r"}';
+	const NO_MODEL_ACCESS =
+		'{"err_code":"INSUFFICIENT_PERMISSIONS","err_msg":"Project does not have access to the requested model."}';
+
+	test('a refused version pin (error union) is retried once without version (VERBA-78)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		transcribeFile.onSecondCall().resolves(okResponse('hallo', undefined));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			const result = await provider.transcribe('audio.wav', ['customerLedgerId']);
+			assert.strictEqual(result.text, 'hallo');
+		} finally {
+			warn.restore();
+		}
+
+		assert.strictEqual(transcribeFile.callCount, 2);
+		const [first, second] = [transcribeFile.firstCall.args[1], transcribeFile.secondCall.args[1]];
+		assert.strictEqual(first.version, DEEPGRAM_MULTI_BATCH_VERSION);
+		assert.ok(!('version' in second));
+		assert.deepStrictEqual({ ...second, version: first.version }, first);
+		assert.strictEqual(warn.callCount, 1);
+		assert.ok(!String(warn.firstCall.args[0]).includes('customerLedgerId'), 'log must not name the keyterms');
+	});
+
+	test('a 403 for the pinned model is retried and never deletes the key (VERBA-78)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		transcribeFile.onFirstCall().rejects(apiError(403, NO_MODEL_ACCESS));
+		transcribeFile.onSecondCall().resolves(okResponse('hi', 'en'));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			assert.strictEqual((await provider.transcribe('audio.wav')).text, 'hi');
+		} finally {
+			warn.restore();
+		}
+
+		assert.strictEqual(transcribeFile.callCount, 2);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('after a refused pin, later multi requests go out unpinned at once (VERBA-78)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		transcribeFile.resolves(okResponse('hi', 'en'));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			await provider.transcribe('audio.wav');
+			await provider.transcribe('audio.wav');
+		} finally {
+			warn.restore();
+		}
+
+		assert.strictEqual(transcribeFile.callCount, 3);
+		assert.ok(!('version' in transcribeFile.thirdCall.args[1]));
+		assert.strictEqual(warn.callCount, 1);
+	});
+
+	test('a 403 for bad credentials on a pinned request still clears the key, without a retry (VERBA-78)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		transcribeFile.rejects(apiError(403, '{"err_code":"FORBIDDEN","err_msg":"Invalid credentials."}'));
+
+		await assert.rejects(() => provider.transcribe('audio.wav'), /Invalid Deepgram API key/);
+		assert.strictEqual(transcribeFile.callCount, 1);
+		assert.strictEqual(secretStorage.delete.calledOnceWith(API_KEY_STORAGE_KEY), true);
+	});
+
+	test('a 403 refusing the model on the retry keeps the key (VERBA-78)', async () => {
+		const { provider, secretStorage, transcribeFile } = makeProvider();
+		transcribeFile.rejects(apiError(403, NO_MODEL_ACCESS));
+		const warn = sinon.stub(console, 'warn');
+		try {
+			await assert.rejects(() => provider.transcribe('audio.wav'), /Transcription failed: .*requested model/);
+		} finally {
+			warn.restore();
+		}
+		assert.strictEqual(transcribeFile.callCount, 2);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('a failed retry is reported like any other error (VERBA-78)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		transcribeFile.resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		const warn = sinon.stub(console, 'warn');
+		try {
+			await assert.rejects(() => provider.transcribe('audio.wav'), /Transcription failed: .*No such model/);
+		} finally {
+			warn.restore();
+		}
+		assert.strictEqual(transcribeFile.callCount, 2);
+	});
+
+	for (const [label, outcome] of [
+		['401', { rejects: apiError(401, 'unauthorized') }],
+		['429', { resolves: { result: null, error: apiError(429, 'Too many requests for this model') } }],
+		['500', { resolves: { result: null, error: apiError(500, 'model server error') } }],
+		['a 400 not about the model', { resolves: { result: null, error: apiError(400, 'corrupt or unsupported data') } }],
+		['a network error', { rejects: new Error('fetch failed: model host unreachable') }],
+	] as const) {
+		test(`${label} is not retried (VERBA-78)`, async () => {
+			const { provider, transcribeFile } = makeProvider();
+			if ('rejects' in outcome) {
+				transcribeFile.rejects(outcome.rejects);
+			} else {
+				transcribeFile.resolves(outcome.resolves);
+			}
+			await assert.rejects(() => provider.transcribe('audio.wav'));
+			assert.strictEqual(transcribeFile.callCount, 1);
+		});
+	}
+
+	test('a fixed language is never retried, even on a model error (VERBA-78)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.resolves({ result: null, error: apiError(400, NO_SUCH_VERSION) });
+		await assert.rejects(() => provider.transcribe('audio.wav'), /No such model/);
+		assert.strictEqual(transcribeFile.callCount, 1);
+	});
+});
+
+suite('isVersionRejection (VERBA-78)', () => {
+	test('matches 400/403/404 naming the model or version', () => {
+		for (const status of [400, 403, 404]) {
+			assert.strictEqual(isVersionRejection(Object.assign(new Error('No such model/version'), { status })), true);
+		}
+		assert.strictEqual(isVersionRejection({ status: 400, message: 'unknown VERSION' }), true);
+	});
+
+	test('rejects other statuses, other messages and non-errors', () => {
+		assert.strictEqual(isVersionRejection({ status: 401, message: 'model' }), false);
+		assert.strictEqual(isVersionRejection({ status: 429, message: 'model' }), false);
+		assert.strictEqual(isVersionRejection({ status: 500, message: 'model' }), false);
+		assert.strictEqual(isVersionRejection({ status: 400, message: 'bad audio' }), false);
+		assert.strictEqual(isVersionRejection({ status: 400 }), false);
+		assert.strictEqual(isVersionRejection(new Error('model')), false);
+		assert.strictEqual(isVersionRejection(null), false);
+		assert.strictEqual(isVersionRejection(undefined), false);
 	});
 });
 

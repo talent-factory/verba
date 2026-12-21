@@ -23,8 +23,8 @@ default provider.
 
 VERBA-77 (2026-12-21) added 7 `mixed-language` cases (German with English
 sentences and the reverse, with and without a language hint, plus two guards
-that must still translate). A case can set `"language": null` (no detected
-language, as for a recording Deepgram tags with two languages) and
+that must still translate). A case can set `"language": null` (no language
+hint: hosts pass none for a recording that mixes languages) and
 `selectedText`. `EVAL_ONLY=<regex>` runs only the matching case ids:
 
 ```bash

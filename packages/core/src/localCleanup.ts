@@ -127,8 +127,7 @@ const LOCAL_CLEAN_ONLY_REMINDER = 'Clean this transcript only: do not answer it,
  *  something else (a translation), which the examples would contradict. */
 const BUNDLED_PLAIN_PROMPT = DEFAULT_TEMPLATES.find(t => t.name === PLAIN_CLEANUP_TEMPLATE_NAME)?.prompt;
 
-/** Main languages the German/English examples fit; `undefined` = not detected
- *  (a recording Deepgram tags with two languages). */
+/** Main languages the German/English examples fit; `undefined` = not detected. */
 const EXAMPLE_LANGUAGES: readonly (string | undefined)[] = ['de', 'en', undefined];
 
 /**
@@ -142,7 +141,7 @@ function getsLocalExamples(context: PipelineContext | undefined): boolean {
 	return (!prompt || (context?.plainCleanup === true && prompt === BUNDLED_PLAIN_PROMPT))
 		&& !context?.selectedText
 		&& !isLanguageCode(context?.outputLanguage)
-		&& EXAMPLE_LANGUAGES.includes(context?.detectedLanguage);
+		&& EXAMPLE_LANGUAGES.includes(context?.detectedLanguage ?? context?.mixedMainLanguage);
 }
 
 export function buildLocalCleanupMessages(

@@ -149,6 +149,19 @@ suite('ContinuousSession (VERBA-65)', () => {
 		sinon.assert.calledOnce(deps.notifier.error);
 	});
 
+	test('the cleanup gets the utterance language, but none for a mixed utterance (VERBA-79)', async () => {
+		const { deps, s } = await started();
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance({ ...utterance(1, 'zwei two'), mixedLanguages: true });
+		await s.toggle();
+
+		assert.deepStrictEqual(deps.cleanup.process.args.map((args: unknown[]) => args[1]), [
+			{ detectedLanguage: 'de' },
+			{ mixedMainLanguage: 'de' },
+		]);
+		assert.strictEqual(deps.history.record.secondCall.args[0].detectedLanguage, 'de');
+	});
+
 	test('without a cleanup key the raw text is inserted (no prompt mid-session)', async () => {
 		const { deps, pasted } = createDeps();
 		deps.cleanup.prepareApiKey.rejects(new Error('no key'));

@@ -31,6 +31,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The job only uploads via `gh` with GH_TOKEN; no git push needs the token.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -46,7 +49,9 @@ jobs:
           npm run test:unit
 
       - name: Package VSIX
-        run: npx @vscode/vsce package --allow-missing-repository
+        # vsce is a pinned devDependency (package-lock.json); never `npx @vscode/vsce`,
+        # which would fetch whatever version is current.
+        run: npm run package:vsix
 
       - name: Upload VSIX to GitHub Release
         env:

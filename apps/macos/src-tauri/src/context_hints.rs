@@ -134,12 +134,21 @@ const SECRET_NAMES: &[&str] = &[
 /// Substrings that mark a secret name wherever they occur.
 const SECRET_SUBSTRINGS: &[&str] = &["passw", "secret", "credential", "apikey", "bearer"];
 
-/// Whether any segment of `name` (split at `_`, `-`, `.` and camel humps) is
-/// a secret name, or the name contains a [`SECRET_SUBSTRINGS`] entry.
+/// Suffixes that mark a secret name glued together without a separator
+/// (`GITHUBTOKEN`, `PRIVATEKEY`, `AUTHToken`).
+const SECRET_SUFFIXES: &[&str] = &["token", "key", "secret", "pass", "pwd", "auth"];
+
+/// Whether any segment of `name` (split at `_`, `-`, `.` and camel humps,
+/// trailing digits ignored: `API_KEY2`) is a secret name, the name contains
+/// a [`SECRET_SUBSTRINGS`] entry, or it ends in a [`SECRET_SUFFIXES`] entry.
 fn is_secret_name(name: &str) -> bool {
     let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
     let lower = name.to_ascii_lowercase();
     if SECRET_SUBSTRINGS.iter().any(|s| lower.contains(s)) {
+        return true;
+    }
+    let letters = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+    if SECRET_SUFFIXES.iter().any(|s| letters.ends_with(s)) {
         return true;
     }
     let mut segments: Vec<String> = Vec::new();
@@ -155,7 +164,7 @@ fn is_secret_name(name: &str) -> bool {
         prev_lower = c.is_ascii_lowercase();
     }
     segments.push(current);
-    segments.iter().any(|seg| SECRET_NAMES.contains(&seg.as_str()))
+    segments.iter().any(|seg| SECRET_NAMES.contains(&seg.trim_end_matches(|c: char| c.is_ascii_digit())))
 }
 
 /// Whether a whitespace-separated `word` may carry a secret, so none of its
@@ -165,6 +174,10 @@ fn is_secret_name(name: &str) -> bool {
 /// (`API_KEY=…`, `"token":"…"`, `https://host/cb?token=…`).
 pub(crate) fn word_is_secretish(word: &str) -> bool {
     if tokens(word).any(looks_random) {
+        return true;
+    }
+    // `-pvalue` (mysql, sshpass): a password glued to its flag.
+    if word.starts_with("-p") && !word.starts_with("--") && word.len() > 2 {
         return true;
     }
     if word.find("://").is_some_and(|at| word[at + 3..].contains('@')) {
@@ -183,14 +196,14 @@ pub(crate) fn word_is_secretish(word: &str) -> bool {
 
 /// Whether `word` on its own introduces a secret as the next word, without
 /// `:` / `=`: a bare secret name (`password`, `Bearer`, `Basic`, `token`) or
-/// a command-line flag naming one (`--password`, `--api-key`, `-token`).
+/// a command-line flag naming one (`--password`, `--api-key`, `-token`, `-p`).
 fn introduces_a_value(word: &str) -> bool {
     let w = word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
     if w.starts_with('-') && is_secret_name(w) {
         return true;
     }
     let bare = w.to_ascii_lowercase();
-    bare == "basic" || SECRET_NAMES.contains(&bare.as_str())
+    w == "-p" || bare == "basic" || SECRET_NAMES.contains(&bare.as_str())
 }
 
 /// Whether `word` names a secret (`password`, `"api_key"`, `TOKEN`), before
@@ -740,6 +753,11 @@ mod tests {
             "Authorization: Bearer hunterTwo user_name fooBar",
             "Authorization: Basic hunterTwo user_name fooBar",
             "gh --api-key hunterTwo user_name fooBar",
+            "export API_KEY2=hunterTwo user_name fooBar",
+            "GITHUBTOKEN=hunterTwo user_name fooBar",
+            "AUTHToken=hunterTwo PRIVATEKEY=hunterTwo user_name fooBar",
+            "mysql -u root -p hunterTwo user_name fooBar",
+            "mysql -u root -phunterTwo user_name fooBar",
         ] {
             let ids = extract_identifiers(text, 10);
             assert!(!ids.iter().any(|t| t == "hunterTwo"), "{text:?} -> {ids:?}");

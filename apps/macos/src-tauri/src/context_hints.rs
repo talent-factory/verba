@@ -123,28 +123,39 @@ fn ranked<'a>(candidates: impl Iterator<Item = &'a str>, max: usize) -> Vec<Stri
     out
 }
 
-/// Last name segments whose value next to `=` / `:` is a secret
-/// (`API_KEY`, `apiKey`, `DB_PASSWORD`, `accessToken`; not `keyterms`).
+/// Name segments whose value next to `=` / `:` is a secret
+/// (`API_KEY`, `apiKey`, `DB_PASSWORD`, `accessToken`, `tokenCount`; not
+/// `keyterms`). Fail-closed: a false positive only costs a hint.
 const SECRET_NAMES: &[&str] = &[
     "key", "apikey", "secret", "token", "password", "passwd", "pwd", "pass", "credential",
     "credentials", "auth", "bearer",
 ];
 
-/// Whether the last segment of `name` (split at `_`, `-`, `.` and camel humps)
-/// is a secret name.
+/// Substrings that mark a secret name wherever they occur.
+const SECRET_SUBSTRINGS: &[&str] = &["passw", "secret", "credential", "apikey", "bearer"];
+
+/// Whether any segment of `name` (split at `_`, `-`, `.` and camel humps) is
+/// a secret name, or the name contains a [`SECRET_SUBSTRINGS`] entry.
 fn is_secret_name(name: &str) -> bool {
     let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    let chars: Vec<char> = name.chars().collect();
-    let mut start = 0;
-    for i in 1..chars.len() {
-        let boundary = !chars[i].is_ascii_alphanumeric()
-            || (chars[i - 1].is_ascii_lowercase() && chars[i].is_ascii_uppercase());
-        if boundary {
-            start = if chars[i].is_ascii_alphanumeric() { i } else { i + 1 };
-        }
+    let lower = name.to_ascii_lowercase();
+    if SECRET_SUBSTRINGS.iter().any(|s| lower.contains(s)) {
+        return true;
     }
-    let last: String = chars.get(start..).unwrap_or(&[]).iter().collect::<String>().to_ascii_lowercase();
-    SECRET_NAMES.contains(&last.as_str())
+    let mut segments: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() || (prev_lower && c.is_ascii_uppercase()) {
+            segments.push(std::mem::take(&mut current));
+        }
+        if c.is_ascii_alphanumeric() {
+            current.push(c.to_ascii_lowercase());
+        }
+        prev_lower = c.is_ascii_lowercase();
+    }
+    segments.push(current);
+    segments.iter().any(|seg| SECRET_NAMES.contains(&seg.as_str()))
 }
 
 /// Whether a whitespace-separated `word` may carry a secret, so none of its
@@ -328,6 +339,11 @@ const SAFE_GIT_CONFIG: &[&str] = &[
     "-c", "gpg.program=/usr/bin/false",
     "-c", "gpg.ssh.program=/usr/bin/false",
     "-c", "gpg.x509.program=/usr/bin/false",
+    // No network: a partial clone would fetch missing objects lazily
+    // through the repo's remote/transport config.
+    "-c", "protocol.allow=never",
+    "-c", "core.sshCommand=/usr/bin/false",
+    "-c", "diff.renames=false",
 ];
 
 /// `git -C <root> <args>` bounded by `timeout`; stdout, or why not (no path,
@@ -348,6 +364,8 @@ fn git_within(root: &str, args: &[&str], timeout: Duration) -> Result<String, St
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_PROTOCOL_FROM_USER", "0")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -393,7 +411,7 @@ fn repo_terms(root: &str) -> Vec<String> {
         // Untracked files only: `--modified` compares tracked content and may
         // run a clean filter (`filter.<driver>.clean`) named by the repo.
         ("ls-files", git(root, &["ls-files", "--others", "--exclude-standard"])),
-        ("log", git(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--name-only", "--format="])),
+        ("log", git(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--no-renames", "--name-only", "--format="])),
     ];
     let mut complete = true;
     let mut outputs = Vec::new();
@@ -644,16 +662,19 @@ mod tests {
             assert!(ids.contains(&"user_name".to_string()) && ids.contains(&"fooBar".to_string()), "{text:?} -> {ids:?}");
         }
         // Names that only contain a secret word are ordinary assignments.
-        assert_eq!(extract_identifiers("let keyterms = truncateKeyterms(x); tokenCount = getTokenCount()", 10),
-            vec!["truncateKeyterms", "tokenCount", "getTokenCount"]);
-        for name in ["API_KEY", "apiKey", "DB_PASSWORD", "accessToken", "\"password\"", "client-secret"] {
+        assert_eq!(extract_identifiers("let keyterms = truncateKeyterms(x); user_name = fooBar", 10),
+            vec!["truncateKeyterms", "user_name", "fooBar"]);
+        // Fail-closed: any segment or a secret substring counts.
+        for name in ["API_KEY", "apiKey", "DB_PASSWORD", "accessToken", "\"password\"", "client-secret",
+                     "API_KEY_PROD", "token_value", "tokenCount", "mySecretValue", "dbPasswd", "githubApikey"] {
             assert!(is_secret_name(name), "{name}");
         }
-        for name in ["keyterms", "tokenCount", "authorName", "keyboard"] {
+        for name in ["keyterms", "authorName", "keyboard", "user_name"] {
             assert!(!is_secret_name(name), "{name}");
         }
         // A secret name that is not assigned is an ordinary word.
         assert_eq!(extract_identifiers("tokenCount totals tokenCount", 10), vec!["tokenCount"]);
+        assert!(extract_identifiers("API_KEY_PROD = hunter_two", 10).is_empty());
     }
 
     #[test]
@@ -768,7 +789,7 @@ mod tests {
         std::fs::write(dir.join(".gitattributes"), "*.rs filter=x\n").unwrap();
         let slow = Duration::from_secs(10);
         assert!(git_within(root, &["ls-files", "--others", "--exclude-standard"], slow).is_ok());
-        assert!(git_within(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--name-only", "--format="], slow).is_ok());
+        assert!(git_within(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--no-renames", "--name-only", "--format="], slow).is_ok());
         assert!(!marker.exists(), "git ran a program from the repo's config");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 
-import { ObjectConfigProvider, truncateKeyterms } from '@verba/core';
+import { truncateKeyterms } from '@verba/core';
 
 import { DictationController, type ControllerDeps } from '../../controller';
 import { MAX_CONTEXT_TERMS, mergeTerms, resolveContextHintsEnabled } from '../../contextHints';
@@ -49,7 +49,7 @@ suite('contextHints: mergeTerms', () => {
 });
 
 suite('contextHints: transcription.contextHints', () => {
-	const resolve = (obj: Record<string, unknown>): boolean => resolveContextHintsEnabled(new ObjectConfigProvider(obj));
+	const resolve = resolveContextHintsEnabled;
 
 	test('on when absent, as written when a boolean', () => {
 		assert.strictEqual(resolve({}), true);
@@ -60,6 +60,15 @@ suite('contextHints: transcription.contextHints', () => {
 	test('anything else is read as an opt-out', () => {
 		assert.strictEqual(resolve({ transcription: { contextHints: 'false' } }), false);
 		assert.strictEqual(resolve({ transcription: { contextHints: 0 } }), false);
+	});
+
+	test('a flat key or a non-object transcription is an opt-out too', () => {
+		assert.strictEqual(resolve({ 'transcription.contextHints': false }), false);
+		assert.strictEqual(resolve({ 'transcription.contextHints': 'off' }), false);
+		assert.strictEqual(resolve({ 'transcription.contextHints': true }), true);
+		assert.strictEqual(resolve({ transcription: 'deepgram' }), false);
+		assert.strictEqual(resolve({ transcription: null }), false);
+		assert.strictEqual(resolve({ transcription: { provider: 'local' } }), true);
 	});
 
 	test('loadConfig: off while config.json is malformed (it may hold an opt-out)', async () => {

@@ -1,5 +1,3 @@
-import type { ConfigProvider } from '@verba/core';
-
 /**
  * Context hints (VERBA-68): identifiers from the focused editor/terminal
  * window and, in a herdr agent pane, from the pane's repo, collected natively
@@ -11,16 +9,30 @@ import type { ConfigProvider } from '@verba/core';
 export const MAX_CONTEXT_TERMS = 40;
 
 /**
- * `transcription.contextHints` (macOS only, not in core's schema): absent →
- * on; a boolean → as written. Anything else (`"false"`, `0`, …) is read as an
- * attempted opt-out: off, since the hints are screen content sent to Deepgram.
+ * `transcription.contextHints` (macOS only, not in core's schema), read from
+ * the parsed `config.json` object: absent → on; a boolean → as written.
+ * Anything else is read as an attempted opt-out and turns the hints off, since
+ * they are screen content sent to Deepgram: a non-boolean value (`"false"`,
+ * `0`), the flat key `"transcription.contextHints"` unless it is `true`, and a
+ * `transcription` that is not an object.
  */
-export function resolveContextHintsEnabled(provider: ConfigProvider): boolean {
-	const raw = provider.get<unknown>('transcription.contextHints', undefined);
+export function resolveContextHintsEnabled(config: Record<string, unknown>): boolean {
+	const warnOff = (why: string): false => {
+		console.warn(`[Verba] ${why}; context hints off`);
+		return false;
+	};
+	if ('transcription.contextHints' in config && config['transcription.contextHints'] !== true) {
+		return warnOff('`"transcription.contextHints"` must be nested as `transcription: { contextHints }`');
+	}
+	const transcription = config.transcription;
+	if (transcription === undefined) { return true; }
+	if (!transcription || typeof transcription !== 'object' || Array.isArray(transcription)) {
+		return warnOff('`transcription` is not an object');
+	}
+	const raw = (transcription as Record<string, unknown>).contextHints;
 	if (raw === undefined) { return true; }
 	if (typeof raw !== 'boolean') {
-		console.warn('[Verba] `transcription.contextHints` is not true/false; context hints off');
-		return false;
+		return warnOff('`transcription.contextHints` is not true/false');
 	}
 	return raw;
 }

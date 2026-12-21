@@ -81,7 +81,7 @@ export async function loadConfig(
 	}
 	// VERBA-68: screen content goes to Deepgram only when the file says so or
 	// is silent about it; a file we could not read may hold an opt-out.
-	const contextHints = !malformed && resolveContextHintsEnabled(provider);
+	const contextHints = !malformed && resolveContextHintsEnabled(obj);
 	return { ...resolved, history, contextHints };
 }
 

@@ -160,19 +160,37 @@ fn is_secret_name(name: &str) -> bool {
 
 /// Whether a whitespace-separated `word` may carry a secret, so none of its
 /// tokens may become a term: a part of it looks random (`sk-ant-…`,
-/// base64), or it assigns a value to a key/secret/token/password name
-/// (`API_KEY=…`, `"token":"…"`).
+/// base64), it is a URL with user info (`postgres://admin:pw@db`), or
+/// anywhere in it a value is assigned to a key/secret/token/password name
+/// (`API_KEY=…`, `"token":"…"`, `https://host/cb?token=…`).
 pub(crate) fn word_is_secretish(word: &str) -> bool {
     if tokens(word).any(looks_random) {
         return true;
     }
-    match word.find(['=', ':']) {
-        Some(at) => {
-            let value = word[at + 1..].trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            !value.is_empty() && is_secret_name(&word[..at])
-        }
-        None => false,
+    if word.find("://").is_some_and(|at| word[at + 3..].contains('@')) {
+        return true;
     }
+    word.match_indices(['=', ':']).any(|(at, _)| {
+        let has_value = word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric());
+        // The name is the run of name characters right before the separator.
+        let before = word[..at].trim_end_matches(['"', '\'']);
+        let start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .map_or(0, |i| i + 1);
+        has_value && is_secret_name(&before[start..])
+    })
+}
+
+/// Whether `word` on its own introduces a secret as the next word, without
+/// `:` / `=`: a bare secret name (`password`, `Bearer`, `Basic`, `token`) or
+/// a command-line flag naming one (`--password`, `--api-key`, `-token`).
+fn introduces_a_value(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+    if w.starts_with('-') && is_secret_name(w) {
+        return true;
+    }
+    let bare = w.to_ascii_lowercase();
+    bare == "basic" || SECRET_NAMES.contains(&bare.as_str())
 }
 
 /// Whether `word` names a secret (`password`, `"api_key"`, `TOKEN`), before
@@ -188,17 +206,20 @@ fn is_separator(word: &str) -> bool {
 
 /// The words of `text` that may become terms: drops every word that may
 /// carry a secret (see [`word_is_secretish`]) and, when a secret name is
-/// assigned with spaces (`"password": "hunter_two"`, `API_KEY = value`), the
-/// name and the value word after it as well.
+/// assigned with spaces (`"password": "hunter_two"`, `API_KEY = value`) or
+/// introduces its value directly (`--password value`, `Bearer value`, see
+/// [`introduces_a_value`]), the name and the value word after it as well.
 fn safe_words(text: &str) -> Vec<&str> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < words.len() {
         let word = words[i];
-        if names_a_secret(word) {
-            // `name:` / `name =` / `name: value`: skip the name, any separator
-            // words and, if the value was not in this word, the next word.
+        let introduces = !word.contains([':', '=']) && introduces_a_value(word);
+        if introduces || names_a_secret(word) {
+            // `name:` / `name =` / `name: value` / `--name value`: skip the
+            // name, any separator words and, if the value was not in this
+            // word, the next word.
             let value_inline = word
                 .find([':', '='])
                 .is_some_and(|at| word[at + 1..].chars().any(|c| c.is_ascii_alphanumeric()));
@@ -208,7 +229,7 @@ fn safe_words(text: &str) -> Vec<&str> {
                 assigned |= words[j].contains([':', '=']);
                 j += 1;
             }
-            if assigned || (j < words.len() && words[j].starts_with([':', '='])) {
+            if introduces || assigned || (j < words.len() && words[j].starts_with([':', '='])) {
                 let value_next = !value_inline && j < words.len();
                 i = if value_next { j + 1 } else { j };
                 continue;
@@ -407,7 +428,9 @@ fn git(root: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// Declared names of the repo's working set: untracked files, then the
-/// files of the last ten commits. Cached per repo only when both
+/// files of the last ten commits, both as paths from the repo's top level
+/// (the pane may sit in a subdirectory). Only regular files inside the repo
+/// are read: a symlink out of it is skipped. Cached per repo only when all
 /// `git` calls succeeded, so a slow or failing `git` is retried (and logged)
 /// at the next dictation instead of hiding the repo for the cache's life.
 fn repo_terms(root: &str) -> Vec<String> {
@@ -418,10 +441,20 @@ fn repo_terms(root: &str) -> Vec<String> {
             }
         }
     }
+    let top = match git(root, &["rev-parse", "--show-toplevel"]) {
+        Ok(out) => PathBuf::from(out.trim_end_matches(['\n', '\r'])),
+        Err(reason) => {
+            eprintln!("[Verba] context hints: git rev-parse in the pane repo {reason}");
+            return Vec::new();
+        }
+    };
+    let Ok(top) = top.canonicalize() else {
+        return Vec::new();
+    };
     let results = [
         // Untracked files only: `--modified` compares tracked content and may
         // run a clean filter (`filter.<driver>.clean`) named by the repo.
-        ("ls-files", git(root, &["ls-files", "--others", "--exclude-standard"])),
+        ("ls-files", git(root, &["ls-files", "--others", "--exclude-standard", "--full-name"])),
         ("log", git(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--no-renames", "--name-only", "--format="])),
     ];
     let mut complete = true;
@@ -435,11 +468,12 @@ fn repo_terms(root: &str) -> Vec<String> {
             }
         }
     }
-    let base = PathBuf::from(root);
     let mut source = String::new();
     for rel in working_set(&outputs, MAX_REPO_FILES) {
-        let path = base.join(&rel);
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
+        // Resolve symlinks, then require the file to stay inside the repo.
+        let Ok(path) = top.join(&rel).canonicalize() else { continue };
+        let inside = path.starts_with(&top);
+        let small = inside && std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
         if small {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 source.push_str(&text);
@@ -689,6 +723,27 @@ mod tests {
     }
 
     #[test]
+    fn secrets_in_urls_and_after_flags_are_dropped() {
+        for text in [
+            "DATABASE_URL=postgres://admin:hunterTwo@db:5432/app user_name fooBar",
+            "open https://host/cb?token=hunterTwo user_name fooBar",
+            "curl https://host/x?a=1&api_key=hunterTwo user_name fooBar",
+            "mysql -u root --password hunterTwo user_name fooBar",
+            "machine host login me password hunterTwo user_name fooBar",
+            "Authorization: Bearer hunterTwo user_name fooBar",
+            "Authorization: Basic hunterTwo user_name fooBar",
+            "gh --api-key hunterTwo user_name fooBar",
+        ] {
+            let ids = extract_identifiers(text, 10);
+            assert!(!ids.iter().any(|t| t == "hunterTwo"), "{text:?} -> {ids:?}");
+            assert!(ids.contains(&"user_name".to_string()) && ids.contains(&"fooBar".to_string()), "{text:?} -> {ids:?}");
+        }
+        // Paths and plain URLs are not secrets.
+        assert_eq!(extract_identifiers("std::fs::read_to_string https://example.com/fooBar", 10),
+            vec!["read_to_string", "fooBar"]);
+    }
+
+    #[test]
     fn extracts_identifiers_by_frequency_and_drops_prose() {
         let text = "Der TranscriptionSwitch ruft transcribe auf. \
                     let keyterms = truncateKeyterms(glossary); truncateKeyterms(x); \
@@ -799,7 +854,8 @@ mod tests {
         run(&["config", "filter.x.clean", evil]);
         std::fs::write(dir.join(".gitattributes"), "*.rs filter=x\n").unwrap();
         let slow = Duration::from_secs(10);
-        assert!(git_within(root, &["ls-files", "--others", "--exclude-standard"], slow).is_ok());
+        assert!(git_within(root, &["rev-parse", "--show-toplevel"], slow).is_ok());
+        assert!(git_within(root, &["ls-files", "--others", "--exclude-standard", "--full-name"], slow).is_ok());
         assert!(git_within(root, &["log", "-n", "10", "--no-show-signature", "--no-ext-diff", "--no-renames", "--name-only", "--format="], slow).is_ok());
         assert!(!marker.exists(), "git ran a program from the repo's config");
         let _ = std::fs::remove_dir_all(&dir);
@@ -814,5 +870,28 @@ mod tests {
         assert!(repo_terms(root).is_empty());
         assert!(!repo_cache().lock().unwrap().contains_key(root), "a failed git run is not cached");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_terms_from_a_subdirectory_pane_and_never_outside_the_repo() {
+        let base = std::env::temp_dir().join(format!("verba-ctx-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let sub = repo.join("apps").join("mac");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(base.join("outside.rs"), "fn outside_secret_name() {}\n").unwrap();
+        let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&repo).args(args)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+        run(&["init", "-q"]);
+        std::fs::write(repo.join("top.rs"), "fn committed_top_level() {}\n").unwrap();
+        run(&["add", "top.rs"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"]);
+        std::fs::write(sub.join("new.rs"), "fn untracked_in_sub() {}\n").unwrap();
+        std::os::unix::fs::symlink(base.join("outside.rs"), sub.join("link.rs")).unwrap();
+        let terms = repo_terms(sub.to_str().unwrap());
+        assert!(terms.contains(&"committed_top_level".to_string()), "{terms:?}");
+        assert!(terms.contains(&"untracked_in_sub".to_string()), "{terms:?}");
+        assert!(!terms.contains(&"outside_secret_name".to_string()), "a symlink out of the repo is not read: {terms:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

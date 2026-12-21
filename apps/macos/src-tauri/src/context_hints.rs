@@ -230,6 +230,38 @@ fn is_separator(word: &str) -> bool {
     word.chars().all(|c| !c.is_ascii_alphanumeric())
 }
 
+/// What the end of a word says about the next one (see [`safe_words`]).
+struct Lead {
+    /// The word has a `:` / `=`.
+    has_sep: bool,
+    /// It ends in a separator that assigns to a secret name (`"password":`).
+    ends_assigned: bool,
+    /// Its last part introduces a value (`Bearer`, `--password`).
+    introduces: bool,
+    /// Its last part names a secret (`DB_PASSWORD`, `env:API_KEY`).
+    names_last: bool,
+}
+
+fn lead(word: &str) -> Lead {
+    let last_sep = word.rfind([':', '=']);
+    let last = last_sep.map_or(word, |at| &word[at + 1..]);
+    Lead {
+        has_sep: last_sep.is_some(),
+        ends_assigned: last_sep.is_some_and(|at| {
+            !last.chars().any(|c| c.is_ascii_alphanumeric()) && is_secret_name(name_before(word, at))
+        }),
+        introduces: introduces_a_value(last),
+        names_last: is_secret_name(last),
+    }
+}
+
+/// Whether the word filter treats `word` as a secret name or the start of a
+/// value, so it handles the word after it on its own.
+fn leads_a_secret(word: &str) -> bool {
+    let l = lead(word);
+    l.ends_assigned || l.introduces || l.names_last || names_a_secret(word)
+}
+
 /// The words of `text` that may become terms: drops every word that may
 /// carry a secret (see [`word_is_secretish`]) and the value word after a
 /// secret name. When the name is assigned with spaces (`"password":
@@ -255,15 +287,9 @@ fn safe_words(text: &str) -> Vec<&str> {
         // value (`Authorization:Bearer`) or name a secret (`env:DB_PASSWORD`);
         // a word ending in a separator assigns to the name before it
         // (`"password":`, `url=x&password=`).
-        let last_sep = word.rfind([':', '=']);
-        let last = last_sep.map_or(word, |at| &word[at + 1..]);
-        let ends_assigned = last_sep.is_some_and(|at| {
-            !last.chars().any(|c| c.is_ascii_alphanumeric()) && is_secret_name(name_before(word, at))
-        });
-        let introduces = introduces_a_value(last);
-        let names_last = is_secret_name(last);
+        let Lead { has_sep, ends_assigned, introduces, names_last } = lead(word);
         // `API_KEY=value` in one word: the word goes, the next one stays.
-        let value_inline = last_sep.is_some() && !ends_assigned && !introduces && !names_last && names_a_secret(word);
+        let value_inline = has_sep && !ends_assigned && !introduces && !names_last && names_a_secret(word);
         if ends_assigned || introduces || names_last || value_inline {
             // Separator words (`|`, `=`, quotes) between the name and its value.
             let mut j = i + 1;
@@ -424,10 +450,12 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
 /// the cut-off first line is dropped too: the cut could have lost the secret
 /// name in front of its value on that line (`…WORD=value` of
 /// `DB_PASSWORD=value`, or the whole name of `DB_PASSWORD | value`), and the
-/// word filter only sees what is left. The first word after that line break
-/// goes as well: the filter reads across lines, so it may be the value of a
-/// name that ended the dropped line (`DB_PASSWORD\nvalue`). Without a line
-/// break after the cut, nothing is kept (fail-closed).
+/// word filter only sees what is left. The filter reads across lines, so the
+/// first word after the line break (separators such as `|` skipped) may be
+/// the value of a name that ended the dropped line (`DB_PASSWORD\nvalue`):
+/// it goes too, unless it is itself a secret name or introduces a value
+/// (`DB_PASSWORD value`, `Bearer value`), whose value the filter drops.
+/// Without a line break after the cut, nothing is kept (fail-closed).
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
@@ -435,11 +463,22 @@ fn tail(text: &str, max: usize) -> &str {
     }
     let skip = len - max;
     let cut = text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..]);
-    let Some(line) = cut.find(['\n', '\r']).map(|i| &cut[i..]) else {
+    let Some(mut rest) = cut.find(['\n', '\r']).map(|i| &cut[i..]) else {
         return "";
     };
-    let word = line.trim_start();
-    word.find(char::is_whitespace).map_or("", |i| &word[i..])
+    loop {
+        let word_start = rest.len() - rest.trim_start().len();
+        let after = &rest[word_start..];
+        let word_end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let word = &after[..word_end];
+        if word.is_empty() {
+            return "";
+        }
+        if !is_separator(word) {
+            return if leads_a_secret(word) { &rest[word_start..] } else { &after[word_end..] };
+        }
+        rest = &after[word_end..];
+    }
 }
 
 /// The window text after the AX walk: the first `vetted` bytes (focused
@@ -1100,12 +1139,21 @@ mod tests {
             "DB_PASSWORD | hunterTwo\nnext",
             "x DB_PASSWORD\nhunterTwo next",
             "x DB_PASSWORD\n\n  hunterTwo next",
+            "x\nDB_PASSWORD hunterTwo next",
+            "x DB_PASSWORD\n| hunterTwo next",
+            "x\nBearer hunterTwo next",
+            "x\n| DB_PASSWORD | hunterTwo next",
+            "x\n\"password\": hunterTwo next",
         ] {
-            for max in 1..text.chars().count() {
-                let kept = tail(text, max);
-                assert!(!kept.contains("hunter"), "{text:?} cut to {max}: {kept:?}");
+            for max in 1..=text.chars().count() {
+                let words = safe_words(tail(text, max));
+                assert!(!words.iter().any(|w| w.contains("hunter")), "{text:?} cut to {max}: {words:?}");
             }
         }
+        // A secret name right after the line break stays (the filter drops
+        // its value); a plain word there goes.
+        assert_eq!(tail("x\nDB_PASSWORD value", 18), "DB_PASSWORD value");
+        assert_eq!(tail("x\n| fooBar baz", 13), " baz");
     }
 
     #[test]

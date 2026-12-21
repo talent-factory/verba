@@ -199,8 +199,11 @@ pub(crate) fn word_is_secretish(word: &str) -> bool {
 fn name_before(word: &str, at: usize) -> &str {
     let before = word[..at].trim_end_matches(['"', '\'']);
     let start = before
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        // Past the whole char: `Größe:` must not slice inside `ß`.
+        .map_or(0, |(i, c)| i + c.len_utf8());
     &before[start..]
 }
 
@@ -418,9 +421,11 @@ pub(crate) fn combine(window: Vec<String>, repo: Vec<String>, max: usize) -> Vec
 }
 
 /// The last `max` characters of `text` (at a char boundary). When it cuts,
-/// the cut-off first word is dropped too: a partial word could have lost the
-/// secret name in front of its value (`…WORD=value` of `DB_PASSWORD=value`),
-/// and the word filter only sees whole words.
+/// the cut-off first line is dropped too: the cut could have lost the secret
+/// name in front of its value on that line (`…WORD=value` of
+/// `DB_PASSWORD=value`, or the whole name of `DB_PASSWORD | value`), and the
+/// word filter only sees what is left. Without a line break after the cut,
+/// nothing is kept (fail-closed).
 fn tail(text: &str, max: usize) -> &str {
     let len = text.chars().count();
     if len <= max {
@@ -428,7 +433,19 @@ fn tail(text: &str, max: usize) -> &str {
     }
     let skip = len - max;
     let cut = text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..]);
-    cut.find(char::is_whitespace).map_or("", |i| &cut[i..])
+    cut.find(['\n', '\r']).map_or("", |i| &cut[i..])
+}
+
+/// The window text after the AX walk: the first `vetted` bytes (focused
+/// value and title, cleared by the title check) always, the text the walk
+/// read only when the walk was `complete`. A walk stopped by a budget may
+/// have read a split editor's text before reaching the tab that names its
+/// `.env` (fail-closed).
+fn walk_result(mut text: String, vetted: usize, complete: bool) -> String {
+    if !complete {
+        text.truncate(vetted);
+    }
+    text
 }
 
 /// Source files worth reading for declarations.
@@ -716,11 +733,16 @@ mod ax {
             text.push_str(&title);
             text.push('\n');
         }
+        // Focused value and title are vetted by the title check above; text
+        // the walk reads is vetted only by a full walk (every tab label seen).
+        let vetted = text.len();
         let deadline = Instant::now() + AX_WALK_BUDGET;
         let mut queue = std::collections::VecDeque::from([window]);
         let mut visited = 0;
+        let mut complete = true;
         while let Some(el) = queue.pop_front() {
             if visited >= MAX_AX_NODES || Instant::now() >= deadline || text.len() >= MAX_TEXT_CHARS {
+                complete = false;
                 break;
             }
             visited += 1;
@@ -745,7 +767,7 @@ mod ax {
                 queue.extend(children.iter().map(|c| AXUIElement::clone(&c)));
             }
         }
-        WindowText::Text(text)
+        WindowText::Text(super::walk_result(text, vetted, complete))
     }
 }
 
@@ -1061,11 +1083,35 @@ mod tests {
     #[test]
     fn tail_keeps_the_end_at_a_char_boundary() {
         assert_eq!(tail("abc", 5), "abc");
-        assert_eq!(tail("äöü xyz", 4), " xyz", "cuts at a char boundary, then at the next word");
-        assert_eq!(tail("xäö", 2), "", "a cut-off single word is dropped");
-        // A cut inside `DB_PASSWORD=hunter_two` must not leave `WORD=hunter_two`.
-        assert_eq!(tail("a DB_PASSWORD=hunter_two b", 15), " b");
-        assert_eq!(tail("abc def", 4), " def");
+        assert_eq!(tail("äöü\nxyz", 4), "\nxyz", "cuts at a char boundary, then at the next line");
+        assert_eq!(tail("xäö", 2), "", "no line break after the cut: nothing");
+        assert_eq!(tail("abc def", 4), "", "a cut-off line is dropped whole");
+        assert_eq!(tail("ab\r\ncd", 3), "\ncd");
+        // A cut inside, before or behind the secret name must not leave its value.
+        for text in ["a DB_PASSWORD=hunter_two b\nnext", "DB_PASSWORD hunterTwo\nnext", "DB_PASSWORD | hunterTwo\nnext"] {
+            for max in 1..text.chars().count() {
+                let kept = tail(text, max);
+                assert!(!kept.contains("hunter"), "{text:?} cut to {max}: {kept:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_incomplete_walk_keeps_only_the_vetted_text() {
+        let text = "focusedValue\nTitle\nsplitEditorText\n".to_string();
+        let vetted = "focusedValue\nTitle\n".len();
+        assert_eq!(walk_result(text.clone(), vetted, true), text);
+        assert_eq!(walk_result(text, vetted, false), "focusedValue\nTitle\n");
+    }
+
+    #[test]
+    fn non_ascii_words_before_a_separator_do_not_panic() {
+        for text in ["Größe: 10", "für: x", "«Hinweis»: y", "Größe:10", "Straße=1 fooBar", "ÄÖÜ_PASSWORD: zz"] {
+            let _ = safe_words(text);
+            let _ = extract_identifiers(text, 40);
+        }
+        assert_eq!(name_before("Größe:", "Größe".len()), "e");
+        assert_eq!(name_before("ß_PASSWORD=", "ß_PASSWORD".len()), "_PASSWORD");
     }
 
     #[test]

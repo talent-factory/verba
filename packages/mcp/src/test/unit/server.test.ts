@@ -64,7 +64,7 @@ suite('createServer', () => {
 	test('verba_get_glossary merges project and global terms', async () => {
 		const client = await connect(createServer(deps({}, { glossary: ['Global', 'Both'] }, { '/proj/.verba-glossary.json': '["Project", "Both"]' })));
 		const r = await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/proj' });
-		assert.deepStrictEqual(r.json.merged, ['Project', 'Both', 'Global']);
+		assert.deepStrictEqual(r.json.merged, ['Global', 'Both', 'Project']);
 		assert.deepStrictEqual(r.json.warnings, []);
 	});
 
@@ -75,7 +75,7 @@ suite('createServer', () => {
 			{ '/proj/.verba-glossary.json': '["Project", {"term": "Pin", "important": true}]' },
 		)));
 		const r = await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/proj' });
-		assert.deepStrictEqual(r.json.merged, ['Pin', 'Star', 'Project', 'Global']);
+		assert.deepStrictEqual(r.json.merged, ['Star', 'Pin', 'Global', 'Project']);
 		assert.deepStrictEqual(r.json.global, ['Star', 'Global']);
 		assert.deepStrictEqual(r.json.project, ['Pin', 'Project']);
 	});

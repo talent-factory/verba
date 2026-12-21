@@ -12,10 +12,10 @@ All Verba settings are configured in VS Code's `settings.json`. Two related conc
 | `verba.terminal.executeCommand` | Boolean | `false` | If `true`, sends Enter after inserting text into the terminal. |
 | `verba.glossary` | Array | `[]` | Terms preserved during transcription and cleanup (limit: ~80 terms). See [Glossary & Expansions](../concepts/glossary.md). |
 | `verba.expansions` | Array | `[]` | Abbreviations automatically expanded during post-processing. See [Glossary & Expansions](../concepts/glossary.md#expansions-abbreviation-shorthand). |
-| `verba.language` | String | `"auto"` | Language for post-processing. `auto` uses Deepgram's detected language to hint Claude about the transcript's language. |
+| `verba.language` | String | `"auto"` | Language for post-processing. `auto` uses Deepgram's detected language to hint Claude about the transcript's language (no hint when a recording mixes languages). |
 | `verba.transcription.provider` | String | `"deepgram"` | Transcription provider: `deepgram` (API) or `local` (whisper.cpp). See [Offline Transcription](offline.md). |
 | `verba.transcription.localModel` | String | `"base"` | Whisper model for local transcription: `tiny`, `base`, `small`, `medium`, `large-v3-turbo`. |
-| `verba.transcription.language` | String | `"multi"` | Transcription language. `multi` uses Deepgram's multilingual model; a fixed code (e.g. `de`) forces that language. |
+| `verba.transcription.language` | String | `"multi"` | Transcription language. `multi` uses Deepgram's multilingual model, which keeps every language of a recording that switches languages (pinned to the 10-language version `2026-01-27.9107`, since the newer 55-language one dropped a part); a fixed code (e.g. `de`) forces that language on the current model. |
 | `verba.contextSearch.provider` | String | `"auto"` | Context search provider: `auto`, `grepai`, or `openai`. |
 | `verba.contextSearch.maxResults` | Number | `5` | Number of context snippets per dictation (1-20). |
 | `verba.history.maxEntries` | Number | `500` | Maximum number of dictation history entries to keep. See [Dictation History](history.md). |

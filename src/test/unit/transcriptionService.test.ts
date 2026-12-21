@@ -85,7 +85,7 @@ suite('TranscriptionService', () => {
 			assert.strictEqual(options.model, 'nova-3');
 			assert.strictEqual(options.language, 'multi');
 			assert.strictEqual(options.smart_format, true);
-			assert.strictEqual(options.detect_language, true);
+			assert.strictEqual(options.detect_language, undefined, 'detect_language collapses multi to one language (VERBA-74)');
 		});
 
 		test('uses fixed language when setLanguage is called with non-auto value', async () => {
@@ -101,7 +101,7 @@ suite('TranscriptionService', () => {
 			assert.strictEqual(options.detect_language, undefined, 'detect_language should not be set for fixed language');
 		});
 
-		test('uses multi language with detect_language when setLanguage is auto', async () => {
+		test('uses multi language without detect_language when setLanguage is auto', async () => {
 			secretStorage.get.resolves('dg-test-key');
 			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Hello'));
 			sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
@@ -111,7 +111,7 @@ suite('TranscriptionService', () => {
 
 			const [, options] = fakeClient.listen.prerecorded.transcribeFile.firstCall.args;
 			assert.strictEqual(options.language, 'multi');
-			assert.strictEqual(options.detect_language, true);
+			assert.strictEqual(options.detect_language, undefined);
 		});
 
 		test('prompts for API key when none is stored', async () => {

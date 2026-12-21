@@ -214,14 +214,14 @@ suite('mergeExpansions', () => {
 suite('resolveWorkspaceGlossary', () => {
 	const g = (term: string, important = false) => ({ term, important });
 
-	test('merges workspace and global terms, workspace first, deduplicated', () => {
+	test('merges workspace and global terms, global first, deduplicated (VERBA-75)', () => {
 		const r = resolveWorkspaceGlossary('["TypeScript", "React"]', [g('React'), g('Node')]);
-		assert.deepStrictEqual(r, { terms: ['TypeScript', 'React', 'Node'], warning: undefined });
+		assert.deepStrictEqual(r, { terms: ['React', 'Node', 'TypeScript'], warning: undefined });
 	});
 
 	test('important terms come first, and global important flags reach the merge (VERBA-70)', () => {
 		const r = resolveWorkspaceGlossary('["ws", {"term": "wsStar", "important": true}]', [g('global'), g('globalStar', true)]);
-		assert.deepStrictEqual(r.terms, ['wsStar', 'globalStar', 'ws', 'global']);
+		assert.deepStrictEqual(r.terms, ['globalStar', 'wsStar', 'global', 'ws']);
 	});
 
 	test('drops invalid and blank workspace entries per element', () => {

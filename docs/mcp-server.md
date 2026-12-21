@@ -16,7 +16,7 @@ dictation in the hosts.
 |------|--------------|
 | `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (e.g. `de`, `es-419`, or `multi`/`auto` to detect it; for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage`, `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
-| `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (project first). |
+| `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (global first, important terms of either source before both). |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
 | `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). If the system `sqlite3` cannot read the app's full-text index (macOS before 14 ships sqlite3 < 3.42), it searches without the index and says so in `notice`; that search, like any query under 3 characters, ignores case only for A–Z and Latin-1 letters (Ä/ä, É/é), so it can miss entries the index would find. |
 
@@ -231,12 +231,16 @@ with projectRoot, text:   // Error in applyGlossary in CleanupService. Test with
                           Deepgram Nova-3.        (template "Code Comment")
 ```
 
-Deepgram only gets the first terms that fit its limit, project terms before
-global ones: here 32 of 204 (`mcp.log`:
-`Glossary truncated: 32/204 terms sent as keyterms`), so the global term
-"Deepgram" was left out and misheard; the cleanup, which sees the whole
-glossary, fixed it. Mark the terms that must survive with `"important": true`
-([important terms](concepts/glossary.md#important-terms)); they are sent first.
+Deepgram only gets the first terms that fit its limit: here 32 of 204
+(`mcp.log`: `Glossary truncated: 32/204 terms sent as keyterms`). This test ran
+while project terms still came before global ones, so the global term
+"Deepgram" was left out and misheard ("DeepCram"); the cleanup, which sees the
+whole glossary, fixed it, but with `cleanup: false` or the local cleanup the
+error stayed. Since VERBA-75 global terms go before project terms, so a large
+generated `.verba-glossary.json` no longer pushes them out; the project terms
+at the end are dropped instead. Mark the project terms that must survive with
+`"important": true` ([important terms](concepts/glossary.md#important-terms));
+they are sent first.
 
 ### Find an earlier dictation
 

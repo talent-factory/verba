@@ -62,6 +62,9 @@
   "notify.menuShortcutInvalid": "Verba: shortcuts.openMenu {value} is not a valid shortcut — using Ctrl+Alt+M. Use modifiers plus one key (e.g. \"Ctrl+Alt+M\"), at least two modifiers only (e.g. \"Ctrl+Alt+Cmd\"), or null to switch it off.",
   "notify.menuShortcutTaken": "Verba: could not register the menu shortcut {accelerator} — another app may already use it.",
   "notify.menuShortcutFailed": "Verba: the menu shortcut could not be activated.",
+  "notify.pasteLastInvalid": "Verba: shortcuts.pasteLast {value} is not a valid shortcut — using Ctrl+Alt+V. Use modifiers plus one key (e.g. \"Ctrl+Alt+V\") or null to switch it off; not the menu shortcut.",
+  "notify.pasteLastTaken": "Verba: could not register the \"Paste Last Dictation\" shortcut {accelerator} — another app may already use it.",
+  "notify.pasteLastHistoryOff": "Verba: the history is switched off (history.enabled) — there is no last dictation to paste.",
   "notify.keychainReadFailed": "Verba: could not read the API key from the Keychain ({error}). Allow Verba access when macOS asks, or in Keychain Access. You will be asked for the key instead.",
   "notify.keychainSaveFailed": "Verba: could not save the API key to the Keychain ({error}). It is used for now, but you will be asked again after a restart.",
   "notify.costStoreUnavailable": "Verba: saved costs could not be loaded — cost tracking is off until Verba is restarted (nothing stored was changed).",
@@ -181,6 +184,7 @@
   "menu.micListFailed": "Device list unavailable",
   "audio.deviceFallback": "Microphone “{name}” not found – using the default microphone.",
   "menu.openHistory": "Open History…",
+  "menu.pasteLast": "Paste Last Dictation",
   "menu.saveAudio": "Save Audio in History",
   "menu.openCosts": "Cost Overview…",
   "menu.openKeys": "Manage API Keys…",
@@ -299,5 +303,12 @@
   "menu.cleanupProviderInvalid": "Cleanup: ⚠ invalid in config.json (skipped)",
   "menu.cleanupLocal": "Local – Ollama (simplified)",
   "menu.cleanupLocalModel": "Model: {model} (in config.json: cleanup.localModel)",
-  "tray.localCleanupHint": "Only the simplified local cleanup is active"
+  "tray.localCleanupHint": "Only the simplified local cleanup is active",
+
+  "pasteLast.empty": "No dictation in the history yet – nothing to paste.",
+  "pasteLast.unavailable": "History not readable: {error}",
+  "pasteLast.needsAccessibility": "Verba needs the Accessibility permission to paste (System Settings → Privacy & Security → Accessibility).",
+  "pasteLast.modifiersHeld": "Not pasted: the shortcut keys were still held. Release them and try again.",
+  "pasteLast.secureInput": "Not pasted: Secure Input is on (e.g. a password field).",
+  "pasteLast.failed": "Paste failed: {error}"
 }

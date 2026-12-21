@@ -25,7 +25,7 @@ suite('applyConfig', () => {
 				agentMarkers: [],
 				terminalApps: [],
 				editorApps: [],
-				shortcuts: { openMenu: null },
+				shortcuts: { openMenu: null, pasteLast: null },
 				uiLanguage: 'auto',
 			},
 			targets,

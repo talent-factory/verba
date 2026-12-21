@@ -56,6 +56,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
+| **Letztes Diktat einfügen** | Pastes the last dictation again into the app that was in front when the menu opened — like ⌃⌥V, see [below](#pasting-the-last-dictation-again) |
 | **Audio in Historie speichern** | Also keep each recording's audio in the history (off by default; sets `history.saveAudio`) |
 | **Kosten: Session $x · Monat $y** | Info line (not clickable): estimated API costs since Verba started and in the current calendar month, updated after every dictation — see [Costs](#costs) |
 | **Kostenübersicht…** | Opens the cost overview: one card per model, a Session/Monat switch, the total and "Zurücksetzen…" |
@@ -76,6 +77,15 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 Verba's own texts — tray menu and tooltip, HUD, notifications, the history and cost windows, the API key prompt and window titles — come in German or English. By default (`uiLanguage: "auto"`, tray: *Systemsprache* / *System Language*) Verba follows the macOS system language: German if the first language under System Settings → General → Language & Region is German, otherwise English. Pick *Deutsch* or *English* in **Sprache der Oberfläche** (**Interface Language**) to fix it; the menu, the tray tooltip and open windows switch at once, the HUD at the next dictation. The labels in the table above are the German ones (in English: *Transcription Language*, *Cleanup Language (Claude)*, *Template*, *Activation*, *Open History…*, *Cost Overview…*, *Open Configuration…*, *About Verba…*, *Quit Verba* — in German *Verba beenden* — and so on). The interface language does not change what you dictate: transcription and cleanup languages, templates and Claude's output are set separately. Log output (stderr) stays English.
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
+
+## Pasting the last dictation again
+
+Press **⌃ Control + ⌥ Option + V** (or pick **Letztes Diktat einfügen** in the tray menu) to paste your last dictation again into the frontmost app — the cleaned text of the newest history entry, through the same clipboard paste as a dictation (your previous clipboard content is restored afterwards).
+
+- **Nothing happens while a dictation runs** (recording, transcribing, cleaning, or a continuous dictation): the shortcut is ignored.
+- **A notice instead of a paste** when the history is switched off (`history.enabled: false`), the history is empty, Verba lacks the Accessibility permission, or Secure Input is on (a password field, Terminal's *Secure Keyboard Entry*). Under Secure Input the clipboard is not touched either.
+- **Release the keys:** Verba waits up to 1.5 s for Control and Option to be released before it pastes, so the app never receives ⌃⌥⌘V. Keys still held after that → a notice, nothing pasted.
+- **Change or switch it off** with `shortcuts.pasteLast` in `~/.config/verba/config.json` — another classic shortcut (`"Ctrl+Shift+V"`, `"Cmd+Alt+V"`) or `null`. If the shortcut cannot be registered (already taken by another app), Verba shows a warning. See [Configuration](configuration.md).
 
 ## Offline transcription (whisper.cpp)
 

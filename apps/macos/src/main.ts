@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { createDictationController } from './wiring';
 import { MenuShortcutBinding } from './menuShortcut';
+import { PasteLastBinding } from './pasteLast';
 import type { PttRelease } from './controller';
 import type { SessionSummary, UtteranceEvent } from './continuous';
 import { t } from './i18n';
@@ -15,7 +16,7 @@ const CONTINUOUS_HOTKEY = 'Control+Alt+Shift+D';
 const COST_REFRESH_MS = 10 * 60 * 1000;
 
 async function main(): Promise<void> {
-	const { controller, reloadConfig, notifier, shortcuts, holdThresholdMs, holdCanRecord, costs, continuous } = await createDictationController();
+	const { controller, reloadConfig, notifier, shortcuts, historyEnabled, holdThresholdMs, holdCanRecord, costs, continuous } = await createDictationController();
 	// Opens the tray menu from the keyboard (VERBA-46, `shortcuts.openMenu`):
 	// a modifier-only combination is detected by the Rust event tap, a classic
 	// shortcut is registered here. Independent of the dictation hotkey below.
@@ -29,8 +30,22 @@ async function main(): Promise<void> {
 		warn: (message) => notifier.warn(message),
 	});
 	void menuShortcut.apply(shortcuts());
+	// Pastes the last dictation again (VERBA-69, `shortcuts.pasteLast`, tray
+	// entry): ignored while a dictation runs; Rust does the rest.
+	const pasteLast = new PasteLastBinding({
+		register: (accelerator, onPress) => register(accelerator, (event) => {
+			if (event.state === 'Pressed') { onPress(); }
+		}),
+		unregister: (accelerator) => unregister(accelerator),
+		dictationBusy: () => !controller.isIdle() || continuous.isActive(),
+		historyEnabled,
+		pasteLast: () => invoke('history_paste_last'),
+		warn: (message) => notifier.warn(message),
+	});
+	void pasteLast.apply(shortcuts());
+	void listen('history:paste-last', () => { void pasteLast.press(); });
 	void listen('config:changed', () => {
-		void reloadConfig().then(() => menuShortcut.apply(shortcuts()));
+		void reloadConfig().then(() => Promise.all([menuShortcut.apply(shortcuts()), pasteLast.apply(shortcuts())]));
 	});
 	// The tray (Rust) emits this when it can't persist a settings change; on an
 	// Accessory app stderr/console are invisible, so relay it to a notification.

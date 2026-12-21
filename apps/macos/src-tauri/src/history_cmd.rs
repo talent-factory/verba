@@ -242,6 +242,11 @@ fn cleaned_text_of(app: &AppHandle, id: i64) -> Result<String, String> {
         .ok_or_else(|| format!("history entry {id} not found"))
 }
 
+/// The newest entry, `None` for an empty history (VERBA-69, `paste_last.rs`).
+pub(crate) fn latest_entry(app: &AppHandle) -> Result<Option<Entry>, String> {
+    Ok(history_state(app)?.with(|db| db.search("", 1, 0))?.into_iter().next())
+}
+
 fn copy_to_clipboard(text: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut c| c.set_text(text))

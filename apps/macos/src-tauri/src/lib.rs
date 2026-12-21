@@ -28,6 +28,7 @@ mod menu_shortcut;
 mod models;
 mod ollama;
 mod paste;
+mod paste_last;
 mod permissions;
 mod secret;
 mod store;
@@ -169,6 +170,7 @@ pub fn run() {
             history_cmd::history_delete_audio,
             history_cmd::history_copy,
             history_cmd::history_reinsert,
+            paste_last::history_paste_last,
             history_cmd::history_close,
             history_cmd::history_target_app,
             history_cmd::discard_capture,

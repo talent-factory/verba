@@ -32,7 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The job only uploads via `gh` with GH_TOKEN; no git push needs the token.
+          # No step here uses git with the token (the upload uses `gh` with GH_TOKEN);
+          # keep it out of .git/config for npm ci, the build scripts and vsce.
           persist-credentials: false
 
       - uses: actions/setup-node@v4
@@ -49,8 +50,9 @@ jobs:
           npm run test:unit
 
       - name: Package VSIX
-        # vsce is a pinned devDependency (package-lock.json); never `npx @vscode/vsce`,
-        # which would fetch whatever version is current.
+        # vsce is a pinned devDependency (exact version in package.json, hash in
+        # package-lock.json); run it through the npm script so the release can
+        # never fall back to a fresh download from npm.
         run: npm run package:vsix
 
       - name: Upload VSIX to GitHub Release

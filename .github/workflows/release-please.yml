@@ -57,6 +57,9 @@ jobs:
         # lockfile with hashes) and runs it, so the release never fetches a fresh
         # vsce from npm. tools/vsce is outside the root workspace on purpose: the
         # root `npm ci` (also on the macOS signing runner) does not install it.
+        # That install uses --ignore-scripts: `vsce package` does not sign, so
+        # @vscode/vsce-sign's postinstall (which can download outside the lockfile)
+        # never needs to run.
         run: npm run package:vsix
 
       - name: Upload VSIX to GitHub Release

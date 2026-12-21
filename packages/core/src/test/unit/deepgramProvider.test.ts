@@ -362,6 +362,11 @@ suite('detectedLanguageOf (VERBA-74)', () => {
 		assert.strictEqual(detectedLanguageOf({ alternatives: [{ languages: ['en', 'de'] }] }), undefined);
 	});
 
+	test('languages wins over the word tags (no merging of both sources)', () => {
+		const channel = { alternatives: [{ languages: ['de'], words: [{ language: 'en' }, { language: 'de' }] }] };
+		assert.strictEqual(detectedLanguageOf(channel), 'de');
+	});
+
 	test('falls back to the word languages', () => {
 		const single = { alternatives: [{ words: [{ language: 'en' }, { language: 'en' }, { word: 'x' }] }] };
 		assert.strictEqual(detectedLanguageOf(single), 'en');

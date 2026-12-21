@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn detected_language_of_mirrors_core_detected_language_of() {
-        // Same cases as core's `detectedLanguageOf` suite (VERBA-74).
+        // Same cases as core's `detectedLanguageOf` suite (VERBA-74); keep in step by hand.
         let single = json!({ "alternatives": [{ "languages": ["de"] }], "detected_language": "fr" });
         assert_eq!(detected_language_of(&single), Some("de".to_string()));
 
@@ -450,6 +450,15 @@ mod tests {
 
         let none = json!({ "alternatives": [{ "languages": [""], "words": [] }], "detected_language": "" });
         assert_eq!(detected_language_of(&none), None);
+
+        let languages_win = json!({ "alternatives": [{
+            "languages": ["de"], "words": [{ "language": "en" }, { "language": "de" }]
+        }] });
+        assert_eq!(detected_language_of(&languages_win), Some("de".to_string()));
+
+        let malformed = json!({ "alternatives": [{ "languages": "en", "words": "x" }] });
+        assert_eq!(detected_language_of(&malformed), None);
+        assert_eq!(detected_language_of(&json!(null)), None);
     }
 
     #[test]

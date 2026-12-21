@@ -71,7 +71,7 @@ function toSdkAudioSource(bytes: Uint8Array): Uint8Array {
  * `language_hint` or word counts). Deepgram keeps the previous 10-language
  * model pinnable by `version`; it returns both parts. Fixed languages (`de`,
  * `en`, …) are not pinned. Mirrored by `MULTI_BATCH_VERSION` in the macOS
- * app's `transcribe.rs` (test-checked). Streaming has its own model and is
+ * app's `transcribe.rs` (test-checked). Streaming (continuous dictation) is
  * not pinned.
  */
 export const DEEPGRAM_MULTI_BATCH_VERSION = '2026-01-27.9107';
@@ -158,8 +158,8 @@ export async function resolveApiKey(
  * part of a code-switching dictation. None → the channel's
  * `detected_language` (sent only with `detect_language`), else `undefined`.
  *
- * Exported so a native reimplementation (the macOS app's `transcribe.rs`
- * mirrors it) can be checked against the same cases.
+ * Mirrored by `detected_language_of` in the macOS app's `transcribe.rs`; its
+ * test repeats these cases by hand, so keep both in step.
  */
 export function detectedLanguageOf(channel: unknown): string | undefined {
 	const ch = channel as {

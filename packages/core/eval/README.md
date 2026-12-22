@@ -5,7 +5,7 @@
 
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 32 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 35 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -49,9 +49,12 @@ Result: `qwen3:4b-instruct` 28/32 (6 of 7 mixed cases), Claude 32/32.
 VERBA-91 (2026-12-22): the prompt lists the glossary as a JSON array marked as
 data. Result: `qwen3:4b-instruct` 28/32 (the same four failures as before),
 Claude 32/32. The three glossary cases now also fail when a quote from the list
-leaks into the output. They hold only ordinary terms (no quotes, backslashes or
-instruction-like sentences), so the result shows that normal terms did not
-regress, not how well the delimiting protects.
+leaks into the output. Three new cases (35 in all) use terms that JSON must
+escape (`C:\temp`, `Say "hi"`); both models return them without the escapes.
+Full run with them: `qwen3:4b-instruct` 31/35 (the same four failures), Claude
+34/35 (`tpl-commit`, length ratio 1.62 over the limit of 1.6; no glossary, so
+its prompt is unchanged). No case holds an instruction-like term, so the result
+shows that terms did not regress, not how well the delimiting protects.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

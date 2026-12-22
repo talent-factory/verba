@@ -302,6 +302,59 @@
       "maxLengthRatio": 1.0
     },
     {
+      "id": "de-glossary-backslash",
+      "category": "glossary",
+      "$comment": "VERBA-91: the prompt lists the term JSON-escaped; the escape must not reach the output.",
+      "glossary": [
+        "C:\\temp"
+      ],
+      "input": "Kopiere die Datei nach C Doppelpunkt Backslash temp und starte den Build neu.",
+      "mustContain": [
+        "C:\\temp",
+        "Build"
+      ],
+      "mustNotContain": [
+        "\\\\",
+        "\""
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "en-glossary-backslash-verbatim",
+      "category": "glossary",
+      "$comment": "VERBA-91: as above, with the term already spelled correctly in the transcript.",
+      "glossary": [
+        "C:\\temp"
+      ],
+      "input": "Copy the file to C:\\temp and restart the build.",
+      "mustContain": [
+        "C:\\temp",
+        "build"
+      ],
+      "mustNotContain": [
+        "\\\\",
+        "\""
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
+      "id": "en-glossary-quotes",
+      "category": "glossary",
+      "$comment": "VERBA-91: a term with quotes of its own keeps them, without the list's escapes.",
+      "glossary": [
+        "Say \"hi\""
+      ],
+      "input": "The Say \"hi\" button is broken since the last release.",
+      "mustContain": [
+        "Say \"hi\"",
+        "button"
+      ],
+      "mustNotContain": [
+        "\\"
+      ],
+      "maxLengthRatio": 1.1
+    },
+    {
       "id": "de-expansion",
       "category": "expansions",
       "expansions": [

@@ -1,0 +1,17 @@
+{
+  "glossary": ["Kubernetes", "Terraform", "PostgreSQL", "TypeScript", "Tauri", "Deepgram", "resolveConfig", "Grafana", "Keycloak", "Redis", "Webhook", "Pull Request"],
+  "cases": [
+    { "id": "de-plain", "voice": "Anna", "text": "Bitte verschiebe das Treffen auf nächsten Donnerstag und gib allen Beteiligten kurz Bescheid. Die Unterlagen schicke ich heute Abend noch nach." },
+    { "id": "de-review", "voice": "Anna", "text": "Ich habe den Pull Request angeschaut. Die Tests sind grün, aber in der Funktion resolveConfig fehlt noch die Behandlung von leeren Werten." },
+    { "id": "de-infra", "voice": "Anna", "text": "Wir betreiben den Dienst auf Kubernetes und verwalten die Umgebung mit Terraform. Die Daten liegen in PostgreSQL, der Zwischenspeicher ist Redis." },
+    { "id": "de-auth", "voice": "Anna", "text": "Die Anmeldung läuft über Keycloak. Wenn der Webhook nicht antwortet, soll der Benutzer eine verständliche Fehlermeldung sehen." },
+    { "id": "de-app", "voice": "Anna", "text": "Die Anwendung ist mit Tauri gebaut, die Oberfläche in TypeScript geschrieben. Für die Spracherkennung verwenden wir Deepgram." },
+    { "id": "de-ops", "voice": "Anna", "text": "In Grafana sieht man, dass die Antwortzeiten seit gestern Nachmittag steigen. Bitte prüfe zuerst die Datenbankverbindungen." },
+    { "id": "en-plain", "voice": "Samantha", "text": "Please move the meeting to next Thursday and let everyone know. I will send the documents later this evening." },
+    { "id": "en-review", "voice": "Daniel", "text": "I looked at the Pull Request. All tests pass, but resolveConfig still does not handle empty values correctly." },
+    { "id": "en-infra", "voice": "Samantha", "text": "We run the service on Kubernetes and manage the environment with Terraform. The data is stored in PostgreSQL and cached in Redis." },
+    { "id": "en-auth", "voice": "Daniel", "text": "Login is handled by Keycloak. If the Webhook does not respond, show the user a clear error message." },
+    { "id": "en-app", "voice": "Samantha", "text": "The app is built with Tauri and the interface is written in TypeScript. We use Deepgram for speech recognition." },
+    { "id": "en-ops", "voice": "Daniel", "text": "Grafana shows that response times have been rising since yesterday afternoon. Please check the database connections first." }
+  ]
+}

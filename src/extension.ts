@@ -173,6 +173,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 	applyTranscriptionProvider();
 
+	let transcriptionLanguage = 'auto';
 	function applyLanguageSetting(): string {
 		const override = transcriptionLanguageOverride();
 		if (override !== undefined) {
@@ -180,6 +181,7 @@ export function activate(context: vscode.ExtensionContext) {
 			// this host expresses as 'auto'.
 			const language = overrideTranscriptionLanguage(override);
 			transcriptionService.setLanguage(language);
+			transcriptionLanguage = language;
 			console.log(`[Verba] Transcription language (transcription.language): ${language}`);
 			return language;
 		}
@@ -194,6 +196,7 @@ export function activate(context: vscode.ExtensionContext) {
 			language = 'auto';
 		}
 		transcriptionService.setLanguage(language);
+		transcriptionLanguage = language;
 		console.log(`[Verba] Transcription language: ${language === 'auto' ? 'multi (auto-detect)' : language}`);
 		return language;
 	}
@@ -205,7 +208,7 @@ export function activate(context: vscode.ExtensionContext) {
 		if (currentGlossary.length > 0) {
 			console.log(`[Verba] Glossary loaded: ${currentGlossary.length} terms`);
 		}
-		const sent = currentGlossary.length > 0 ? truncateKeyterms(currentGlossary).length : 0;
+		const sent = currentGlossary.length > 0 ? truncateKeyterms(currentGlossary, transcriptionLanguage).length : 0;
 		if (sent < currentGlossary.length) {
 			vscode.window.showWarningMessage(
 				`Verba: Deepgram's keyterm limit takes only the first ${sent} of ${currentGlossary.length} glossary terms; the rest still guide the cleanup. Put the terms Deepgram must hear first or mark them important.`

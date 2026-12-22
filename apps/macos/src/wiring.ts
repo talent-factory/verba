@@ -378,7 +378,7 @@ export async function createDictationController(): Promise<{
 		liveApiKey: (signal) => provider.liveApiKey(signal),
 		rejectApiKey: (usedKey) => provider.rejectApiKey(usedKey),
 		keyterms: () => {
-			const keyterms = configState.current.glossary.length ? truncateKeyterms(configState.current.glossary) : [];
+			const keyterms = configState.current.glossary.length ? truncateKeyterms(configState.current.glossary, configState.current.transcriptionLanguage) : [];
 			return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
 		},
 		language: () => configState.current.transcriptionLanguage,

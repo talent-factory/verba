@@ -223,6 +223,64 @@ suite('estimateKeytermTokens', () => {
 	});
 });
 
+suite('keyterm budget by language (VERBA-83)', () => {
+	// Measured maxima against the live API (Nova-3, 2026-12-22, pre-recorded;
+	// spot checks on the streaming API gave the same numbers): the longest prefix
+	// Deepgram still accepted.
+	const measured: Record<string, { repo: number; retry: Record<string, number> }> = {
+		de: { repo: 69, retry: { l10: 59, l20: 30, l40: 17, d40: 14 } },
+		en: { repo: 81, retry: { l10: 61, l20: 32, l40: 17, d40: 23 } },
+		fr: { repo: 69, retry: { l10: 59, l20: 30, l40: 16, d40: 19 } },
+		es: { repo: 66, retry: { l10: 58, l20: 30, l40: 16, d40: 12 } },
+	};
+	const shapes: Record<string, (i: number) => string> = {
+		l10: (i) => letters(i, 10),
+		l20: (i) => letters(i, 20),
+		l40: (i) => letters(i, 40),
+		d40: (i) => `${'1'.repeat(30)}${String(1_000_000_000 + i)}`,
+	};
+
+	for (const [language, { repo, retry }] of Object.entries(measured)) {
+		test(`${language}: more real glossary terms than with multi, below what Deepgram accepted`, () => {
+			const sent = truncateKeyterms(REPO_GLOSSARY_PREFIX, language).length;
+			assert.ok(sent > truncateKeyterms(REPO_GLOSSARY_PREFIX, 'multi').length, `${sent} terms sent`);
+			assert.ok(sent < repo, `${sent} terms sent, ${repo} measured to pass`);
+		});
+
+		test(`${language}: all 102 acronyms are sent (Deepgram accepted all)`, () => {
+			assert.deepStrictEqual(truncateKeyterms(ACRONYMS, language), ACRONYMS);
+		});
+
+		for (const [shape, max] of Object.entries(retry)) {
+			test(`${language}: the retry list stays within what Deepgram accepted: ${shape}`, () => {
+				const primary = truncateKeyterms(Array.from({ length: 200 }, (_, i) => shapes[shape](i)), language);
+				const result = fallbackKeyterms(primary);
+				assert.ok(result.length > 0 && result.length < primary.length);
+				assert.ok(result.length <= max, `${result.length} terms sent, ${max} measured to pass`);
+			});
+		}
+	}
+
+	test('2 per term, 0.45 per ASCII letter or digit, 1 per other byte', () => {
+		assert.strictEqual(estimateKeytermTokens('Verba', 'de'), 2 + 3);
+		assert.strictEqual(estimateKeytermTokens('Kubernetes', 'en'), 2 + 5);
+		assert.strictEqual(estimateKeytermTokens('Nova-3', 'de'), 2 + 3 + 1);
+		assert.strictEqual(estimateKeytermTokens('ä', 'fr'), 2 + 2);
+	});
+
+	test('a region does not matter', () => {
+		for (const [region, base] of [['de-CH', 'de'], ['en-US', 'en'], ['en-GB', 'en']]) {
+			assert.strictEqual(estimateKeytermTokens('Kubernetes', region), estimateKeytermTokens('Kubernetes', base));
+		}
+	});
+
+	test('multi, auto, unmeasured and missing languages keep the multi estimate', () => {
+		for (const language of ['multi', 'auto', 'ja', 'den', '', undefined]) {
+			assert.strictEqual(estimateKeytermTokens('Kubernetes', language), 5 + 4, String(language));
+		}
+	});
+});
+
 suite('estimateKeytermTokensConservative', () => {
 	test('5 per term, 0.8 per ASCII letter or digit, rounded up', () => {
 		assert.strictEqual(estimateKeytermTokensConservative('a'), 6);
@@ -646,7 +704,7 @@ suite('DeepgramProvider.transcribe', () => {
 
 		assert.strictEqual(value.text, 'hallo');
 		assert.strictEqual(transcribeFile.callCount, 2);
-		const primary = truncateKeyterms(glossary);
+		const primary = truncateKeyterms(glossary, 'de');
 		const [first, second] = [transcribeFile.firstCall.args[1], transcribeFile.secondCall.args[1]];
 		assert.deepStrictEqual(first.keyterm, primary);
 		assert.deepStrictEqual(second.keyterm, fallbackKeyterms(primary));
@@ -681,7 +739,7 @@ suite('DeepgramProvider.transcribe', () => {
 		});
 
 		assert.strictEqual(transcribeFile.callCount, 3);
-		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, fallbackKeyterms(truncateKeyterms(glossary)));
+		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, fallbackKeyterms(truncateKeyterms(glossary, 'de')));
 	});
 
 	test('a changed glossary is sent in full again after a rejection (VERBA-82)', async () => {
@@ -697,7 +755,24 @@ suite('DeepgramProvider.transcribe', () => {
 		});
 
 		assert.strictEqual(transcribeFile.callCount, 3);
-		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, truncateKeyterms(changed));
+		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, truncateKeyterms(changed, 'de'));
+	});
+
+	test('a rejection counts only for its language (VERBA-83)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		const short = ['Verba', 'Deepgram']; // the same list in every language
+		provider.setLanguage('multi');
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.resolves(okResponse('hallo', 'de'));
+
+		await quietly(async () => {
+			await provider.transcribe('audio.wav', short);
+			provider.setLanguage('de');
+			await provider.transcribe('audio.wav', short);
+		});
+
+		assert.strictEqual(transcribeFile.callCount, 3);
+		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, short);
 	});
 
 	test('a rejected fallback list is reported, without a third request (VERBA-82)', async () => {

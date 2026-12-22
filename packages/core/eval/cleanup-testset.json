@@ -252,6 +252,9 @@
         "TypeScript"
       ],
       "input": "Verba schickt das Audio an deep gram und der Code ist in type script geschrieben.",
+      "mustNotContain": [
+        "\""
+      ],
       "mustContain": [
         "Verba",
         "Deepgram",
@@ -267,6 +270,9 @@
         "PostgreSQL"
       ],
       "input": "We moved the post gress database into the cooper netties cluster.",
+      "mustNotContain": [
+        "\""
+      ],
       "mustContain": [
         "PostgreSQL",
         "Kubernetes"
@@ -288,6 +294,7 @@
         "basement"
       ],
       "mustNotContain": [
+        "\"",
         "Kubernetes",
         "PostgreSQL",
         " uh"

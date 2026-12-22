@@ -48,8 +48,10 @@ Result: `qwen3:4b-instruct` 28/32 (6 of 7 mixed cases), Claude 32/32.
 
 VERBA-91 (2026-12-22): the prompt lists the glossary as a JSON array marked as
 data. Result: `qwen3:4b-instruct` 28/32 (the same four failures as before),
-Claude 32/32. The checks use `includes`, so quotes leaking from the list into an
-output would still pass; compare the `glossary` outputs in `results/` by eye.
+Claude 32/32. The three glossary cases now also fail when a quote from the list
+leaks into the output. They hold only ordinary terms (no quotes, backslashes or
+instruction-like sentences), so the result shows that normal terms did not
+regress, not how well the delimiting protects.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

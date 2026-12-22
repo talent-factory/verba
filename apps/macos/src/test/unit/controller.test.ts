@@ -49,6 +49,7 @@ export function createDeps() {
 			setState: sinon.stub(),
 			showMessage: sinon.stub(),
 			showCleanupProgress: sinon.stub(),
+			showTemplate: sinon.stub(),
 		},
 	};
 }

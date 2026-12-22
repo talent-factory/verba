@@ -5,17 +5,16 @@ import {
 	cleanupContextFor,
 	ObjectConfigProvider,
 	DEFAULT_TEMPLATES,
-	AGENT_INSTRUCTION_TEMPLATE_NAME,
 	type DetectedSurface,
 	type Expansion,
 	type ResolvedConfig,
-	type SurfaceClass,
 	type Template,
 } from '@verba/core';
 
 import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConfig';
 import { resolveContextHintsEnabled } from '../contextHints';
 import { resolveLivePreview } from '../visualization/livePreview';
+import { resolveAutoSelectTemplate } from '../templateSelection';
 
 // ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
 // MCP server, VERBA-14); re-exported so existing imports keep working.
@@ -30,6 +29,8 @@ export type MacConfig = ResolvedConfig & {
 	contextHints: boolean;
 	/** `continuous.livePreview` (VERBA-71): interim text of a continuous dictation in the HUD. */
 	livePreview: boolean;
+	/** `autoSelectTemplate` (VERBA-88): choose the template by target app / file type. */
+	autoSelectTemplate: boolean;
 };
 
 /** Reads the raw config file contents; defaults to the Tauri `read_config` command. */
@@ -87,7 +88,11 @@ export async function loadConfig(
 	// VERBA-68/73: screen content goes to Deepgram only when the file opts in
 	// (`transcription.contextHints: true`); never from a file we could not read.
 	const contextHints = !malformed && resolveContextHintsEnabled(obj);
-	return { ...resolved, history, contextHints, livePreview: resolveLivePreview(provider, obj, malformed) };
+	return {
+		...resolved, history, contextHints,
+		livePreview: resolveLivePreview(provider, obj, malformed),
+		autoSelectTemplate: resolveAutoSelectTemplate(obj, malformed),
+	};
 }
 
 /** `provider` / `cleanupProvider` while config.json is unreadable and no earlier choice is known (VERBA-17, VERBA-15). */
@@ -105,18 +110,6 @@ export function applyConfig(config: ResolvedConfig, targets: ApplyTargets): void
 	targets.setLanguage(config.transcriptionLanguage);
 	targets.setGlossary(config.glossary);
 	targets.setExpansions(config.expansions);
-}
-
-/** Picks the template for a detected surface: an agent surface → the "Agent
- *  Instruction" template (if present); otherwise the configured active template. */
-export function templateForSurface(config: ResolvedConfig, surfaceClass: SurfaceClass): Template {
-	if (surfaceClass === 'agent') {
-		const agent = config.templates.find(t => t.name === AGENT_INSTRUCTION_TEMPLATE_NAME);
-		if (agent) {
-			return agent;
-		}
-	}
-	return config.activeTemplate;
 }
 
 /**

@@ -258,6 +258,7 @@ fn herdr_snapshot(program: &std::ffi::OsStr) -> Option<HerdrOutput> {
 
 // ---- Tier 3: frontmost application (NSWorkspace) ----
 
+#[derive(Clone)]
 pub(crate) struct FrontApp {
     pub bundle_id: String,
     pub pid: i32,
@@ -387,30 +388,108 @@ pub async fn detect_surface(
     terminal_apps: Vec<String>,
     editor_apps: Vec<String>,
 ) -> Surface {
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || surface_of(frontmost_app(), &agent_markers, &terminal_apps, &editor_apps))
+        .await
+        .unwrap_or_else(|err| {
+            // A JoinError here means a tier panicked (e.g. an AX/objc2 nil). Degrade to
+            // generic — but log it, so a recurring panic isn't invisibly silent.
+            eprintln!("[Verba] detect_surface task panicked: {err}");
+            generic()
+        })
+}
+
+/// Runs the tiers for `front` and classifies. Blocking (herdr, AX).
+fn surface_of(front: Option<FrontApp>, agent_markers: &[String], terminal_apps: &[String], editor_apps: &[String]) -> Surface {
+    // The costly tiers (herdr shell-out, AX title lookup) only matter for a
+    // focused terminal — the sole surface classify() can turn into "agent".
+    // Skip them for editors and unknown apps, avoiding a per-dictation herdr
+    // call and an unnecessary Accessibility touch. This reuses classify()'s
+    // exact terminal predicate, so the shortcut can never change the outcome.
+    let is_terminal = front
+        .as_ref()
+        .is_some_and(|f| terminal_apps.iter().any(|t| t == &f.bundle_id));
+    let (herdr, title) = if is_terminal {
+        (query_herdr(), front.as_ref().and_then(|f| focused_window_title(f.pid)))
+    } else {
+        (None, None)
+    };
+    classify(front, herdr, title, agent_markers, terminal_apps, editor_apps)
+}
+
+// ---- Template target (VERBA-88) ----
+
+/// The surface plus what the automatic template choice needs
+/// (`templateSelection.ts`): the frontmost app and, for an editor, the
+/// extensions of the file names in its window title. The title itself stays
+/// here and is never logged.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    #[serde(flatten)]
+    surface: Surface,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    file_exts: Vec<String>,
+}
+
+/// The extension (lower case) of a file name: `Foo.java` → `java`. `None` for
+/// dotfiles (`.env`), names without one, and version numbers (`v1.2`).
+fn file_extension(name: &str) -> Option<String> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let plausible = !stem.trim_matches('.').is_empty()
+        && ext.len() <= 10
+        && ext.starts_with(|c: char| c.is_ascii_alphabetic())
+        && ext.chars().all(|c| c.is_ascii_alphanumeric());
+    plausible.then(|| ext.to_ascii_lowercase())
+}
+
+/// The extensions of an editor window's file: the document (a path or
+/// `file://` URL) settles it; otherwise every file name in the title, in
+/// order, since editors differ in where they put it (`Foo.java — project`,
+/// `project — src/Foo.java`).
+fn file_extensions(title: Option<&str>, document: Option<&str>) -> Vec<String> {
+    if let Some(ext) = document.and_then(|d| d.rsplit('/').next()).and_then(file_extension) {
+        return vec![ext];
+    }
+    title
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '|' | '—' | '–' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '*' | '●' | '•'))
+        .filter_map(file_extension)
+        .collect()
+}
+
+/// The Tauri command behind the template choice. Under Secure Input no editor
+/// window is read (the app alone may still decide). `detect_surface` stays
+/// separate: delivery asks it too and needs no window title.
+#[tauri::command]
+pub async fn detect_target(
+    app: tauri::AppHandle,
+    agent_markers: Vec<String>,
+    terminal_apps: Vec<String>,
+    editor_apps: Vec<String>,
+) -> Target {
+    let target = tauri::async_runtime::spawn_blocking(move || {
         let front = frontmost_app();
-        // The costly tiers (herdr shell-out, AX title lookup) only matter for a
-        // focused terminal — the sole surface classify() can turn into "agent".
-        // Skip them for editors and unknown apps, avoiding a per-dictation herdr
-        // call and an unnecessary Accessibility touch. This reuses classify()'s
-        // exact terminal predicate, so the shortcut can never change the outcome.
-        let is_terminal = front
-            .as_ref()
-            .is_some_and(|f| terminal_apps.iter().any(|t| t == &f.bundle_id));
-        let (herdr, title) = if is_terminal {
-            (query_herdr(), front.as_ref().and_then(|f| focused_window_title(f.pid)))
-        } else {
-            (None, None)
+        let surface = surface_of(front.clone(), &agent_markers, &terminal_apps, &editor_apps);
+        let file_exts = match &front {
+            Some(f) if surface == Surface::Editor && !crate::paste::secure_event_input_enabled() => {
+                let (title, document) = crate::context_hints::ax::window_labels(f.pid);
+                file_extensions(title.as_deref(), document.as_deref())
+            }
+            _ => Vec::new(),
         };
-        classify(front, herdr, title, &agent_markers, &terminal_apps, &editor_apps)
+        Target { surface, bundle_id: front.map(|f| f.bundle_id), file_exts }
     })
     .await
     .unwrap_or_else(|err| {
-        // A JoinError here means a tier panicked (e.g. an AX/objc2 nil). Degrade to
-        // generic — but log it, so a recurring panic isn't invisibly silent.
-        eprintln!("[Verba] detect_surface task panicked: {err}");
-        generic()
-    })
+        eprintln!("[Verba] detect_target task panicked: {err}");
+        Target { surface: generic(), bundle_id: None, file_exts: Vec::new() }
+    });
+    // While recording the heartbeat is off; without a wake-up the reply could
+    // wait in the hidden WebView until a key press (see heartbeat.rs).
+    crate::costs::wake_main(&app);
+    target
 }
 
 #[cfg(test)]
@@ -469,6 +548,34 @@ mod tests {
     fn no_frontmost_app_is_generic() {
         let s = classify(None, None, None, &[], &[], &[]);
         assert_eq!(s, Surface::Generic);
+    }
+
+    #[test]
+    fn the_file_type_comes_from_the_document_or_any_file_name_in_the_title() {
+        let title = |t: &str| file_extensions(Some(t), None);
+        for t in ["Foo.java — verba", "● Foo.java — verba", "verba — src/Foo.java", "Foo.java - verba - Visual Studio Code",
+            "Foo.java (Working Tree) — verba", "My Foo.java — verba", "verba – Foo.java [main]", "Foo.JAVA"] {
+            assert_eq!(title(t), ["java"], "{t}");
+        }
+        assert_eq!(title("Foo.test.ts — my.project"), ["ts", "project"], "in title order");
+        for t in ["", "Welcome — verba", ".env — verba", "Release v1.2 — verba", "verba", "Makefile — verba", "wait... — x"] {
+            assert!(title(t).is_empty(), "{t}");
+        }
+        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///a%20b/Foo.java")), ["java"], "the document wins");
+        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///repo.git/verba")), ["md"], "a folder settles nothing");
+    }
+
+    #[test]
+    fn a_target_is_the_surface_plus_app_and_file_type_on_the_wire() {
+        let json = |t: Target| serde_json::to_value(t).unwrap();
+        assert_eq!(
+            json(Target { surface: Surface::Editor, bundle_id: Some("dev.zed.Zed".into()), file_exts: vec!["java".into()] }),
+            serde_json::json!({ "class": "editor", "bundleId": "dev.zed.Zed", "fileExts": ["java"] })
+        );
+        assert_eq!(
+            json(Target { surface: Surface::Generic, bundle_id: None, file_exts: vec![] }),
+            serde_json::json!({ "class": "generic" })
+        );
     }
 
     const SNAPSHOT: &str = r#"{"id":"cli:api:snapshot","result":{"snapshot":{"agents":[

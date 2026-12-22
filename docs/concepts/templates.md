@@ -12,7 +12,7 @@ A template is an object with this shape (`Template` in `packages/core/src/config
 | `prompt` | String | Yes | System prompt sent to Claude |
 | `icon` | String | No | Optional emoji, shown in the macOS tray menu; ignored by VS Code |
 | `contextAware` | Boolean | No | If `true`, includes code context from semantic search (VS Code only — inert on macOS) |
-| `fileTypes` | String[] | No | Auto-selects this template based on the active file's language (VS Code only — inert on macOS) |
+| `fileTypes` | String[] | No | Auto-selects this template based on the active file's language (VS Code: the active editor; macOS: the file named in the window title of an app in `editorApps`) |
 
 ## Built-in Templates
 

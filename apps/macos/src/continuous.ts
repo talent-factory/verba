@@ -292,7 +292,7 @@ export class ContinuousSession {
 			}
 			run.targetPid = pid;
 			// Before any key prompt, while the target app is still in front.
-			const glossaryRead = this.readProjectGlossary();
+			const glossaryRead = this.readProjectGlossary(pid);
 			// A key prompt below hands focus back to this app (VERBA-40/41).
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] continuous: could not capture the key-prompt target app: ${errText(err)}`);
@@ -582,11 +582,11 @@ export class ContinuousSession {
 	}
 
 	/** The session's merged glossary; `null` (= global only) without one, on failure or stall. Never rejects. */
-	private async readProjectGlossary(): Promise<string[] | null> {
+	private async readProjectGlossary(targetPid: number): Promise<string[] | null> {
 		const port = this.deps.projectGlossary;
 		if (!port) { return null; }
 		try {
-			return await withTimeout(port.capture(), this.ioTimeoutMs, 'reading the project glossary');
+			return await withTimeout(port.capture(targetPid), this.ioTimeoutMs, 'reading the project glossary');
 		} catch (err) {
 			console.warn(`[Verba] continuous: ${errText(err)}`);
 			return null;

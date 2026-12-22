@@ -99,6 +99,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await s.toggle();
 		sinon.assert.calledOnce(capture);
 		assert.ok(capture.calledBefore(deps.liveApiKey));
+		assert.strictEqual(capture.firstCall.args[0], await deps.frontmostPid(), 'only of the app the session inserts into');
 		assert.deepStrictEqual(invoke.withArgs('continuous_start').firstCall.args[1].keyterms, ['Verba', 'repoTerm']);
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'zwei'));

@@ -26,20 +26,41 @@ const GLOSSARY_FILE: &str = ".verba-glossary.json";
 /// Bytes of a glossary file that are accepted. The cleanup prompt carries the
 /// whole glossary, so a huge file would cost tokens in every dictation.
 const MAX_GLOSSARY_BYTES: u64 = 64 * 1024;
-/// `O_NONBLOCK` from macOS' `<sys/fcntl.h>`.
+/// From macOS' `<sys/fcntl.h>`: do not wait for a FIFO's writer, and refuse a
+/// symlink anywhere in the path.
 const O_NONBLOCK: i32 = 0x0004;
+const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
 
 /// The local path of an `AXDocument` value: a `file://` URL (percent-encoded)
-/// or a plain absolute path. Other schemes and foreign hosts give `None`.
-pub(crate) fn document_to_path(document: &str) -> Option<PathBuf> {
+/// or a plain absolute path. Terminals may name this Mac as the URL's host
+/// (zsh in Terminal.app announces `file://$HOST/…`). Other schemes and foreign
+/// hosts give `None`.
+pub(crate) fn document_to_path(document: &str, this_host: &str) -> Option<PathBuf> {
     if document.starts_with('/') {
         return Some(PathBuf::from(document));
     }
-    let url = tauri::Url::parse(document).ok()?;
+    let mut url = tauri::Url::parse(document).ok()?;
     if url.scheme() != "file" {
         return None;
     }
+    let short = |host: &str| host.trim_end_matches(".local").to_ascii_lowercase();
+    if url.host_str().is_some_and(|host| !this_host.is_empty() && short(host) == short(this_host)) {
+        url = tauri::Url::parse(&format!("file://{}", url.path())).ok()?;
+    }
     url.to_file_path().ok()
+}
+
+/// This Mac's host name as the shell's `$HOST` has it, empty on failure.
+fn host_name() -> String {
+    extern "C" {
+        fn gethostname(name: *mut std::ffi::c_char, len: usize) -> std::ffi::c_int;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: writes at most `len` bytes; one byte less keeps a NUL at the end.
+    if unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } != 0 {
+        return String::new();
+    }
+    std::ffi::CStr::from_bytes_until_nul(&buf).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// The (resolved) top directory of the repo that contains `start`, a file or
@@ -75,11 +96,12 @@ pub(crate) fn read_glossary(top: &Path) -> Result<Option<String>, String> {
     if !path.starts_with(top) {
         return Err("refused: symlink out of the repo".into());
     }
-    // Non-blocking, so a FIFO cannot hold this thread; checked on the open
-    // handle, so the file cannot be swapped in between.
+    // The resolved path has no symlink left; one swapped in since then is
+    // refused, so the file stays inside the repo. The type is checked on the
+    // open handle, and a FIFO cannot hold this thread.
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW_ANY)
         .open(&path)
         .map_err(|e| format!("unreadable ({})", e.kind()))?;
     let meta = file.metadata().map_err(|e| format!("unreadable ({})", e.kind()))?;
@@ -131,7 +153,7 @@ fn load((dir, source): Location) -> (Option<String>, String) {
 fn terminal_location(herdr: HerdrPane, window: impl FnOnce() -> Result<PathBuf, &'static str>) -> Location {
     match herdr {
         HerdrPane::Dir(dir) => (Ok(dir.into()), "herdr pane"),
-        HerdrPane::Unresolved => (Err("no directory"), "herdr pane"),
+        HerdrPane::Unresolved => (Err("herdr gave no directory"), "herdr pane"),
         HerdrPane::NoHerdr => (window(), "terminal window"),
     }
 }
@@ -140,7 +162,7 @@ fn terminal_location(herdr: HerdrPane, window: impl FnOnce() -> Result<PathBuf, 
 fn locate(front: &FrontApp, is_terminal: bool) -> Location {
     let window = || {
         let document = crate::context_hints::ax::document(front.pid)?;
-        document_to_path(&document).ok_or("document is no local file")
+        document_to_path(&document, &host_name()).ok_or("document is no local file")
     };
     if is_terminal {
         terminal_location(crate::detect::focused_herdr_pane(), window)
@@ -155,6 +177,7 @@ fn locate(front: &FrontApp, is_terminal: bool) -> Location {
 fn collect(
     editor_apps: &[String],
     terminal_apps: &[String],
+    target_pid: Option<i32>,
     secure_input: impl Fn() -> bool,
     front: impl FnOnce() -> Option<FrontApp>,
     locate: impl FnOnce(&FrontApp, bool) -> Location,
@@ -165,6 +188,9 @@ fn collect(
     let Some(front) = front() else {
         return (None, "skipped: no frontmost app".into());
     };
+    if target_pid.is_some_and(|pid| pid != front.pid) {
+        return (None, "skipped: target app no longer in front".into());
+    }
     let is_terminal = terminal_apps.contains(&front.bundle_id);
     if !is_terminal && !editor_apps.contains(&front.bundle_id) {
         return (None, "skipped: app not in editorApps/terminalApps".into());
@@ -179,11 +205,14 @@ fn collect(
 /// Tauri command: the raw content of the active repo's `.verba-glossary.json`,
 /// `None` when there is none or on any failure. Runs off the main thread; the
 /// frontend bounds how long it waits.
+///
+/// `target_pid`: the app a continuous session inserts into; the glossary of
+/// another app that came to the front meanwhile is not read.
 #[tauri::command]
-pub async fn project_glossary(editor_apps: Vec<String>, terminal_apps: Vec<String>) -> Option<String> {
+pub async fn project_glossary(editor_apps: Vec<String>, terminal_apps: Vec<String>, target_pid: Option<i32>) -> Option<String> {
     let started = Instant::now();
     let (content, note) = tauri::async_runtime::spawn_blocking(move || {
-        collect(&editor_apps, &terminal_apps, crate::paste::secure_event_input_enabled, crate::detect::frontmost_app, locate)
+        collect(&editor_apps, &terminal_apps, target_pid, crate::paste::secure_event_input_enabled, crate::detect::frontmost_app, locate)
     })
         .await
         .unwrap_or_else(|_| (None, "task panicked".into()));
@@ -220,10 +249,15 @@ mod tests {
 
     #[test]
     fn document_urls_and_paths() {
-        let p = |s: &str| document_to_path(s);
+        let p = |s: &str| document_to_path(s, "m4.local");
         assert_eq!(p("file:///Users/me/my%20repo/%C3%BCber.rs"), Some("/Users/me/my repo/über.rs".into()));
         assert_eq!(p("file://localhost/Users/me/a.rs"), Some("/Users/me/a.rs".into()));
         assert_eq!(p("/Users/me/a.rs"), Some("/Users/me/a.rs".into()));
+        for own in ["file://m4.local/Users/me/my%20repo/", "file://M4/Users/me/my%20repo/"] {
+            assert_eq!(p(own), Some("/Users/me/my repo/".into()), "{own:?}: this Mac");
+        }
+        assert_eq!(document_to_path("file://m4/Users/me", ""), None, "own host unknown");
+        assert!(!host_name().is_empty());
         for no in ["", "a.rs", "https://example.com/a.rs", "vscode-remote://ssh/x", "file://other-host/a.rs"] {
             assert_eq!(p(no), None, "{no:?}");
         }
@@ -306,7 +340,7 @@ mod tests {
     fn an_unresolved_herdr_pane_never_falls_back_to_the_terminal_window() {
         let window = || Ok(PathBuf::from("/where/herdr/started"));
         assert_eq!(terminal_location(HerdrPane::Dir("/repo".into()), window), (Ok("/repo".into()), "herdr pane"));
-        assert_eq!(terminal_location(HerdrPane::Unresolved, window), (Err("no directory"), "herdr pane"));
+        assert_eq!(terminal_location(HerdrPane::Unresolved, window), (Err("herdr gave no directory"), "herdr pane"));
         assert_eq!(terminal_location(HerdrPane::NoHerdr, window), (Ok("/where/herdr/started".into()), "terminal window"));
     }
 
@@ -317,11 +351,12 @@ mod tests {
         let repo = t.repo();
         std::fs::write(repo.join(GLOSSARY_FILE), r#"["Verba"]"#).unwrap();
         // `secure`: the answer of each check in turn; returns whether a location was looked up.
-        let run = |bundle: &str, secure: [bool; 2]| {
+        let run_for = |target: Option<i32>, bundle: &str, secure: [bool; 2]| {
             let (checks, located) = (Cell::new(0), Cell::new(false));
             let (content, note) = collect(
                 &["ed".into()],
                 &["term".into()],
+                target,
                 || { checks.set(checks.get() + 1); secure[checks.get() - 1] },
                 || Some(FrontApp { bundle_id: bundle.into(), pid: 1 }),
                 |_, is_terminal| {
@@ -332,6 +367,9 @@ mod tests {
             );
             (content.is_some(), located.get(), note)
         };
+        let run = |bundle: &str, secure: [bool; 2]| run_for(None, bundle, secure);
+        assert!(run_for(Some(1), "ed", [false, false]).0, "the target app is in front");
+        assert_eq!(run_for(Some(2), "ed", [false, false]), (false, false, "skipped: target app no longer in front".into()));
         assert_eq!(run("term", [false, false]), (true, true, "1 entries (test)".into()));
         assert_eq!(run("ed", [false, false]), (true, true, "1 entries (test)".into()));
         assert_eq!(run("term", [true, true]), (false, false, "skipped: secure input".into()));

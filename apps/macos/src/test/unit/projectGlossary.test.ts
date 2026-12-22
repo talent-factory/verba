@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { captureProjectGlossary, MAX_PROJECT_CHARS, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
+import { captureProjectGlossary, MAX_PROJECT_BYTES, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
 import { DictationController, type ControllerDeps, type InvokeFn } from '../../controller';
 import { cleanupContextFor, loadConfig } from '../../config/verbaConfig';
 import { createDeps } from './controller.test';
@@ -39,13 +39,17 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		assert.deepStrictEqual(merged.slice(0, 3), ['late', 'global', 'term0']);
 	});
 
-	test('long terms are cut at MAX_PROJECT_CHARS in total, important ones survive', () => {
+	test('long terms are cut at MAX_PROJECT_BYTES in total, important ones survive', () => {
 		const long = (i: number) => String(i).padStart(64, 'x');
 		const file = JSON.stringify([...Array.from({ length: 400 }, (_, i) => long(i)), { term: 'late', important: true }]);
 		const merged = mergeProjectGlossary(file, [])!;
 		assert.strictEqual(merged[0], 'late');
-		assert.strictEqual(merged.length, 1 + Math.floor((MAX_PROJECT_CHARS - 4) / 64));
+		assert.strictEqual(merged.length, 1 + Math.floor((MAX_PROJECT_BYTES - 6) / 66));
+		// Non-Latin terms cost more tokens per character: 3 bytes each here.
+		const kana = JSON.stringify(Array.from({ length: 400 }, (_, i) => String(i).padStart(4, '0') + '用'.repeat(20)));
+		assert.strictEqual(mergeProjectGlossary(kana, [])!.length, Math.floor(MAX_PROJECT_BYTES / 66));
 	});
+
 
 	test('the log never contains a term', () => {
 		const spies = [sinon.stub(console, 'log'), sinon.stub(console, 'warn')];
@@ -66,7 +70,7 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		const config = { glossaryEntries: [entry('g')], editorApps: ['ed'], terminalApps: ['term'] };
 		const invoke = sinon.stub().resolves('["p"]');
 		assert.deepStrictEqual(await captureProjectGlossary(invoke as unknown as InvokeFn, config), ['g', 'p']);
-		sinon.assert.calledOnceWithExactly(invoke, 'project_glossary', { editorApps: ['ed'], terminalApps: ['term'] });
+		sinon.assert.calledOnceWithExactly(invoke, 'project_glossary', { editorApps: ['ed'], terminalApps: ['term'], targetPid: undefined });
 		assert.strictEqual(await captureProjectGlossary(sinon.stub().resolves(null) as unknown as InvokeFn, config), null);
 	});
 });

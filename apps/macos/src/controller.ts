@@ -193,8 +193,9 @@ export interface ControllerDeps {
 	 * lifecycle as {@link contextHints} and awaited together with them; the
 	 * result goes to this dictation's transcription and cleanup only. A failure
 	 * or stall means the global glossary. Optional (tests).
+	 * `targetPid`: read nothing unless that app is still in front.
 	 */
-	projectGlossary?: { capture(): Promise<string[] | null> };
+	projectGlossary?: { capture(targetPid?: number): Promise<string[] | null> };
 	/** Wait for hints and project glossary after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
 	contextHintsWaitMs?: number;
 	/**

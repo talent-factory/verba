@@ -309,7 +309,7 @@ export async function createDictationController(): Promise<{
 	// Project glossary (VERBA-87): `.verba-glossary.json` of the repo in front,
 	// merged with the global one; for the single and the continuous dictation.
 	const projectGlossary: ControllerDeps['projectGlossary'] = {
-		capture: () => captureProjectGlossary(invoke, configState.current),
+		capture: (targetPid) => captureProjectGlossary(invoke, configState.current, targetPid),
 	};
 	const setDictationActive = (active: boolean): void => { void invoke('set_dictation_active', { active }); };
 	const controller = new DictationController({

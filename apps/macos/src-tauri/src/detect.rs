@@ -53,53 +53,94 @@ pub(crate) fn focused_herdr_agent_from_json(snapshot: &str) -> Option<HerdrAgent
 }
 
 /// The directory of herdr's focused pane, an agent or a plain shell pane (see
-/// [`pane_repo_root`] for which of its two directories). Shell panes are only
+/// [`pane_repo_root`] for the two directories). Shell panes are only
 /// in `panes`, not in `agents`; `query_herdr` leaves them out on purpose, since
 /// `classify` treats everything it returns as an agent surface.
+///
+/// `None` whenever the pane is not certain: a wrong pane means another repo's
+/// terms.
 pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(snapshot).ok()?;
     let snapshot = v.get("result")?.get("snapshot")?;
     let text = |p: &serde_json::Value, key: &str| p.get(key).and_then(|x| x.as_str()).map(str::to_string);
-    let focused_id = text(snapshot, "focused_pane_id");
-    let panes = || ["panes", "agents"].into_iter().filter_map(|k| snapshot.get(k)?.as_array()).flatten();
-    let pane = match &focused_id {
-        Some(id) => panes().find(|p| text(p, "pane_id").as_ref() == Some(id)),
-        // `focused` alone may be set per tab, so it is only the fallback.
-        None => panes().find(|p| p.get("focused").and_then(|f| f.as_bool()).unwrap_or(false)),
-    }?;
-    pane_repo_root(text(pane, "agent").as_deref(), text(pane, "cwd").as_deref(), text(pane, "foreground_cwd").as_deref())
+    let list = |key: &str| snapshot.get(key).and_then(|x| x.as_array()).map_or(&[][..], Vec::as_slice);
+    let panes = || list("panes").iter().chain(list("agents"));
+    let focused_id = match text(snapshot, "focused_pane_id") {
+        Some(id) => id,
+        // `focused` alone may be set once per tab, so it must be unambiguous.
+        None => {
+            let mut ids: Vec<String> = panes()
+                .filter(|p| p.get("focused").and_then(|f| f.as_bool()).unwrap_or(false))
+                .map(|p| text(p, "pane_id"))
+                .collect::<Option<_>>()?;
+            ids.sort();
+            ids.dedup();
+            if ids.len() != 1 {
+                return None;
+            }
+            ids.remove(0)
+        }
+    };
+    let is_focused = |p: &&serde_json::Value| text(p, "pane_id").as_ref() == Some(&focused_id);
+    let pane = panes().find(is_focused)?;
+    // herdr may know that an agent runs without naming it (`agent: null`);
+    // `foreground_cwd` is then just as unreliable as for a named one.
+    let is_agent = list("agents").iter().any(|a| is_focused(&a))
+        || ["agent", "agent_session", "display_agent"].iter().any(|k| pane.get(*k).is_some_and(|x| !x.is_null()));
+    pane_repo_root(is_agent.then_some("agent"), text(pane, "cwd").as_deref(), text(pane, "foreground_cwd").as_deref())
 }
 
 /// What herdr says about its focused pane.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HerdrPane {
-    /// herdr is not installed, not running or gave no usable answer.
+    /// herdr is certainly absent: not installed or no server running.
     NoHerdr,
-    /// herdr runs, but names no directory for its focused pane. Callers must
-    /// not fall back to the terminal's own directory: that is where herdr was
-    /// started, possibly another repo.
+    /// herdr may run, but gave no directory for its focused pane (also a
+    /// timeout or an unknown answer). Callers must not fall back to the
+    /// terminal's own directory: that is where herdr was started, possibly
+    /// another repo.
     Unresolved,
     Dir(String),
 }
 
-pub(crate) fn herdr_pane_from_json(snapshot: &str) -> HerdrPane {
-    // Without a server herdr answers with an `error` envelope instead.
-    let answered = serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|v| v.get("result").is_some());
-    if !answered {
+/// The answer of `herdr api snapshot`; errors come on stderr as an envelope.
+pub(crate) fn herdr_pane_from_output(output: &HerdrOutput) -> HerdrPane {
+    let no_server = [&output.stdout, &output.stderr].into_iter().any(|text| {
+        serde_json::from_str::<serde_json::Value>(text.trim())
+            .is_ok_and(|v| v["error"]["code"] == "server_not_running")
+    });
+    if no_server {
         return HerdrPane::NoHerdr;
     }
-    focused_pane_dir_from_json(snapshot).map_or(HerdrPane::Unresolved, HerdrPane::Dir)
+    focused_pane_dir_from_json(&output.stdout).map_or(HerdrPane::Unresolved, HerdrPane::Dir)
 }
 
-/// [`herdr_pane_from_json`] of the running herdr.
+/// [`herdr_pane_from_output`] of the running herdr.
 pub(crate) fn focused_herdr_pane() -> HerdrPane {
-    herdr_snapshot().map_or(HerdrPane::NoHerdr, |s| herdr_pane_from_json(&s))
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match find_herdr(&path, home.as_deref()) {
+        Some(program) => herdr_snapshot(program.as_os_str()).map_or(HerdrPane::Unresolved, |o| herdr_pane_from_output(&o)),
+        None => HerdrPane::NoHerdr,
+    }
+}
+
+/// The herdr binary on `path` or in the usual install directories: an app
+/// started from the Finder gets launchd's PATH, which has neither the shell's
+/// entries nor an expanded `~`.
+fn find_herdr(path: &std::ffi::OsStr, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .chain(home.into_iter().flat_map(|h| [h.join(".local/bin"), h.join(".cargo/bin")]))
+        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()])
+        .map(|dir| dir.join("herdr"))
+        .find(|program| program.is_file())
 }
 
 /// The focused agent of the running herdr, or `None` when herdr is not running
 /// / the call fails / times out / no agent pane is focused.
 pub(crate) fn query_herdr() -> Option<HerdrAgent> {
-    let stdout = herdr_snapshot()?;
+    let stdout = herdr_snapshot("herdr".as_ref())?.stdout;
     let parsed = focused_herdr_agent_from_json(&stdout);
     // JSON that parsed but yielded no focused agent when it *looks* like a
     // herdr envelope is a possible schema drift — surface it rather than
@@ -110,19 +151,26 @@ pub(crate) fn query_herdr() -> Option<HerdrAgent> {
     parsed
 }
 
+/// What `herdr api snapshot` printed.
+#[derive(Default)]
+pub(crate) struct HerdrOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
 /// Shells out to `herdr api snapshot` and returns its output. Not unit-tested —
 /// it touches the environment; the parsing on top of it is tested below.
-fn herdr_snapshot() -> Option<String> {
+fn herdr_snapshot(program: &std::ffi::OsStr) -> Option<HerdrOutput> {
     // `std::process::Command` has no built-in timeout; herdr answers a local
     // socket in milliseconds. Spawn with a piped stdout, read it on a short-lived
     // thread, and bound the wait — so a hung herdr can be killed rather than left
     // to linger. Every distinguishable failure is logged, matching the eprintln!
     // convention of the sibling modules (transcribe.rs, store.rs); only "herdr not
     // installed" stays silent, since that is the common, benign case.
-    let mut child = match std::process::Command::new("herdr")
+    let mut child = match std::process::Command::new(program)
         .args(["api", "snapshot"])
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
     {
         Ok(child) => child,
@@ -134,17 +182,22 @@ fn herdr_snapshot() -> Option<String> {
         }
     };
 
-    let mut stdout = child.stdout.take()?;
+    let (mut stdout, mut stderr) = (child.stdout.take()?, child.stderr.take()?);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         use std::io::Read;
-        let mut buf = String::new();
-        let result = stdout.read_to_string(&mut buf).map(|_| buf);
+        let mut out = HerdrOutput::default();
+        // One after the other: herdr's errors are one short line, far below
+        // what a pipe buffers.
+        let result = stdout
+            .read_to_string(&mut out.stdout)
+            .and_then(|_| stderr.read_to_string(&mut out.stderr))
+            .map(|_| out);
         let _ = tx.send(result);
     });
 
     match rx.recv_timeout(Duration::from_millis(500)) {
-        Ok(Ok(stdout)) => {
+        Ok(Ok(output)) => {
             // A non-zero exit is an actionable "herdr present but broken" signal
             // (distinct from "not installed"), so surface it.
             if let Ok(status) = child.wait() {
@@ -152,7 +205,7 @@ fn herdr_snapshot() -> Option<String> {
                     eprintln!("[Verba] herdr api snapshot exited with {status}; treating as no agent");
                 }
             }
-            Some(stdout)
+            Some(output)
         }
         Ok(Err(err)) => {
             let _ = child.wait();
@@ -489,31 +542,53 @@ mod tests {
     #[test]
     fn focused_pane_dir_covers_agent_and_shell_panes() {
         let snapshot = |focused: &str| format!(r#"{{"result":{{"snapshot":{{"focused_pane_id":{focused},
-            "agents":[{{"agent":"claude","focused":false,"pane_id":"w1:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}}],
+            "agents":[{{"agent":"claude","focused":false,"pane_id":"w1:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
+                {{"agent":null,"focused":false,"pane_id":"w4:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}}],
             "panes":[
                 {{"agent":"claude","focused":true,"pane_id":"w1:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
                 {{"agent":null,"focused":true,"pane_id":"w2:p1","cwd":"/home","foreground_cwd":"/repo/ratum"}},
-                {{"focused":false,"pane_id":"w3:p1"}}
+                {{"focused":false,"pane_id":"w3:p1"}},
+                {{"agent":null,"focused":false,"pane_id":"w4:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
+                {{"agent":null,"display_agent":"new-cli","focused":false,"pane_id":"w5:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}}
             ]}}}}}}"#);
         let dir = |focused: &str| focused_pane_dir_from_json(&snapshot(focused));
         assert_eq!(dir("\"w1:p1\"").as_deref(), Some("/repo/verba"), "agent pane: cwd");
         assert_eq!(dir("\"w2:p1\"").as_deref(), Some("/repo/ratum"), "shell pane: foreground_cwd");
         assert_eq!(dir("\"w3:p1\""), None, "a pane without directories");
+        assert_eq!(dir("\"w4:p1\"").as_deref(), Some("/repo/verba"), "listed as an agent without a name");
+        assert_eq!(dir("\"w5:p1\"").as_deref(), Some("/repo/verba"), "agent known only by its display name");
         assert_eq!(dir("\"gone\""), None, "never another pane's repo");
-        assert_eq!(dir("null").as_deref(), Some("/repo/verba"), "no id: the pane marked focused");
-        // "No herdr" (window fallback allowed) is not "pane without a directory".
-        assert_eq!(herdr_pane_from_json(&snapshot("\"w2:p1\"")), HerdrPane::Dir("/repo/ratum".into()));
-        assert_eq!(herdr_pane_from_json(&snapshot("\"w3:p1\"")), HerdrPane::Unresolved);
-        assert_eq!(herdr_pane_from_json(r#"{"result":{"renamed":{}}}"#), HerdrPane::Unresolved, "schema drift");
-        for none in ["", "not json", r#"{"id":"x","error":{"code":"server_not_running"}}"#] {
-            assert_eq!(herdr_pane_from_json(none), HerdrPane::NoHerdr, "{none:?}");
-        }
+        assert_eq!(dir("null"), None, "no id and two panes marked focused: not certain");
         // The shell pane stays no agent: template and delivery do not change.
         assert!(focused_herdr_agent_from_json(&snapshot("\"w2:p1\"")).is_none());
-        // An older herdr without `panes`, and herdr's error envelope.
+        // Without an id, one pane marked focused (listed twice) is certain.
         assert_eq!(focused_pane_dir_from_json(
-            r#"{"result":{"snapshot":{"agents":[{"agent":"claude","focused":true,"cwd":"/repo/verba"}]}}}"#).as_deref(), Some("/repo/verba"));
-        assert_eq!(focused_pane_dir_from_json(r#"{"id":"x","error":{"code":"server_not_running"}}"#), None);
+            r#"{"result":{"snapshot":{"agents":[{"agent":"claude","focused":true,"pane_id":"w1:p1","cwd":"/repo/verba"}],
+                "panes":[{"agent":"claude","focused":true,"pane_id":"w1:p1","cwd":"/repo/verba"}]}}}"#).as_deref(), Some("/repo/verba"));
+    }
+
+    #[test]
+    fn only_a_missing_herdr_server_counts_as_no_herdr() {
+        let pane = |stdout: &str, stderr: &str| herdr_pane_from_output(&HerdrOutput { stdout: stdout.into(), stderr: stderr.into() });
+        // As printed by herdr 0.9.5: stdout stays empty.
+        assert_eq!(pane("", "{\"id\":\"cli:api:snapshot\",\"error\":{\"code\":\"server_not_running\",\"message\":\"x\"}}\n"), HerdrPane::NoHerdr);
+        let ok = r#"{"result":{"snapshot":{"focused_pane_id":"p","panes":[{"pane_id":"p","focused":true,"cwd":"/repo"}],"agents":[]}}}"#;
+        assert_eq!(pane(ok, ""), HerdrPane::Dir("/repo".into()));
+        for (out, err) in [("", ""), ("not json", ""), (r#"{"result":{"renamed":{}}}"#, ""), ("", r#"{"error":{"code":"protocol_mismatch"}}"#), ("", "panic")] {
+            assert_eq!(pane(out, err), HerdrPane::Unresolved, "{out:?} {err:?}");
+        }
+    }
+
+    #[test]
+    fn herdr_is_found_beyond_launchds_path() {
+        let home = std::env::temp_dir().join(format!("verba-herdr-{}", std::process::id()));
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("herdr"), "").unwrap();
+        // launchd's PATH may hold a literal, unexpanded `~`.
+        let found = find_herdr("/usr/bin:/bin:~/.local/bin".as_ref(), Some(&home));
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(found, Some(bin.join("herdr")));
     }
 
     #[test]

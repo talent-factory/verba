@@ -16,15 +16,23 @@ import type { InvokeFn } from './controller';
  */
 export const MAX_PROJECT_TERMS = 500;
 /**
- * Their total length in characters: 500 terms of 64 characters would alone
- * overflow the local cleanup model's context (`num_ctx` 8192).
+ * Their total size in UTF-8 bytes, separators included: they share the local
+ * cleanup model's context (`num_ctx` 8192 tokens) with the prompt, the global
+ * terms and the transcript. Bytes, not characters: non-Latin scripts cost
+ * about a token per character.
  */
-export const MAX_PROJECT_CHARS = 8000;
+export const MAX_PROJECT_BYTES = 8000;
+
+const SEPARATOR_BYTES = 2;
 
 /** The leading `terms` within both limits. */
 function withinLimits(terms: string[]): string[] {
-	let chars = 0;
-	const end = terms.findIndex((term, i) => i >= MAX_PROJECT_TERMS || (chars += term.length) > MAX_PROJECT_CHARS);
+	const encoder = new TextEncoder();
+	let bytes = 0;
+	const end = terms.findIndex((term, i) => {
+		bytes += encoder.encode(term).length + SEPARATOR_BYTES;
+		return i >= MAX_PROJECT_TERMS || bytes > MAX_PROJECT_BYTES;
+	});
 	return end === -1 ? terms : terms.slice(0, end);
 }
 
@@ -43,7 +51,7 @@ export function mergeProjectGlossary(content: string, globalEntries: ResolvedCon
 	const terms = prioritizeGlossary(entries);
 	const kept = new Set(withinLimits(terms));
 	if (terms.length > kept.size) {
-		console.warn(`[Verba] project glossary: ${terms.length - kept.size} terms over the limit (${MAX_PROJECT_TERMS} terms, ${MAX_PROJECT_CHARS} characters) ignored`);
+		console.warn(`[Verba] project glossary: ${terms.length - kept.size} terms over the limit (${MAX_PROJECT_TERMS} terms, ${MAX_PROJECT_BYTES} bytes) ignored`);
 	}
 	const project = entries.filter((e) => kept.has(e.term));
 	const merged = mergeGlossary(project, globalEntries);
@@ -56,7 +64,8 @@ export function mergeProjectGlossary(content: string, globalEntries: ResolvedCon
 export async function captureProjectGlossary(
 	invoke: InvokeFn,
 	config: Pick<ResolvedConfig, 'glossaryEntries' | 'editorApps' | 'terminalApps'>,
+	targetPid?: number,
 ): Promise<string[] | null> {
-	const content = await invoke<string | null>('project_glossary', { editorApps: config.editorApps, terminalApps: config.terminalApps });
+	const content = await invoke<string | null>('project_glossary', { editorApps: config.editorApps, terminalApps: config.terminalApps, targetPid });
 	return typeof content === 'string' ? mergeProjectGlossary(content, config.glossaryEntries) : null;
 }

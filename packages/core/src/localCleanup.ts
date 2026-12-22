@@ -1,5 +1,6 @@
 import type { PipelineContext } from './pipeline';
 import { buildCleanupPrompt, stripOuterCodeFence, type Expansion } from './cleanupService';
+import { isSafeGlossaryTerm } from './glossary';
 import { DEFAULT_LOCAL_CLEANUP_MODEL, DEFAULT_TEMPLATES, PLAIN_CLEANUP_TEMPLATE_NAME, isLanguageCode } from './config';
 
 /**
@@ -157,7 +158,9 @@ export function buildLocalCleanupMessages(
 			{ role: 'user', content: userMessage },
 		];
 	}
-	const glossaryHint = glossary.length > 0
+	// Same filter as the term list in `buildCleanupPrompt` (VERBA-85), so the
+	// hint never points at a list that is not there.
+	const glossaryHint = glossary.some(isSafeGlossaryTerm)
 		? '\nIf a word was clearly misheard for one of the terms listed above, write that term instead; leave all other words unchanged.'
 		: '';
 	return [

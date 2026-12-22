@@ -164,6 +164,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const modelsDir = path.join(context.globalStorageUri.fsPath, 'models');
 			const modelPath = path.join(modelsDir, modelInfo.file);
 			transcriptionService.setModelPath(modelPath);
+			transcriptionService.setWhisperPath(config.get<string>('whisperPath', ''));
 			console.log(`[Verba] Transcription provider: local (model: ${modelName})`);
 		} else {
 			transcriptionService.setProvider(provider);

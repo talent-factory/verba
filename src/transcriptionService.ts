@@ -50,6 +50,11 @@ export class TranscriptionService {
 		this.localProvider.setModelPath(modelPath);
 	}
 
+	/** Sets the path to the whisper-cli binary. Empty means automatic lookup. */
+	setWhisperPath(whisperPath: string): void {
+		this.localProvider.setWhisperPath(whisperPath);
+	}
+
 	/**
 	 * Transcribes a WAV audio file to text using the active provider.
 	 * @param input - Absolute path to the WAV file.

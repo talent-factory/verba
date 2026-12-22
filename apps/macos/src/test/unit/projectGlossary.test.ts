@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 import { captureProjectGlossary, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
 import { DictationController, type ControllerDeps, type InvokeFn } from '../../controller';
+import { cleanupContextFor, loadConfig } from '../../config/verbaConfig';
 import { createDeps } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
 
@@ -43,8 +44,11 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		try {
 			mergeProjectGlossary('["hunterTwo", "hunter\\nThree"]', []);
 			mergeProjectGlossary('hunterTwo', []);
+			mergeProjectGlossary('[{"name":"hunterTwo"}]', []);
+			mergeProjectGlossary(JSON.stringify(Array.from({ length: MAX_PROJECT_TERMS + 3 }, (_, i) => `hunter${i}`)), []);
 			const out = JSON.stringify(spies.flatMap((s) => s.args));
 			assert.ok(out.includes('1 terms') && !out.includes('hunter'), out);
+			assert.ok(out.includes('no usable terms') && out.includes('3 terms over the limit'), out);
 		} finally {
 			spies.forEach((s) => s.restore());
 		}
@@ -57,6 +61,11 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		sinon.assert.calledOnceWithExactly(invoke, 'project_glossary', { editorApps: ['ed'], terminalApps: ['term'] });
 		assert.strictEqual(await captureProjectGlossary(sinon.stub().resolves(null) as unknown as InvokeFn, config), null);
 	});
+});
+
+test('the cleanup context keeps the dictation\'s glossary (VERBA-87)', async () => {
+	const context = cleanupContextFor(await loadConfig(async () => '{}'), { glossary: ['repoTerm'] });
+	assert.deepStrictEqual(context.glossary, ['repoTerm']);
 });
 
 suite('projectGlossary: DictationController', () => {

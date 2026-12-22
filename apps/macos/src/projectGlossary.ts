@@ -24,8 +24,15 @@ export const MAX_PROJECT_TERMS = 500;
 export function mergeProjectGlossary(content: string, globalEntries: ResolvedConfig['glossaryEntries']): string[] | null {
 	const { entries, warning } = parseGlossaryFile(content);
 	if (warning) { console.warn(`[Verba] project glossary ignored: ${warning}`); }
-	if (!entries.length) { return null; }
-	const kept = new Set(prioritizeGlossary(entries).slice(0, MAX_PROJECT_TERMS));
+	if (!entries.length) {
+		if (!warning) { console.warn('[Verba] project glossary: no usable terms, using the global glossary'); }
+		return null;
+	}
+	const terms = prioritizeGlossary(entries);
+	const kept = new Set(terms.slice(0, MAX_PROJECT_TERMS));
+	if (terms.length > kept.size) {
+		console.warn(`[Verba] project glossary: ${terms.length - kept.size} terms over the limit of ${MAX_PROJECT_TERMS} ignored`);
+	}
 	const project = entries.filter((e) => kept.has(e.term));
 	const merged = mergeGlossary(project, globalEntries);
 	// Counts only: the terms may come from a private repo.

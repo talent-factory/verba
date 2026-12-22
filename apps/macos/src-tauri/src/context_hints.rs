@@ -718,17 +718,17 @@ pub(crate) mod ax {
     }
 
     /// The document (`AXDocument`, a file URL or path) of the focused window of
-    /// `pid`; no window text is read. `None` without the Accessibility grant,
-    /// on a timeout, or when the app exposes none.
-    pub fn document(pid: i32) -> Option<String> {
+    /// `pid`; no window text is read. `Err` says why there is none (for the
+    /// log, without content).
+    pub fn document(pid: i32) -> Result<String, &'static str> {
         if !unsafe { AXIsProcessTrusted() } {
-            return None;
+            return Err("no Accessibility permission");
         }
         let app = AXUIElement::application(pid);
         bounded(&app);
-        let window = element(&app, "AXFocusedWindow").or_else(|| element(&app, "AXMainWindow"))?;
+        let window = element(&app, "AXFocusedWindow").or_else(|| element(&app, "AXMainWindow")).ok_or("no readable window")?;
         bounded(&window);
-        string(&window, "AXDocument").filter(|d| !d.is_empty())
+        string(&window, "AXDocument").filter(|d| !d.is_empty()).ok_or("window reports no document")
     }
 
     /// Text roles whose value is read in the window walk.

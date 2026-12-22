@@ -14,15 +14,20 @@
 //!   the repo, at most [`MAX_GLOSSARY_BYTES`].
 //! - Nothing while Secure Event Input is on. Any failure only means "no
 //!   project glossary"; the log gets counts and reasons, never terms or paths.
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use crate::detect::{FrontApp, HerdrPane};
 
 /// Mirrors core's `PROJECT_GLOSSARY_FILE` (test-checked).
 const GLOSSARY_FILE: &str = ".verba-glossary.json";
 /// Bytes of a glossary file that are accepted. The cleanup prompt carries the
 /// whole glossary, so a huge file would cost tokens in every dictation.
 const MAX_GLOSSARY_BYTES: u64 = 64 * 1024;
+/// `O_NONBLOCK` from macOS' `<sys/fcntl.h>`.
+const O_NONBLOCK: i32 = 0x0004;
 
 /// The local path of an `AXDocument` value: a `file://` URL (percent-encoded)
 /// or a plain absolute path. Other schemes and foreign hosts give `None`.
@@ -39,13 +44,19 @@ pub(crate) fn document_to_path(document: &str) -> Option<PathBuf> {
 
 /// The (resolved) top directory of the repo that contains `start`, a file or
 /// directory: the nearest ancestor holding a `.git` (a directory, or a file in
-/// a linked worktree or submodule).
-pub(crate) fn repo_top(start: &Path) -> Option<PathBuf> {
-    let start = start.canonicalize().ok()?;
-    start
-        .ancestors()
-        .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        .map(Path::to_path_buf)
+/// a linked worktree or submodule). `Ok(None)` outside any repo. An error other
+/// than "not found" ends the search instead of walking on to an outer repo.
+pub(crate) fn repo_top(start: &Path) -> Result<Option<PathBuf>, String> {
+    let start = start.canonicalize().map_err(|e| format!("directory unresolvable ({})", e.kind()))?;
+    for dir in start.ancestors() {
+        match std::fs::symlink_metadata(dir.join(".git")) {
+            Ok(_) => return Ok(Some(dir.to_path_buf())),
+            // `start` itself may be a file: `<file>/.git` is "not a directory".
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("repo lookup failed ({})", e.kind())),
+        }
+    }
+    Ok(None)
 }
 
 /// Content of the glossary file in `top` (a resolved path from [`repo_top`]):
@@ -54,7 +65,7 @@ pub(crate) fn repo_top(start: &Path) -> Option<PathBuf> {
 pub(crate) fn read_glossary(top: &Path) -> Result<Option<String>, String> {
     let link = top.join(GLOSSARY_FILE);
     if let Err(err) = std::fs::symlink_metadata(&link) {
-        return if err.kind() == std::io::ErrorKind::NotFound {
+        return if err.kind() == ErrorKind::NotFound {
             Ok(None)
         } else {
             Err(format!("unreadable ({})", err.kind()))
@@ -64,12 +75,17 @@ pub(crate) fn read_glossary(top: &Path) -> Result<Option<String>, String> {
     if !path.starts_with(top) {
         return Err("refused: symlink out of the repo".into());
     }
-    let meta = std::fs::metadata(&path).map_err(|e| format!("unreadable ({})", e.kind()))?;
-    // Before opening: opening a FIFO would block.
+    // Non-blocking, so a FIFO cannot hold this thread; checked on the open
+    // handle, so the file cannot be swapped in between.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&path)
+        .map_err(|e| format!("unreadable ({})", e.kind()))?;
+    let meta = file.metadata().map_err(|e| format!("unreadable ({})", e.kind()))?;
     if !meta.is_file() {
         return Err("refused: not a regular file".into());
     }
-    let file = std::fs::File::open(&path).map_err(|e| format!("unreadable ({})", e.kind()))?;
     let mut bytes = Vec::new();
     // One byte more than allowed, so the bound holds whatever the metadata says.
     file.take(MAX_GLOSSARY_BYTES + 1)
@@ -90,13 +106,16 @@ fn entry_note(content: &str) -> String {
     }
 }
 
-/// The glossary content for a dictation into `dir`, and the log note.
-fn load(dir: Option<PathBuf>, source: &str) -> (Option<String>, String) {
-    let Some(dir) = dir else {
-        return (None, format!("none ({source}: no directory)"));
-    };
-    let Some(top) = repo_top(&dir) else {
-        return (None, format!("none ({source}: not in a repo)"));
+/// Where the dictation goes: a directory or file, or why it is unknown, and
+/// what said so (both for the log, without the path).
+type Location = (Result<PathBuf, &'static str>, &'static str);
+
+/// The glossary content for a dictation into `location`, and the log note.
+fn load((dir, source): Location) -> (Option<String>, String) {
+    let top = match dir.map_err(str::to_string).and_then(|dir| repo_top(&dir)) {
+        Ok(Some(top)) => top,
+        Ok(None) => return (None, format!("none ({source}: not in a repo)")),
+        Err(reason) => return (None, format!("none ({source}: {reason})")),
     };
     match read_glossary(&top) {
         Ok(Some(content)) => {
@@ -108,32 +127,53 @@ fn load(dir: Option<PathBuf>, source: &str) -> (Option<String>, String) {
     }
 }
 
-fn collect(editor_apps: &[String], terminal_apps: &[String]) -> (Option<String>, String) {
-    if crate::paste::secure_event_input_enabled() {
+/// herdr's focused pane decides; only without herdr the terminal's window.
+fn terminal_location(herdr: HerdrPane, window: impl FnOnce() -> Result<PathBuf, &'static str>) -> Location {
+    match herdr {
+        HerdrPane::Dir(dir) => (Ok(dir.into()), "herdr pane"),
+        HerdrPane::Unresolved => (Err("no directory"), "herdr pane"),
+        HerdrPane::NoHerdr => (window(), "terminal window"),
+    }
+}
+
+/// The location for the frontmost app.
+fn locate(front: &FrontApp, is_terminal: bool) -> Location {
+    let window = || {
+        let document = crate::context_hints::ax::document(front.pid)?;
+        document_to_path(&document).ok_or("document is no local file")
+    };
+    if is_terminal {
+        terminal_location(crate::detect::focused_herdr_pane(), window)
+    } else {
+        (window(), "editor window")
+    }
+}
+
+/// The whole lookup on injected probes, so its order is testable: nothing is
+/// looked up under Secure Input or for an unlisted app, and what was read is
+/// dropped when Secure Input came on meanwhile (herdr takes a moment).
+fn collect(
+    editor_apps: &[String],
+    terminal_apps: &[String],
+    secure_input: impl Fn() -> bool,
+    front: impl FnOnce() -> Option<FrontApp>,
+    locate: impl FnOnce(&FrontApp, bool) -> Location,
+) -> (Option<String>, String) {
+    if secure_input() {
         return (None, "skipped: secure input".into());
     }
-    let Some(front) = crate::detect::frontmost_app() else {
+    let Some(front) = front() else {
         return (None, "skipped: no frontmost app".into());
     };
     let is_terminal = terminal_apps.contains(&front.bundle_id);
     if !is_terminal && !editor_apps.contains(&front.bundle_id) {
         return (None, "skipped: app not in editorApps/terminalApps".into());
     }
-    let window_dir = || crate::context_hints::ax::document(front.pid).as_deref().and_then(document_to_path);
-    let (dir, source) = if is_terminal {
-        match crate::detect::focused_herdr_pane_dir() {
-            Some(dir) => (Some(PathBuf::from(dir)), "herdr pane"),
-            None => (window_dir(), "terminal window"),
-        }
-    } else {
-        (window_dir(), "editor window")
-    };
-    let (content, note) = load(dir, source);
-    // The herdr call takes a moment: a password prompt may have come up.
-    if crate::paste::secure_event_input_enabled() {
+    let result = load(locate(&front, is_terminal));
+    if secure_input() {
         return (None, "dropped: secure input".into());
     }
-    (content, note)
+    result
 }
 
 /// Tauri command: the raw content of the active repo's `.verba-glossary.json`,
@@ -142,7 +182,9 @@ fn collect(editor_apps: &[String], terminal_apps: &[String]) -> (Option<String>,
 #[tauri::command]
 pub async fn project_glossary(editor_apps: Vec<String>, terminal_apps: Vec<String>) -> Option<String> {
     let started = Instant::now();
-    let (content, note) = tauri::async_runtime::spawn_blocking(move || collect(&editor_apps, &terminal_apps))
+    let (content, note) = tauri::async_runtime::spawn_blocking(move || {
+        collect(&editor_apps, &terminal_apps, crate::paste::secure_event_input_enabled, crate::detect::frontmost_app, locate)
+    })
         .await
         .unwrap_or_else(|_| (None, "task panicked".into()));
     eprintln!("[Verba] project glossary: {note} in {} ms", started.elapsed().as_millis());
@@ -194,15 +236,15 @@ mod tests {
         let sub = repo.join("apps/mac");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("a.rs"), "").unwrap();
-        assert_eq!(repo_top(&sub).as_ref(), Some(&repo));
-        assert_eq!(repo_top(&sub.join("a.rs")).as_ref(), Some(&repo), "an editor gives a file");
+        assert_eq!(repo_top(&sub), Ok(Some(repo.clone())));
+        assert_eq!(repo_top(&sub.join("a.rs")), Ok(Some(repo.clone())), "an editor gives a file");
         // A linked worktree has a `.git` file and is its own top.
         let worktree = repo.join("wt");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::write(worktree.join(".git"), "gitdir: ../.git/worktrees/wt\n").unwrap();
-        assert_eq!(repo_top(&worktree).as_ref(), Some(&worktree));
-        assert_eq!(repo_top(&t.0), None, "not in a repo");
-        assert_eq!(repo_top(&repo.join("missing")), None);
+        assert_eq!(repo_top(&worktree), Ok(Some(worktree.clone())));
+        assert_eq!(repo_top(&t.0), Ok(None), "not in a repo");
+        assert!(repo_top(&repo.join("missing")).unwrap_err().contains("unresolvable"), "a deleted directory is no \"not in a repo\"");
     }
 
     #[test]
@@ -213,7 +255,7 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(read_glossary(&repo), Ok(None), "no file is no error");
         std::fs::write(repo.join(GLOSSARY_FILE), r#"["Verba", {"term":"gRPC","important":true}]"#).unwrap();
-        let (content, note) = load(Some(sub), "herdr pane");
+        let (content, note) = load((Ok(sub), "herdr pane"));
         assert!(content.unwrap().contains("gRPC"));
         assert_eq!(note, "2 entries (herdr pane)", "counts only, no term");
     }
@@ -228,7 +270,7 @@ mod tests {
         std::fs::write(outside.join("g.json"), r#"["outsideTerm"]"#).unwrap();
         symlink(outside.join("g.json"), repo.join(GLOSSARY_FILE)).unwrap();
         assert!(read_glossary(&repo).unwrap_err().contains("symlink"));
-        let (content, note) = load(Some(repo.clone()), "editor window");
+        let (content, note) = load((Ok(repo.clone()), "editor window"));
         assert!(content.is_none() && !note.contains("outside"), "{note}");
 
         std::fs::remove_file(repo.join(GLOSSARY_FILE)).unwrap();
@@ -258,6 +300,44 @@ mod tests {
         // Must return instead of blocking on a FIFO without a writer.
         assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
         assert!(read_glossary(&repo).unwrap_err().contains("regular"));
+    }
+
+    #[test]
+    fn an_unresolved_herdr_pane_never_falls_back_to_the_terminal_window() {
+        let window = || Ok(PathBuf::from("/where/herdr/started"));
+        assert_eq!(terminal_location(HerdrPane::Dir("/repo".into()), window), (Ok("/repo".into()), "herdr pane"));
+        assert_eq!(terminal_location(HerdrPane::Unresolved, window), (Err("no directory"), "herdr pane"));
+        assert_eq!(terminal_location(HerdrPane::NoHerdr, window), (Ok("/where/herdr/started".into()), "terminal window"));
+    }
+
+    #[test]
+    fn secure_input_and_unlisted_apps_load_nothing() {
+        use std::cell::Cell;
+        let t = Temp::new("collect");
+        let repo = t.repo();
+        std::fs::write(repo.join(GLOSSARY_FILE), r#"["Verba"]"#).unwrap();
+        // `secure`: the answer of each check in turn; returns whether a location was looked up.
+        let run = |bundle: &str, secure: [bool; 2]| {
+            let (checks, located) = (Cell::new(0), Cell::new(false));
+            let (content, note) = collect(
+                &["ed".into()],
+                &["term".into()],
+                || { checks.set(checks.get() + 1); secure[checks.get() - 1] },
+                || Some(FrontApp { bundle_id: bundle.into(), pid: 1 }),
+                |_, is_terminal| {
+                    located.set(true);
+                    assert_eq!(is_terminal, bundle == "term");
+                    (Ok(repo.clone()), "test")
+                },
+            );
+            (content.is_some(), located.get(), note)
+        };
+        assert_eq!(run("term", [false, false]), (true, true, "1 entries (test)".into()));
+        assert_eq!(run("ed", [false, false]), (true, true, "1 entries (test)".into()));
+        assert_eq!(run("term", [true, true]), (false, false, "skipped: secure input".into()));
+        assert_eq!(run("term", [false, true]), (false, true, "dropped: secure input".into()));
+        let (loaded, located, note) = run("mail", [false, false]);
+        assert!(!loaded && !located && note.starts_with("skipped: app not in"), "{note}");
     }
 
     #[test]

@@ -70,9 +70,30 @@ pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
     pane_repo_root(text(pane, "agent").as_deref(), text(pane, "cwd").as_deref(), text(pane, "foreground_cwd").as_deref())
 }
 
-/// [`focused_pane_dir_from_json`] of the running herdr, `None` without one.
-pub(crate) fn focused_herdr_pane_dir() -> Option<String> {
-    focused_pane_dir_from_json(&herdr_snapshot()?)
+/// What herdr says about its focused pane.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HerdrPane {
+    /// herdr is not installed, not running or gave no usable answer.
+    NoHerdr,
+    /// herdr runs, but names no directory for its focused pane. Callers must
+    /// not fall back to the terminal's own directory: that is where herdr was
+    /// started, possibly another repo.
+    Unresolved,
+    Dir(String),
+}
+
+pub(crate) fn herdr_pane_from_json(snapshot: &str) -> HerdrPane {
+    // Without a server herdr answers with an `error` envelope instead.
+    let answered = serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|v| v.get("result").is_some());
+    if !answered {
+        return HerdrPane::NoHerdr;
+    }
+    focused_pane_dir_from_json(snapshot).map_or(HerdrPane::Unresolved, HerdrPane::Dir)
+}
+
+/// [`herdr_pane_from_json`] of the running herdr.
+pub(crate) fn focused_herdr_pane() -> HerdrPane {
+    herdr_snapshot().map_or(HerdrPane::NoHerdr, |s| herdr_pane_from_json(&s))
 }
 
 /// The focused agent of the running herdr, or `None` when herdr is not running
@@ -480,6 +501,13 @@ mod tests {
         assert_eq!(dir("\"w3:p1\""), None, "a pane without directories");
         assert_eq!(dir("\"gone\""), None, "never another pane's repo");
         assert_eq!(dir("null").as_deref(), Some("/repo/verba"), "no id: the pane marked focused");
+        // "No herdr" (window fallback allowed) is not "pane without a directory".
+        assert_eq!(herdr_pane_from_json(&snapshot("\"w2:p1\"")), HerdrPane::Dir("/repo/ratum".into()));
+        assert_eq!(herdr_pane_from_json(&snapshot("\"w3:p1\"")), HerdrPane::Unresolved);
+        assert_eq!(herdr_pane_from_json(r#"{"result":{"renamed":{}}}"#), HerdrPane::Unresolved, "schema drift");
+        for none in ["", "not json", r#"{"id":"x","error":{"code":"server_not_running"}}"#] {
+            assert_eq!(herdr_pane_from_json(none), HerdrPane::NoHerdr, "{none:?}");
+        }
         // The shell pane stays no agent: template and delivery do not change.
         assert!(focused_herdr_agent_from_json(&snapshot("\"w2:p1\"")).is_none());
         // An older herdr without `panes`, and herdr's error envelope.

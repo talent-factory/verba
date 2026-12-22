@@ -39,6 +39,12 @@ suite('isTrustedDownloadHost', () => {
 		);
 	});
 
+	test('accepts the regional CDN hosts models are redirected to', () => {
+		assert.strictEqual(isTrustedDownloadHost('https://us.aws.cdn.hf.co/xet-bridge-us/abc'), true);
+		assert.strictEqual(isTrustedDownloadHost('https://evilhf.co/abc'), false);
+		assert.strictEqual(isTrustedDownloadHost('https://someone.hf.space/abc'), false);
+	});
+
 	test('accepts subdomain of trusted host', () => {
 		assert.strictEqual(
 			isTrustedDownloadHost('https://us-east-1.cdn-lfs.huggingface.co/path'),

@@ -6,7 +6,9 @@ export const TRUSTED_DOWNLOAD_HOSTS = [
 	'huggingface.co',
 	'cdn-lfs.huggingface.co',
 	'cdn-lfs-us-1.huggingface.co',
-	'cdn-lfs.hf.co',
+	// Hugging Face's own CDN domain. The regional host changes (cdn-lfs.hf.co, later
+	// us.aws.cdn.hf.co), so the domain is trusted; user content lives on hf.space.
+	'hf.co',
 ];
 
 /** Checks whether a URL points to a trusted download host (Hugging Face CDN). */

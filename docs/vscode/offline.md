@@ -53,8 +53,7 @@ By default, Verba sends recorded audio to the Deepgram Nova-3 API for transcript
 ### Where Verba looks for whisper-cli
 
 1. `verba.transcription.whisperPath`, if set: the absolute path of the binary (`~/` is allowed). If that file is missing or not executable, the dictation fails with a message; Verba does not pick another binary instead.
-2. The usual install locations: Homebrew on macOS; `/usr/bin`, `/usr/local/bin` and Homebrew on Linux; Scoop on Windows.
-3. The absolute folders in `PATH`. After changing `PATH`, restart VS Code completely.
+2. The usual install locations (Homebrew on macOS; `/usr/local/bin`, Homebrew and `/usr/bin` on Linux; Scoop on Windows) and the absolute folders in `PATH`. On Linux `PATH` comes first, so your own build wins over the distribution's package if its folder comes first there; on macOS and Windows the install locations come first. After changing `PATH`, restart VS Code completely.
 
 `whisperPath` is a machine setting: a workspace's `.vscode/settings.json` cannot set it, because it names a program that Verba runs. For the same reason the current folder is never searched.
 

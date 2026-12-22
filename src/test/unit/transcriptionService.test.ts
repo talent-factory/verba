@@ -708,9 +708,16 @@ suite('TranscriptionService', () => {
 			}
 		});
 
-		test('prefers a well-known location over PATH', () => {
-			const files = ['/usr/bin/whisper-cli', '/opt/a/whisper-cli'];
-			assert.strictEqual(find('linux', files, { path: '/opt/a' }), '/usr/bin/whisper-cli');
+		test('prefers a well-known location over PATH on macOS', () => {
+			const files = ['/opt/homebrew/bin/whisper-cli', '/opt/a/whisper-cli'];
+			assert.strictEqual(find('darwin', files, { path: '/opt/a' }), '/opt/homebrew/bin/whisper-cli');
+		});
+
+		test("on Linux prefers the user's own build over the distribution's package", () => {
+			const own = '/home/dev/.local/bin/whisper-cli';
+			const files = ['/usr/bin/whisper-cli', '/usr/local/bin/whisper-cli', own];
+			assert.strictEqual(find('linux', files, { path: '/home/dev/.local/bin:/usr/local/bin:/usr/bin' }), own);
+			assert.strictEqual(find('linux', files), '/usr/local/bin/whisper-cli');
 		});
 
 		test('a configured path wins over an installed binary', () => {

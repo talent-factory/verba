@@ -61,16 +61,16 @@ export interface WhisperCliLookup {
 	isExecutable: (filePath: string) => boolean;
 }
 
-/** Well-known install locations, checked before `PATH` (a GUI-launched VS Code may have a short `PATH`). */
+/** Well-known install locations, needed because a GUI-launched VS Code may have a short `PATH`. */
 export function getWhisperCandidatePaths(platform: NodeJS.Platform, homeDir: string): string[] {
 	switch (platform) {
 		case 'darwin':
 			return ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'];
 		case 'linux':
 			return [
-				'/usr/bin/whisper-cli',
 				'/usr/local/bin/whisper-cli',
 				'/home/linuxbrew/.linuxbrew/bin/whisper-cli',
+				'/usr/bin/whisper-cli',
 			];
 		case 'win32':
 			return [path.win32.join(homeDir, 'scoop', 'shims', 'whisper-cli.exe')];
@@ -100,7 +100,9 @@ export function getWhisperInstallHint(platform: NodeJS.Platform): string {
  *
  * `PATH` is walked here rather than through `where`/`which`: `where` also
  * searches the current directory, and only absolute entries are used, so a
- * `whisper-cli.exe` lying in an opened repository is never executed.
+ * `whisper-cli.exe` lying in an opened repository is never executed. On Linux
+ * `PATH` comes first: a user's own (e.g. GPU) build often sits next to the
+ * distribution's package, and the order of `PATH` says which one they want.
  */
 export function findWhisperCli(lookup: WhisperCliLookup): string | null {
 	const { platform, homeDir, pathValue, isExecutable } = lookup;
@@ -120,7 +122,9 @@ export function findWhisperCli(lookup: WhisperCliLookup): string | null {
 		.filter(dir => paths.isAbsolute(dir))
 		.map(dir => paths.join(dir, binary));
 
-	return [...getWhisperCandidatePaths(platform, homeDir), ...fromPath].find(isExecutable) ?? null;
+	const wellKnown = getWhisperCandidatePaths(platform, homeDir);
+	const candidates = platform === 'linux' ? [...fromPath, ...wellKnown] : [...wellKnown, ...fromPath];
+	return candidates.find(isExecutable) ?? null;
 }
 
 /** True for a regular file the user may execute (on Windows: any existing file). */

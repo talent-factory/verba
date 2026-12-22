@@ -110,6 +110,70 @@ suite('downloadModelFile', () => {
 		await assertFailsCleanly(/suspiciously small/);
 	});
 
+	suite('with another download of the same model running', () => {
+		let finishFirst: () => void;
+		let first: Promise<void>;
+
+		setup(async () => {
+			await new Promise<void>(started => {
+				handler = (_req, res) => {
+					res.writeHead(200, { 'content-length': MODEL.length });
+					res.write(MODEL.subarray(0, 500_000), () => setTimeout(started, 50));
+					finishFirst = () => res.end(MODEL.subarray(500_000));
+				};
+				first = download();
+			});
+		});
+
+		test('refuses a second one in the same window, and allows it again afterwards', async () => {
+			await assert.rejects(() => download(), /already being downloaded/);
+			finishFirst();
+			await first;
+			assert.ok(fs.readFileSync(dest).equals(MODEL));
+
+			handler = (_req, res) => { res.writeHead(200).end(MODEL); };
+			await download();
+		});
+
+		test('is not disturbed by a failing one in another window', async () => {
+			// A fresh module instance has its own state, like a second extension host.
+			const id = require.resolve('../../modelDownload');
+			const cached = require.cache[id];
+			delete require.cache[id];
+			const otherWindow = require('../../modelDownload') as typeof import('../../modelDownload');
+			require.cache[id] = cached;
+			handler = (_req, res) => {
+				res.writeHead(200, { 'content-length': MODEL.length });
+				res.write(Buffer.alloc(700_000, 9), () => setTimeout(() => res.destroy(), 20));
+			};
+			await assert.rejects(
+				() => otherWindow.downloadModelFile(URL_START, dest, { signal: new AbortController().signal, get }),
+				/connection was lost/,
+			);
+
+			finishFirst();
+			await first;
+			assert.ok(fs.readFileSync(dest).equals(MODEL));
+			assert.deepStrictEqual(fs.readdirSync(dir), ['ggml-base.bin']);
+		});
+	});
+
+	test('removes partial files left by a crash, but not recent ones or those of other models', async () => {
+		const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		for (const name of ['ggml-base.bin.old.part', 'ggml-small.bin.old.part']) {
+			fs.writeFileSync(path.join(dir, name), 'x');
+			fs.utimesSync(path.join(dir, name), old, old);
+		}
+		fs.writeFileSync(path.join(dir, 'ggml-base.bin.recent.part'), 'x');
+		handler = (_req, res) => { res.writeHead(200).end(MODEL); };
+
+		await download();
+
+		assert.deepStrictEqual(fs.readdirSync(dir).sort(), [
+			'ggml-base.bin', 'ggml-base.bin.recent.part', 'ggml-small.bin.old.part',
+		]);
+	});
+
 	test('cancelling keeps the existing model', async () => {
 		const controller = new AbortController();
 		handler = (_req, res) => {

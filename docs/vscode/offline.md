@@ -60,7 +60,7 @@ By default, Verba sends recorded audio to the Deepgram Nova-3 API for transcript
 
 ### Windows limitation
 
-whisper.cpp receives its arguments in the system code page there. Glossary terms with non-ASCII characters (such as umlauts) would arrive garbled, so Verba leaves them out of whisper's prompt; the Claude cleanup still gets them.
+whisper.cpp receives its arguments in the system code page there. Glossary terms with non-ASCII characters (such as umlauts) would arrive garbled, so Verba leaves them out of whisper's prompt; the Claude cleanup still gets them. A temporary folder whose path contains characters outside that code page (for example a Cyrillic user name on a Western system) probably keeps `whisper-cli` from reading the recording.
 
 ## Available Models
 
@@ -77,14 +77,14 @@ whisper.cpp receives its arguments in the system code page there. Glossary terms
 
 ## Measured Quality and Latency
 
-Measured on 2026-12-22 with the extension's own providers: 12 short developer dictations (six German, six English, 6–9 s each) containing 24 mentions of technical terms such as `Kubernetes`, `Keycloak` or `resolveConfig`. Local: whisper.cpp 1.8.3 (Homebrew, Metal) on an Apple M4 Pro. Deepgram: Nova-3, `multi`, from the same Mac, so its latency includes the network. A term counts only in its exact spelling, apart from case ("web hook" for `Webhook` is a miss).
+Measured on 2026-12-22 with the extension's own providers: 12 short developer dictations (six German, six English, 6–9 s each) containing 24 mentions of technical terms such as `Kubernetes`, `Keycloak` or `resolveConfig`. Local: whisper.cpp 1.8.3 (Homebrew, Metal) on an Apple M4 Pro. Deepgram: Nova-3, `multi`, from the same Mac, so its latency includes the network and varied between runs (the range covers two runs). A term counts only in its exact spelling, apart from case ("web hook" for `Webhook` is a miss).
 
 | Backend | Word error rate | Terms right | Word error rate with glossary | Terms right with glossary | Median latency | Slowest |
 |---------|------|------|------|------|------|------|
 | `base` | 11.5 % | 11 of 24 | 7.0 % | 21 of 24 | 0.6 s | 0.8 s |
 | `small` | 5.7 % | 16 of 24 | 1.8 % | 22 of 24 | 1.1 s | 1.2 s |
 | `large-v3-turbo` | 3.1 % | 19 of 24 | 0.0 % | 24 of 24 | 1.6 s | 2.2 s |
-| Deepgram Nova-3 | 4.8 % | 17 of 24 | 0.0 % | 24 of 24 | 1.0 s | 2.4 s |
+| Deepgram Nova-3 | 4.8 % | 17 of 24 | 0.0 % | 24 of 24 | 0.9–1.7 s | 3.9 s |
 
 - **Technical terms depend on the glossary more than on the model.** With them in the [glossary](../concepts/glossary.md), `large-v3-turbo` made no errors, like Deepgram, and `small` came close; without it, every backend misspelled some terms.
 - **`base` is the weakest choice for technical dictation**, but fine for plain text and the fastest.

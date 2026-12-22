@@ -62,8 +62,9 @@ node packages/core/eval/run-transcription-eval.mjs deepgram /path/to/ggml-base.b
 ```
 
 Set `WHISPER_CLI` to test a binary outside the usual locations. Run backends
-one after another on an otherwise idle machine. Recordings are never
-repeated: Deepgram answered a repeated request about three times faster.
+one after another on an otherwise idle machine. No request is
+repeated within a run, because Deepgram answered an immediately repeated
+one about three times faster; leave some minutes between two Deepgram runs.
 The macOS measurement in `docs/macos/usage.md` used one private recording
 that is not in the repository, so it could not be reused.
 Results 2026-12-22: `docs/vscode/offline.md` → "Measured Quality and Latency".

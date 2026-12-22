@@ -7,7 +7,8 @@ export const TRUSTED_DOWNLOAD_HOSTS = [
 	'cdn-lfs.huggingface.co',
 	'cdn-lfs-us-1.huggingface.co',
 	// Hugging Face's own CDN domain. The regional host changes (cdn-lfs.hf.co, later
-	// us.aws.cdn.hf.co), so the domain is trusted; user content lives on hf.space.
+	// us.aws.cdn.hf.co), so the domain is trusted. This says where a file
+	// comes from, not which file it is.
 	'hf.co',
 ];
 

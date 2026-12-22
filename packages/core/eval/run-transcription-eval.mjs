@@ -69,7 +69,8 @@ console.log = () => {}; // the providers log every transcript
 
 for (const spec of process.argv.slice(2)) {
 	const provider = backend(spec);
-	await provider.transcribe(audioFor(cases[0])); // warm-up: Metal shaders, file cache, TLS
+	// Warm-up (Metal shaders, file cache, TLS) with a recording that is not measured.
+	await provider.transcribe(audioFor({ id: 'warmup', voice: 'Anna', text: 'Dies ist nur eine kurze Probe.' }));
 	const rows = [];
 	for (const withGlossary of [false, true]) {
 		let errors = 0, total = 0, hits = 0, terms = 0;

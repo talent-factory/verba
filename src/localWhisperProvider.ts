@@ -42,6 +42,11 @@ function isAscii(text: string): boolean {
 	return /^[\x00-\x7F]*$/.test(text);
 }
 
+/** The first `error:` line of whisper-cli's stderr, else its beginning. */
+function errorSummary(stderr: string): string {
+	return (/^error:.*$/m.exec(stderr)?.[0] ?? stderr.slice(0, 300)).trim() || 'no error output';
+}
+
 /** Windows exit code STATUS_DLL_NOT_FOUND: the process never started, so stderr is empty. */
 const WINDOWS_DLL_NOT_FOUND = 0xC0000135;
 
@@ -177,12 +182,17 @@ export class LocalWhisperProvider implements TranscriptionBackend {
 			'-l', 'auto',
 		];
 
-		const prompt = whisperPrompt(isWindows ? glossary?.filter(isAscii) : glossary);
+		const promptTerms = isWindows ? glossary?.filter(isAscii) : glossary;
+		const dropped = (glossary?.length ?? 0) - (promptTerms?.length ?? 0);
+		if (dropped > 0) {
+			console.warn(`[Verba] ${dropped} glossary terms with non-ASCII characters left out of whisper's prompt on Windows`);
+		}
+		const prompt = whisperPrompt(promptTerms);
 		if (prompt) {
 			args.push('--prompt', prompt);
 		}
 
-		const { stdout, stderr, exitCode, timedOut } = await this.spawnWhisper(
+		const { stdout, stderr, exitCode, signal, timedOut } = await this.spawnWhisper(
 			whisperPath,
 			args,
 			isWindows ? path.win32.dirname(this._modelPath) : undefined,
@@ -201,8 +211,10 @@ export class LocalWhisperProvider implements TranscriptionBackend {
 		}
 
 		if (exitCode !== 0) {
+			// stderr may hold whisper-cli's whole usage text or a native backtrace.
+			console.error(`[Verba] whisper-cli failed: ${stderr}`);
 			throw new Error(
-				`Local transcription failed (exit code ${exitCode}): ${stderr}`
+				`Local transcription failed (${signal ? `signal ${signal}` : `exit code ${exitCode}`}): ${errorSummary(stderr)}`
 			);
 		}
 
@@ -217,11 +229,17 @@ export class LocalWhisperProvider implements TranscriptionBackend {
 			.join(' ')
 			.trim();
 
+		// whisper-cli exits 0 even if it could not read the recording.
+		if (!text && /^error:/m.test(stderr)) {
+			console.error(`[Verba] whisper-cli failed: ${stderr}`);
+			throw new Error(`Local transcription failed: ${errorSummary(stderr)}`);
+		}
+
 		return { text: validateTranscript(text) };
 	}
 
 	/** Runs whisper-cli asynchronously to avoid blocking the extension host. Times out after 120 s. */
-	private spawnWhisper(binary: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }> {
+	private spawnWhisper(binary: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string; exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean }> {
 		return new Promise((resolve, reject) => {
 			const proc = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, cwd });
 			let stdout = '';
@@ -241,11 +259,11 @@ export class LocalWhisperProvider implements TranscriptionBackend {
 				}, 3000);
 			}, 120000);
 
-			proc.on('close', (code) => {
+			proc.on('close', (code, signal) => {
 				if (settled) { return; }
 				settled = true;
 				clearTimeout(timer);
-				resolve({ stdout, stderr: stderr.trim(), exitCode: code, timedOut });
+				resolve({ stdout, stderr: stderr.trim(), exitCode: code, signal, timedOut });
 			});
 
 			proc.on('error', (err) => {

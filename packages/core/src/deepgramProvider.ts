@@ -145,13 +145,17 @@ export const KEYTERM_TOKEN_BUDGET = 480;
  * audio twice.
  *
  * The numbers above are for the unpinned `multi` model (streaming, or after a
- * refused {@link DEEPGRAM_MULTI_BATCH_VERSION}), whose tokenizer costs most.
- * The languages in {@link MEASURED_KEYTERM_LANGUAGES} cost about 2 tokens per
- * term and 0.45 per ASCII letter or digit instead (VERBA-83, live 2026-12-22,
- * pre-recorded and streaming alike). Sent / measured maximum for `de`, `en`:
+ * refused {@link DEEPGRAM_MULTI_BATCH_VERSION}), whose tokenizer costs most for
+ * real words and identifiers (digits, long uppercase strings and CJK cost more
+ * with `de` and `es`). For {@link MEASURED_KEYTERM_LANGUAGES} the estimate is
+ * 2 tokens per term, 0.45 per ASCII letter or digit and 1 per other byte
+ * (VERBA-83, live 2026-12-22; streaming maxima spot-checked for `de` and `en`,
+ * identical): above the cost of real terms, below that of random strings.
+ * Sent / measured maximum for `de`, `en` (other lists than above; on these,
+ * `multi` sends 40, 46, 22, 55 and 18):
  *
  * - this repository's `.verba-glossary.json`: 46 / 69, 81;
- * - camelCase identifiers: 59 / 73, 94; snake_case: 24 / 29, 35;
+ * - camelCase identifiers: 59 / 73, 94; long snake_case names: 24 / 29, 35;
  * - English dictionary words: 76 / 108, 125; multi-word headings: 20 / 32, 37;
  * - the 102 acronyms: all / all.
  *
@@ -167,7 +171,8 @@ export function estimateKeytermTokens(term: string, language?: string): number {
 
 /**
  * Languages whose keyterm cost was measured (VERBA-83). `de-CH`, `en-US` and
- * `en-GB` measured the same as `de` and `en`, so only the base language counts.
+ * `en-GB` measured the same as `de` and `en`; regions of `es` and `fr` are
+ * assumed to behave alike, so only the base language counts.
  */
 const MEASURED_KEYTERM_LANGUAGES: ReadonlySet<string> = new Set(['de', 'en', 'es', 'fr']);
 
@@ -192,7 +197,7 @@ function isMeasuredKeytermLanguage(language: string | undefined): boolean {
  * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
  *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7
  *   letters: 44, like 10 ASCII letters);
- * - `language=multi` without a version pin costs the most: the same 10-letter
+ * - `language=multi` without a version pin costs the most for letters: the same 10-letter
  *   list fits 44 times, 58–61 times with `de`/`en` and 63 times with the
  *   pinned `multi` model (VERBA-83). Deepgram dedupes repeated terms.
  *
@@ -513,7 +518,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 	 * Sends the request with `keyterms`; if Deepgram rejects them as over its
 	 * limit ({@link isKeytermLimitError}), sends it once more with
 	 * {@link fallbackKeyterms} (VERBA-82). A rejected list is remembered, so
-	 * later dictations with the same glossary send the fallback at once instead
+	 * later dictations with the same glossary and language send the fallback at once instead
 	 * of uploading the audio twice. Each attempt may also take the version
 	 * retry (VERBA-78), but that one happens once per provider, so a
 	 * transcription makes at most three requests. Only the last request's

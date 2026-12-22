@@ -16,16 +16,17 @@ Product names, technical jargon, and abbreviations often get mangled by speech-t
 | VS Code | `verba.glossary` setting in `settings.json` | `.verba-glossary.json` at the workspace root (merged with the global list) |
 | macOS | `glossary` array in `~/.config/verba/config.json` | — |
 
-See [VS Code Configuration](../vscode/configuration.md#glossary-dictionary) and [macOS Configuration](../macos/configuration.md) for the exact schema and examples. Deepgram accepts at most 500 tokens of keyterms per request and rejects a longer list, so Verba sends only the terms that fit and drops the rest from the end (the log says how many: `Glossary truncated: 40/190 terms sent as keyterms`). How many fit depends on the terms and on the [transcription language](../vscode/configuration.md):
+See [VS Code Configuration](../vscode/configuration.md#glossary-dictionary) and [macOS Configuration](../macos/configuration.md) for the exact schema and examples. Deepgram accepts at most 500 tokens of keyterms per request and rejects a longer list, so Verba sends only the terms that fit and drops the rest from the end (the log says how many: `Glossary truncated: 40/190 terms sent as keyterms`). How many fit depends on the terms and on the transcription language (`verba.transcription.language` in [VS Code](../vscode/configuration.md), `transcription.language` on [macOS](../macos/configuration.md)):
 
 | Terms | `multi` / `auto`, other languages | `de`, `en`, `es`, `fr` (also `de-CH`, `en-US`, …) |
 |-------|------|------|
 | Short terms (`AWS`, `Verba`) | about 70 | about 100 |
 | Words of ten characters | about 50 | about 68 |
-| Code identifiers (`applyGlossary`, `TranscriptionService`) | 35–45 | 45–60 |
+| Code identifiers (`applyGlossary`, `TranscriptionService`) | 40–45 | 45–60 |
+| Long snake_case names | 20–35 | 25–35 |
 | Multi-word phrases | 20–30 | slightly more |
 
-With a fixed language from the last column a term costs fewer tokens, so if you dictate in one language only, setting it sends more of a long glossary. Punctuation, umlauts and emoji cost more per character. Deepgram's tokenizer is not published, so Verba estimates: if Deepgram still rejects the list (random strings such as hashes cost more than their length suggests), the dictation is sent once more with a shorter list, which normally goes through; the log says `Deepgram rejected N keyterms as over its limit (…); retrying once with M` (continuous dictation: `reconnecting once with M`). Later single dictations with the same glossary use the shorter list at once; continuous dictation and the MCP server retry each time. The cleanup is not limited this way: it always sees the whole glossary. Put the terms Deepgram must hear first, or mark them [important](#important-terms).
+With a fixed language from the last column a term costs fewer tokens, so if you dictate in one language only, setting it sends more of a long glossary. Punctuation, umlauts and emoji cost more per character. Deepgram's tokenizer is not published, so Verba estimates: if Deepgram still rejects the list (random strings such as hashes cost more than their length suggests), the dictation is sent once more with a shorter list, which normally goes through; the log says `Deepgram rejected N keyterms as over its limit (…); retrying once with M` (continuous dictation: `reconnecting once with M`). Later single dictations with the same glossary and transcription language use the shorter list at once; continuous dictation and the MCP server retry each time. The cleanup is not limited this way: it always sees the whole glossary. Put the terms Deepgram must hear first, or mark them [important](#important-terms).
 
 ### Important terms
 

@@ -225,7 +225,7 @@ suite('estimateKeytermTokens', () => {
 
 suite('keyterm budget by language (VERBA-83)', () => {
 	// Measured maxima against the live API (Nova-3, 2026-12-22, pre-recorded;
-	// spot checks on the streaming API gave the same numbers): the longest prefix
+	// spot checks on the streaming API with de and en gave the same numbers): the longest prefix
 	// Deepgram still accepted.
 	const measured: Record<string, { repo: number; retry: Record<string, number> }> = {
 		de: { repo: 69, retry: { l10: 59, l20: 30, l40: 17, d40: 14 } },
@@ -260,6 +260,12 @@ suite('keyterm budget by language (VERBA-83)', () => {
 			});
 		}
 	}
+
+	test('the retry list keeps the conservative estimate', () => {
+		const primary = truncateKeyterms(Array.from({ length: 200 }, (_, i) => letters(i, 10)), 'de');
+		assert.strictEqual(primary.length, 68);
+		assert.strictEqual(fallbackKeyterms(primary).length, 36); // 480 / (5 + 8)
+	});
 
 	test('2 per term, 0.45 per ASCII letter or digit, 1 per other byte', () => {
 		assert.strictEqual(estimateKeytermTokens('Verba', 'de'), 2 + 3);
@@ -801,6 +807,7 @@ suite('DeepgramProvider.transcribe', () => {
 		const fallback = fallbackKeyterms(truncateKeyterms(glossary));
 		assert.strictEqual(calls[0].version, DEEPGRAM_MULTI_BATCH_VERSION);
 		assert.strictEqual(calls[1].version, DEEPGRAM_MULTI_BATCH_VERSION);
+		assert.deepStrictEqual(calls[0].keyterm, truncateKeyterms(glossary, 'multi'), 'auto keeps the multi budget (VERBA-83)');
 		assert.deepStrictEqual(calls[1].keyterm, fallback);
 		assert.ok(!('version' in calls[2]));
 		assert.deepStrictEqual(calls[2].keyterm, fallback);

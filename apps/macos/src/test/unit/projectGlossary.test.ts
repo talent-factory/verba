@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { captureProjectGlossary, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
+import { captureProjectGlossary, MAX_PROJECT_CHARS, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
 import { DictationController, type ControllerDeps, type InvokeFn } from '../../controller';
 import { cleanupContextFor, loadConfig } from '../../config/verbaConfig';
 import { createDeps } from './controller.test';
@@ -37,6 +37,14 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		const merged = mergeProjectGlossary(file, [entry('global')])!;
 		assert.strictEqual(merged.length, MAX_PROJECT_TERMS + 1);
 		assert.deepStrictEqual(merged.slice(0, 3), ['late', 'global', 'term0']);
+	});
+
+	test('long terms are cut at MAX_PROJECT_CHARS in total, important ones survive', () => {
+		const long = (i: number) => String(i).padStart(64, 'x');
+		const file = JSON.stringify([...Array.from({ length: 400 }, (_, i) => long(i)), { term: 'late', important: true }]);
+		const merged = mergeProjectGlossary(file, [])!;
+		assert.strictEqual(merged[0], 'late');
+		assert.strictEqual(merged.length, 1 + Math.floor((MAX_PROJECT_CHARS - 4) / 64));
 	});
 
 	test('the log never contains a term', () => {

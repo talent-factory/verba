@@ -15,6 +15,18 @@ import type { InvokeFn } from './controller';
  * to inflate every request.
  */
 export const MAX_PROJECT_TERMS = 500;
+/**
+ * Their total length in characters: 500 terms of 64 characters would alone
+ * overflow the local cleanup model's context (`num_ctx` 8192).
+ */
+export const MAX_PROJECT_CHARS = 8000;
+
+/** The leading `terms` within both limits. */
+function withinLimits(terms: string[]): string[] {
+	let chars = 0;
+	const end = terms.findIndex((term, i) => i >= MAX_PROJECT_TERMS || (chars += term.length) > MAX_PROJECT_CHARS);
+	return end === -1 ? terms : terms.slice(0, end);
+}
 
 /**
  * A project file's content merged with the global entries, in core's order
@@ -29,9 +41,9 @@ export function mergeProjectGlossary(content: string, globalEntries: ResolvedCon
 		return null;
 	}
 	const terms = prioritizeGlossary(entries);
-	const kept = new Set(terms.slice(0, MAX_PROJECT_TERMS));
+	const kept = new Set(withinLimits(terms));
 	if (terms.length > kept.size) {
-		console.warn(`[Verba] project glossary: ${terms.length - kept.size} terms over the limit of ${MAX_PROJECT_TERMS} ignored`);
+		console.warn(`[Verba] project glossary: ${terms.length - kept.size} terms over the limit (${MAX_PROJECT_TERMS} terms, ${MAX_PROJECT_CHARS} characters) ignored`);
 	}
 	const project = entries.filter((e) => kept.has(e.term));
 	const merged = mergeGlossary(project, globalEntries);

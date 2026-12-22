@@ -153,7 +153,7 @@ On all platforms, you can select the microphone anytime with the command `Verba:
 
 ## Configuration
 
-**VS Code** reads templates, glossary, and expansions from `settings.json`, with project-specific overrides in `.verba-glossary.json` and `.verba-expansions.json` -- see the [VS Code Configuration guide](docs/vscode/configuration.md). **macOS** uses a single config file at `~/.config/verba/config.json` (XDG), editable via the tray menu or directly -- see the [macOS Configuration guide](docs/macos/configuration.md).
+**VS Code** reads templates, glossary, and expansions from `settings.json`, with project-specific overrides in `.verba-glossary.json` and `.verba-expansions.json` -- see the [VS Code Configuration guide](docs/vscode/configuration.md). **macOS** uses a single config file at `~/.config/verba/config.json` (XDG), editable via the tray menu or directly, plus the `.verba-glossary.json` of the repository you dictate into -- see the [macOS Configuration guide](docs/macos/configuration.md).
 
 ## Architecture
 

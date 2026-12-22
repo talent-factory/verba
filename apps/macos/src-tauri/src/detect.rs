@@ -52,10 +52,46 @@ pub(crate) fn focused_herdr_agent_from_json(snapshot: &str) -> Option<HerdrAgent
     None
 }
 
-/// Shells out to `herdr api snapshot` and returns the focused agent, or `None`
-/// when herdr is not running / the call fails / times out. Not unit-tested — it
-/// touches the environment; the parsing it relies on is tested below.
+/// The directory of herdr's focused pane, an agent or a plain shell pane (see
+/// [`pane_repo_root`] for which of its two directories). Shell panes are only
+/// in `panes`, not in `agents`; `query_herdr` leaves them out on purpose, since
+/// `classify` treats everything it returns as an agent surface.
+pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(snapshot).ok()?;
+    let snapshot = v.get("result")?.get("snapshot")?;
+    let text = |p: &serde_json::Value, key: &str| p.get(key).and_then(|x| x.as_str()).map(str::to_string);
+    let focused_id = text(snapshot, "focused_pane_id");
+    let panes = || ["panes", "agents"].into_iter().filter_map(|k| snapshot.get(k)?.as_array()).flatten();
+    let pane = match &focused_id {
+        Some(id) => panes().find(|p| text(p, "pane_id").as_ref() == Some(id)),
+        // `focused` alone may be set per tab, so it is only the fallback.
+        None => panes().find(|p| p.get("focused").and_then(|f| f.as_bool()).unwrap_or(false)),
+    }?;
+    pane_repo_root(text(pane, "agent").as_deref(), text(pane, "cwd").as_deref(), text(pane, "foreground_cwd").as_deref())
+}
+
+/// [`focused_pane_dir_from_json`] of the running herdr, `None` without one.
+pub(crate) fn focused_herdr_pane_dir() -> Option<String> {
+    focused_pane_dir_from_json(&herdr_snapshot()?)
+}
+
+/// The focused agent of the running herdr, or `None` when herdr is not running
+/// / the call fails / times out / no agent pane is focused.
 pub(crate) fn query_herdr() -> Option<HerdrAgent> {
+    let stdout = herdr_snapshot()?;
+    let parsed = focused_herdr_agent_from_json(&stdout);
+    // JSON that parsed but yielded no focused agent when it *looks* like a
+    // herdr envelope is a possible schema drift — surface it rather than
+    // silently reporting "no agent".
+    if parsed.is_none() && stdout.trim_start().starts_with('{') {
+        eprintln!("[Verba] herdr snapshot parsed but no focused agent was found (possible schema drift)");
+    }
+    parsed
+}
+
+/// Shells out to `herdr api snapshot` and returns its output. Not unit-tested —
+/// it touches the environment; the parsing on top of it is tested below.
+fn herdr_snapshot() -> Option<String> {
     // `std::process::Command` has no built-in timeout; herdr answers a local
     // socket in milliseconds. Spawn with a piped stdout, read it on a short-lived
     // thread, and bound the wait — so a hung herdr can be killed rather than left
@@ -95,14 +131,7 @@ pub(crate) fn query_herdr() -> Option<HerdrAgent> {
                     eprintln!("[Verba] herdr api snapshot exited with {status}; treating as no agent");
                 }
             }
-            let parsed = focused_herdr_agent_from_json(&stdout);
-            // JSON that parsed but yielded no focused agent when it *looks* like a
-            // herdr envelope is a possible schema drift — surface it rather than
-            // silently reporting "no agent".
-            if parsed.is_none() && stdout.trim_start().starts_with('{') {
-                eprintln!("[Verba] herdr snapshot parsed but no focused agent was found (possible schema drift)");
-            }
-            parsed
+            Some(stdout)
         }
         Ok(Err(err)) => {
             let _ = child.wait();
@@ -434,6 +463,29 @@ mod tests {
         ]}}}"#;
         let a = focused_herdr_agent_from_json(json).expect("a focused agent");
         assert_eq!(a.repo_root.as_deref(), Some("/repo/verba"));
+    }
+
+    #[test]
+    fn focused_pane_dir_covers_agent_and_shell_panes() {
+        let snapshot = |focused: &str| format!(r#"{{"result":{{"snapshot":{{"focused_pane_id":{focused},
+            "agents":[{{"agent":"claude","focused":false,"pane_id":"w1:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}}],
+            "panes":[
+                {{"agent":"claude","focused":true,"pane_id":"w1:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
+                {{"agent":null,"focused":true,"pane_id":"w2:p1","cwd":"/home","foreground_cwd":"/repo/ratum"}},
+                {{"focused":false,"pane_id":"w3:p1"}}
+            ]}}}}}}"#);
+        let dir = |focused: &str| focused_pane_dir_from_json(&snapshot(focused));
+        assert_eq!(dir("\"w1:p1\"").as_deref(), Some("/repo/verba"), "agent pane: cwd");
+        assert_eq!(dir("\"w2:p1\"").as_deref(), Some("/repo/ratum"), "shell pane: foreground_cwd");
+        assert_eq!(dir("\"w3:p1\""), None, "a pane without directories");
+        assert_eq!(dir("\"gone\""), None, "never another pane's repo");
+        assert_eq!(dir("null").as_deref(), Some("/repo/verba"), "no id: the pane marked focused");
+        // The shell pane stays no agent: template and delivery do not change.
+        assert!(focused_herdr_agent_from_json(&snapshot("\"w2:p1\"")).is_none());
+        // An older herdr without `panes`, and herdr's error envelope.
+        assert_eq!(focused_pane_dir_from_json(
+            r#"{"result":{"snapshot":{"agents":[{"agent":"claude","focused":true,"cwd":"/repo/verba"}]}}}"#).as_deref(), Some("/repo/verba"));
+        assert_eq!(focused_pane_dir_from_json(r#"{"id":"x","error":{"code":"server_not_running"}}"#), None);
     }
 
     #[test]

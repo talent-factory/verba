@@ -116,6 +116,21 @@ Verba logs each local run to stderr (`[Verba] whisper: 9.8 s audio in 640 ms`, `
 
 **Licences.** whisper.cpp (MIT) is linked into the app through the `whisper-rs` crate (Unlicense); the models are OpenAI's Whisper weights (MIT) in ggml format from `huggingface.co/ggerganov/whisper.cpp`. They are downloaded at your request, not shipped with the app.
 
+## Project glossary
+
+If the repository you dictate into has a `.verba-glossary.json` at its top level (the same file the VS Code extension uses, see [Glossary](../concepts/glossary.md)), Verba merges its terms with your global `glossary` for that dictation: they go to the transcription (Deepgram or whisper.cpp) and to the cleanup (Claude or local). Nothing to configure; without such a file only the global glossary applies.
+
+- **Which repository:** it is determined when the dictation starts, from the app in front.
+    - *Terminal* (an app in `terminalApps`): the directory of herdr's focused pane, an agent or a plain shell pane. Without herdr, the directory the terminal reports for its window, if it reports one. herdr is asked whenever such an app is in front, so if herdr runs in a different, background terminal, its focused pane still decides.
+    - *Editor* (an app in `editorApps`): the file the window reports as its document through the Accessibility API. An editor that reports none, or a window without an open file, gets no project glossary; Verba does not guess from the window title.
+    - From there Verba goes up to the nearest directory with a `.git`. In a linked worktree or a submodule that is the worktree's or submodule's own top level.
+- **Order:** as in VS Code — important terms first (from either list), then global before project terms, so a large project file does not push your own terms out of Deepgram's keyterm budget. Context hints come last.
+- **Limits:** the file may be at most 64 KB, and at most 500 of its terms are used (important ones first). Terms must pass the [rules for terms](../concepts/glossary.md#rules-for-terms). The file must be a regular file inside the repository; a symlink pointing out of it is refused.
+- **Never in the way:** the file is read while you speak. If it is not there 300 ms after the recording stops, or anything about it is wrong, the dictation goes on with the global glossary; the reason is only logged. Nothing is read while Secure Input is on.
+- **Continuous dictation** reads the file once, when the session starts, and uses it for the whole session.
+- **Privacy:** the terms go to Deepgram and Claude with the dictation, like your global glossary (with the local providers they stay on the Mac). The log says how many entries were found, never which, and no path: `[Verba] project glossary: 42 entries (herdr pane) in 35 ms`.
+- **Protected folders:** for a repository in Desktop, Documents, Downloads, iCloud Drive or on an external volume, macOS may ask once whether Verba may access that folder. If you decline, only the project glossary is missing.
+
 ## Context hints (identifiers from the screen)
 
 Speech models spell code names poorly: `parseSnapshot` becomes "parse snapshot", `MAX_TERMS` becomes "max terms". When a dictation starts, Verba therefore collects identifiers from what you are looking at and gives them to the transcription as extra hints, for this one recording, after your `glossary`:

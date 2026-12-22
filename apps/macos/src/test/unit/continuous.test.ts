@@ -91,6 +91,38 @@ async function started(): Promise<ReturnType<typeof createDeps> & { s: Continuou
 suite('ContinuousSession (VERBA-65)', () => {
 	useUiLanguage('en');
 
+	test('the project glossary is read once at start, before any key prompt, and used for stream and cleanup (VERBA-87)', async () => {
+		const { deps, invoke } = createDeps();
+		const capture = sinon.stub().resolves(['Verba', 'repoTerm']);
+		const keyterms = sinon.stub().callsFake((g: string[] | null) => ({ keyterms: g ?? ['global'], fallback: null }));
+		const s = session({ ...deps, projectGlossary: { capture }, keyterms } as unknown as typeof deps);
+		await s.toggle();
+		sinon.assert.calledOnce(capture);
+		assert.ok(capture.calledBefore(deps.liveApiKey));
+		assert.deepStrictEqual(invoke.withArgs('continuous_start').firstCall.args[1].keyterms, ['Verba', 'repoTerm']);
+		s.handleUtterance(utterance(0, 'eins'));
+		s.handleUtterance(utterance(1, 'zwei'));
+		await tick(); await tick();
+		for (const call of deps.cleanup.process.getCalls()) {
+			assert.deepStrictEqual(call.args[1], { detectedLanguage: 'de', glossary: ['Verba', 'repoTerm'] });
+		}
+		await s.toggle();
+		assert.strictEqual(deps.cleanup.process.callCount, 2);
+	});
+
+	test('a project glossary that rejects or never settles starts the session with the global one (VERBA-87)', async () => {
+		for (const capture of [() => Promise.reject(new Error('ipc')), () => never<null>()]) {
+			const { deps, invoke } = createDeps();
+			const keyterms = sinon.stub().returns({ keyterms: ['global'], fallback: null });
+			const s = session({ ...deps, projectGlossary: { capture }, keyterms } as unknown as typeof deps);
+			await s.toggle();
+			assert.ok(s.isActive());
+			sinon.assert.calledOnceWithExactly(keyterms, null);
+			sinon.assert.calledOnce(invoke.withArgs('continuous_start'));
+			await s.toggle();
+		}
+	});
+
 	test('start resolves the key first, then opens the stream with glossary and language', async () => {
 		const { deps, invoke, s } = await started();
 		assert.ok(s.isActive());

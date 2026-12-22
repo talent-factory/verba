@@ -1,0 +1,43 @@
+import { mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, type ResolvedConfig } from '@verba/core';
+import type { InvokeFn } from './controller';
+
+/**
+ * Project glossary (VERBA-87): the `.verba-glossary.json` of the repo the user
+ * dictates into, merged with the global glossary for one dictation (or one
+ * continuous session). `project_glossary.rs` finds the repo and reads the file
+ * (size limit, no symlink out of the repo, nothing under Secure Input); the
+ * terms are validated by core (`isSafeGlossaryTerm`, VERBA-85).
+ */
+
+/**
+ * Project terms used per dictation, highest priority first. The cleanup prompt
+ * carries the whole glossary, so the file of a foreign repo must not be able
+ * to inflate every request.
+ */
+export const MAX_PROJECT_TERMS = 500;
+
+/**
+ * A project file's content merged with the global entries, in core's order
+ * (important first, then global before project). `null` = no usable project
+ * term, so the global glossary applies unchanged.
+ */
+export function mergeProjectGlossary(content: string, globalEntries: ResolvedConfig['glossaryEntries']): string[] | null {
+	const { entries, warning } = parseGlossaryFile(content);
+	if (warning) { console.warn(`[Verba] project glossary ignored: ${warning}`); }
+	if (!entries.length) { return null; }
+	const kept = new Set(prioritizeGlossary(entries).slice(0, MAX_PROJECT_TERMS));
+	const project = entries.filter((e) => kept.has(e.term));
+	const merged = mergeGlossary(project, globalEntries);
+	// Counts only: the terms may come from a private repo.
+	console.log(`[Verba] project glossary: ${kept.size} terms from ${PROJECT_GLOSSARY_FILE}, ${merged.length} with the global ones`);
+	return merged;
+}
+
+/** Reads and merges the active repo's glossary; rejects only if the IPC call does. */
+export async function captureProjectGlossary(
+	invoke: InvokeFn,
+	config: Pick<ResolvedConfig, 'glossaryEntries' | 'editorApps' | 'terminalApps'>,
+): Promise<string[] | null> {
+	const content = await invoke<string | null>('project_glossary', { editorApps: config.editorApps, terminalApps: config.terminalApps });
+	return typeof content === 'string' ? mergeProjectGlossary(content, config.glossaryEntries) : null;
+}

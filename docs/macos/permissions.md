@@ -38,6 +38,8 @@ Verba checks this passively before every paste with the `has_accessibility_permi
 
 **Without this permission:** transcription still runs, but nothing is pasted anywhere. The transcript always stays visible in Verba's window as a fallback so you can copy it manually.
 
+Verba also uses Accessibility to read which file the editor window in front shows, to find the [project glossary](usage.md#project-glossary) of its repository. Without the permission that is skipped; a herdr pane's repository is still found.
+
 ## Summary
 
 | Permission | Used for | Without it |

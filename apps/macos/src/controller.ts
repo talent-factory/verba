@@ -46,8 +46,10 @@ export interface ControllerDeps {
 		 * transcribed locally instead (VERBA-17); the HUD says so. `contextHints`
 		 * (VERBA-68): this dictation's terms from {@link ControllerDeps.contextHints},
 		 * `[]` when none arrived in time; the host appends them to the glossary.
+		 * `glossary` (VERBA-87): this dictation's list from
+		 * {@link ControllerDeps.projectGlossary}, `null` = the global one.
 		 */
-		transcribe(audioPath: string, signal?: AbortSignal, contextHints?: string[]): Promise<{ text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean }>;
+		transcribe(audioPath: string, signal?: AbortSignal, contextHints?: string[], glossary?: string[] | null): Promise<{ text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean }>;
 		/**
 		 * The transcribe bound for the provider in use right now (VERBA-17: local
 		 * whisper on a large model needs longer than Deepgram). `undefined` keeps
@@ -185,7 +187,15 @@ export interface ControllerDeps {
 	 * Optional (tests, hints off).
 	 */
 	contextHints?: { capture(): Promise<string[]> };
-	/** Wait for the hints after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
+	/**
+	 * Project glossary (VERBA-87): `capture` resolves the global glossary merged
+	 * with the one of the repo the user dictates into, `null` without one. Same
+	 * lifecycle as {@link contextHints} and awaited together with them; the
+	 * result goes to this dictation's transcription and cleanup only. A failure
+	 * or stall means the global glossary. Optional (tests).
+	 */
+	projectGlossary?: { capture(): Promise<string[] | null> };
+	/** Wait for hints and project glossary after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
 	contextHintsWaitMs?: number;
 	/**
 	 * API cost tracking (VERBA-51). `init` runs after `store.init()` (the
@@ -347,6 +357,8 @@ export class DictationController {
 	private readonly contextHintsWaitMs: number;
 	/** The running recording's context-hint collection (VERBA-68); never rejects. */
 	private contextCapture: Promise<string[]> | null = null;
+	/** The running recording's project glossary (VERBA-87); never rejects. */
+	private glossaryCapture: Promise<string[] | null> | null = null;
 	/** Warn about a failed history write once per session, not per dictation. */
 	private historyFailureWarned = false;
 
@@ -601,10 +613,13 @@ export class DictationController {
 		try {
 			this.recordingSource = source;
 			// Runs next to the capture start, so it never delays it (VERBA-68).
-			const contextCapture = this.startContextCapture();
+			const contextCapture = this.startSideCapture(this.deps.contextHints, [], 'context hints');
+			const glossaryCapture = this.startSideCapture(this.deps.projectGlossary, null, 'project glossary');
 			this.contextCapture = null;
+			this.glossaryCapture = null;
 			await this.deps.invoke('start_capture');
 			this.contextCapture = contextCapture;
+			this.glossaryCapture = glossaryCapture;
 			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
 			this.deps.notifier.info(t('notify.recording'));
@@ -626,6 +641,7 @@ export class DictationController {
 		this.cancelInFlight = true;
 		this.recordingSource = null;
 		this.contextCapture = null;
+		this.glossaryCapture = null;
 		this.deps.setDictationActive?.(true);
 		this.deps.ui.setPhase(t('phase.idle'));
 		this.surfaceHudMessage(HUD_MESSAGES.cancelled);
@@ -661,6 +677,8 @@ export class DictationController {
 		// Taken synchronously, so a later recording can't hand its hints to this one.
 		const contextCapture = this.contextCapture;
 		this.contextCapture = null;
+		const glossaryCapture = this.glossaryCapture;
+		this.glossaryCapture = null;
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
 		let historyEntry: HistoryEntryInput | null = null;
@@ -706,11 +724,15 @@ export class DictationController {
 					() => new KeyPrepTimeoutError(this.keyPrepTimeoutMs),
 				);
 			}
-			const contextHints = await this.takeContextHints(contextCapture);
+			// Together, so the two waits don't add up.
+			const [contextHints, glossary] = await Promise.all([
+				this.takeSideCapture(contextCapture, [], 'context hints'),
+				this.takeSideCapture(glossaryCapture, null, 'project glossary'),
+			]);
 			let transcription: { text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean };
 			try {
 				transcription = await this.withTranscribeTimeout((signal) =>
-					this.deps.deepgram.transcribe(wavPath, signal, contextHints)
+					this.deps.deepgram.transcribe(wavPath, signal, contextHints, glossary)
 				);
 			} finally {
 				// Also after a failure: an empty transcript (no speech) was billed.
@@ -764,7 +786,11 @@ export class DictationController {
 					// would freeze the flow in "Processing…" indefinitely instead of
 					// pasting the raw transcript.
 					text = await this.withCleanupTimeout((signal) =>
-						this.deps.cleanup.process(transcript, cleanupLanguageContext(transcription), signal, cleanupMeta, progress.report)
+						this.deps.cleanup.process(
+							transcript,
+							{ ...cleanupLanguageContext(transcription), ...(glossary && { glossary }) },
+							signal, cleanupMeta, progress.report,
+						)
 					);
 					// Only the simplified local cleanup ran (VERBA-15): say so, every
 					// time, so a weaker result is never mistaken for Claude's.
@@ -983,29 +1009,33 @@ export class DictationController {
 		}
 	}
 
-	/** Starts the context-hint collection (VERBA-68); `null` without the port. Never rejects. */
-	private startContextCapture(): Promise<string[]> | null {
-		const hints = this.deps.contextHints;
-		if (!hints) { return null; }
+	/**
+	 * Starts a collection that runs next to the recording (context hints
+	 * VERBA-68, project glossary VERBA-87); `null` without the port. Never
+	 * rejects: a failure is logged and yields `fallback`.
+	 */
+	private startSideCapture<T>(port: { capture(): Promise<T> } | undefined, fallback: T, what: string): Promise<T> | null {
+		if (!port) { return null; }
+		const failed = (err: unknown): T => {
+			console.warn(`[Verba] ${what} failed: ${errText(err)}`);
+			return fallback;
+		};
 		try {
-			return hints.capture().catch((err: unknown) => {
-				console.warn(`[Verba] context hints failed: ${errText(err)}`);
-				return [];
-			});
+			return port.capture().catch(failed);
 		} catch (err) {
-			console.warn(`[Verba] context hints failed: ${errText(err)}`);
+			failed(err);
 			return null;
 		}
 	}
 
-	/** The recording's context hints, or `[]` when they are not there within the wait. */
-	private async takeContextHints(capture: Promise<string[]> | null): Promise<string[]> {
-		if (!capture) { return []; }
+	/** The result of a {@link startSideCapture}, or `fallback` when it is not there within the wait. */
+	private async takeSideCapture<T>(capture: Promise<T> | null, fallback: T, what: string): Promise<T> {
+		if (!capture) { return fallback; }
 		try {
-			return await withTimeout(capture, this.contextHintsWaitMs, 'collecting context hints');
+			return await withTimeout(capture, this.contextHintsWaitMs, `collecting ${what}`);
 		} catch (err) {
-			console.warn(`[Verba] ${errText(err)}; transcribing without them`);
-			return [];
+			console.warn(`[Verba] ${errText(err)}; transcribing without`);
+			return fallback;
 		}
 	}
 

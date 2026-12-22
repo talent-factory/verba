@@ -193,8 +193,9 @@ export interface ControllerDeps {
 	 * The template for the app in front (VERBA-88): `preview` names it. Started
 	 * next to `start_capture` (never delays it) and only shown; the cleanup
 	 * chooses again for the app in front then, where the text goes, and reports
-	 * through {@link CleanupMeta.onTemplate}. A failure or stall only means no
-	 * name on the HUD. Optional (tests).
+	 * through {@link CleanupMeta.onTemplate}. A stall or rejection only means
+	 * no name on the HUD (the host itself turns a failed detection into the
+	 * fallback template). Optional (tests).
 	 */
 	template?: { preview(): Promise<string> };
 	/**

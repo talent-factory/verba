@@ -21,6 +21,7 @@ const APP_TEMPLATES: Readonly<Record<string, string>> = {
 	'com.apple.mail': EMAIL_TEMPLATE_NAME,
 	'com.microsoft.Outlook': EMAIL_TEMPLATE_NAME,
 	'com.readdle.SparkDesktop': EMAIL_TEMPLATE_NAME,
+	'com.readdle.SparkDesktop.appstore': EMAIL_TEMPLATE_NAME,
 	'ch.protonmail.desktop': EMAIL_TEMPLATE_NAME,
 };
 

@@ -128,8 +128,9 @@ suite('createVisualization', () => {
 		}
 
 		v.showContinuous();
+		invoke.resetHistory();
 		v.showTemplate('E-Mail');
-		assert.doesNotMatch(last('set_tray_state').tooltip, /E-Mail/, 'not for a continuous dictation');
+		assert.strictEqual(invoke.callCount, 0, 'neither HUD nor tray during a continuous dictation');
 	});
 
 	test('a long template name is cut, the stop hint never (VERBA-88)', () => {

@@ -459,6 +459,18 @@ fn file_extensions(title: Option<&str>, document: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Logs the first editor window without a readable title or document, then
+/// stays quiet: otherwise it looks the same as a file type without a template.
+fn warn_editor_window_unreadable_once() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "[Verba] editor window title and document unreadable; template not chosen by file type. \
+             Benign without an open window; if it persists, check the Accessibility permission."
+        );
+    });
+}
+
 /// The Tauri command behind the template choice. Under Secure Input no editor
 /// window is read (the app alone may still decide). `detect_surface` stays
 /// separate: delivery asks it too and needs no window title.
@@ -475,6 +487,9 @@ pub async fn detect_target(
         let file_exts = match &front {
             Some(f) if surface == Surface::Editor && !crate::paste::secure_event_input_enabled() => {
                 let (title, document) = crate::context_hints::ax::window_labels(f.pid);
+                if title.is_none() && document.is_none() {
+                    warn_editor_window_unreadable_once();
+                }
                 file_extensions(title.as_deref(), document.as_deref())
             }
             _ => Vec::new(),

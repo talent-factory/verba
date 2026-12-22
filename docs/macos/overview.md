@@ -10,7 +10,7 @@ Verba's macOS app brings the same dictation pipeline as the VS Code extension to
 1. Press the global hotkey (`Ctrl+Alt+D` by default) to start recording.
 2. Speak — a floating HUD near the bottom of the screen shows the current state.
 3. Press the hotkey again to stop. Verba transcribes the recording with **Deepgram Nova-3** — or, with the local provider, offline with **whisper.cpp** on your Mac (see [Offline transcription](usage.md#offline-transcription-whispercpp)).
-4. The transcript is refined by **Claude** using your active template (filler-word removal, course-correction handling, voice commands, glossary/expansions — the same post-processing as the VS Code extension).
+4. The transcript is refined by **Claude** using the template for the target app (your own choice in the tray is the [fallback](usage.md#automatic-template-choice)) (filler-word removal, course-correction handling, voice commands, glossary/expansions — the same post-processing as the VS Code extension).
 5. The cleaned text is pasted into whichever app is currently frontmost.
 
 See [Usage](usage.md) for the full interaction details and [Configuration](configuration.md) for how to change language, glossary, templates, and more.

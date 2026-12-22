@@ -26,12 +26,17 @@ suite('templateSelection: selectTemplate', () => {
 		['an agent pane', { class: 'agent', agent: 'claude', bundleId: 'com.apple.Terminal' }, 'Agent Instruction'],
 		['Apple Mail', { class: 'generic', bundleId: 'com.apple.mail' }, 'E-Mail'],
 		['Outlook', { class: 'generic', bundleId: 'com.microsoft.Outlook' }, 'E-Mail'],
+		['Spark', { class: 'generic', bundleId: 'com.readdle.SparkDesktop' }, 'E-Mail'],
+		['Proton Mail', { class: 'generic', bundleId: 'ch.protonmail.desktop' }, 'E-Mail'],
+		['Spark from the App Store', { class: 'generic', bundleId: 'com.readdle.SparkDesktop.appstore' }, 'E-Mail'],
 		['a Java file', editor('java'), 'JavaDoc'],
 		['a Kotlin file (extension differs from the language ID)', editor('kt'), 'JavaDoc'],
 		['a Markdown file, any case', editor('MD'), 'Markdown'],
 		['an unknown extension before the file', editor('project', 'md'), 'Markdown'],
 		['a file type without a template', editor('ts'), ACTIVE],
 		['a typed file before a folder that looks like one', editor('ts', 'java'), ACTIVE],
+		// The price of that rule: `next.js — README.md` gets the fallback.
+		['a folder that looks like a typed file, before the file', editor('js', 'md'), ACTIVE],
 		['an editor without a file', editor(), ACTIVE],
 		['a plain terminal', { class: 'generic', bundleId: 'com.apple.Terminal' }, ACTIVE],
 		['an unknown app', { class: 'generic', bundleId: 'com.tinyspeck.slackmacgap' }, ACTIVE],
@@ -166,7 +171,16 @@ suite('templateSelection: DictationController', () => {
 		await controller.handleHotkey();
 		await controller.handleHotkey();
 		late?.onTemplate?.('E-Mail');
+		assert.deepStrictEqual(shown(deps), [], 'idle');
 
-		assert.deepStrictEqual(shown(deps), []);
+		// The next dictation is being cleaned when the first one's choice arrives.
+		const first = late;
+		deps.cleanup.process.callsFake(() => never<string>());
+		await controller.handleHotkey();
+		void controller.handleHotkey();
+		await tick();
+		assert.ok(deps.ui.setState.lastCall.calledWith('processing'));
+		first?.onTemplate?.('E-Mail');
+		assert.deepStrictEqual(shown(deps), [], 'during the next dictation');
 	});
 });

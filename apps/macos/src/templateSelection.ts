@@ -8,8 +8,8 @@ import { AGENT_INSTRUCTION_TEMPLATE_NAME, type DetectedSurface, type ResolvedCon
 
 /**
  * The dictation's target, from `detect_target` (`detect.rs`): the surface plus
- * the frontmost app and the extensions of the file names in an editor's window
- * title. The title itself never leaves Rust. `detect_surface` (continuous
+ * the frontmost app and the file extensions in an editor's window title, the
+ * open file's first. The title itself never leaves Rust. `detect_surface` (continuous
  * dictation) sends neither, so only the agent rule applies there.
  */
 export type DictationTarget = DetectedSurface & { bundleId?: string; fileExts?: string[] };
@@ -28,18 +28,23 @@ const APP_TEMPLATES: Readonly<Record<string, string>> = {
 /**
  * File extension → VS Code language ID, since a template's `fileTypes` holds
  * language IDs (shared with the VS Code extension). An extension that is
- * missing here still matches a `fileTypes` entry of the same spelling.
+ * missing here still matches a `fileTypes` entry of the same spelling. Follows
+ * VS Code's built-in languages, so `h` is C++ there and here.
  */
 const LANGUAGE_BY_EXTENSION = new Map<string, string>(Object.entries({
-	java: 'java', kt: 'kotlin', kts: 'kotlin', scala: 'scala', groovy: 'groovy', gradle: 'groovy',
-	md: 'markdown', markdown: 'markdown', mdx: 'mdx', txt: 'plaintext', tex: 'latex',
+	java: 'java', kt: 'kotlin', kts: 'kotlin', scala: 'scala', groovy: 'groovy', gradle: 'groovy', clj: 'clojure',
+	md: 'markdown', markdown: 'markdown', mdx: 'mdx', txt: 'plaintext', tex: 'latex', rst: 'restructuredtext',
 	ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescriptreact',
 	js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascriptreact',
-	py: 'python', rs: 'rust', go: 'go', rb: 'ruby', php: 'php', swift: 'swift', dart: 'dart', lua: 'lua', r: 'r',
-	c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', cs: 'csharp', fs: 'fsharp', m: 'objective-c',
-	sh: 'shellscript', bash: 'shellscript', zsh: 'shellscript', ps1: 'powershell', bat: 'bat',
+	py: 'python', pyi: 'python', pyw: 'python', rs: 'rust', go: 'go', rb: 'ruby', php: 'php', swift: 'swift', dart: 'dart', lua: 'lua', r: 'r',
+	pl: 'perl', pm: 'perl', jl: 'julia', vb: 'vb',
+	c: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', h: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp', cs: 'csharp',
+	fs: 'fsharp', fsx: 'fsharp', m: 'objective-c', mm: 'objective-cpp',
+	sh: 'shellscript', bash: 'shellscript', zsh: 'shellscript', fish: 'shellscript', ksh: 'shellscript',
+	ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', bat: 'bat', cmd: 'bat', dockerfile: 'dockerfile',
 	html: 'html', htm: 'html', css: 'css', scss: 'scss', less: 'less', vue: 'vue', svelte: 'svelte',
 	json: 'json', jsonc: 'jsonc', yaml: 'yaml', yml: 'yaml', toml: 'toml', xml: 'xml', sql: 'sql', ini: 'ini',
+	diff: 'diff', patch: 'diff',
 }));
 
 function templateForFileType(templates: readonly Template[], type: string): Template | undefined {
@@ -48,7 +53,7 @@ function templateForFileType(templates: readonly Template[], type: string): Temp
 }
 
 /**
- * The first file name in the title counts: one of a known type decides even
+ * The first extension of a known type decides, even
  * without a matching template, so `Foo.ts — my.java` never becomes JavaDoc.
  */
 function templateForFile(templates: readonly Template[], exts: readonly string[]): Template | undefined {

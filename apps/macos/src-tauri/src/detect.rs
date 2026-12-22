@@ -445,18 +445,33 @@ fn file_extension(name: &str) -> Option<String> {
 }
 
 /// The extensions of an editor window's file: the document (a path or
-/// `file://` URL) settles it; otherwise every file name in the title, in
-/// order, since editors differ in where they put it (`Foo.java — project`,
-/// `project — src/Foo.java`).
-fn file_extensions(title: Option<&str>, document: Option<&str>) -> Vec<String> {
+/// `file://` URL) settles it; otherwise one per part of the title (`file —
+/// project`), the part with the file first. Only a part's last extension
+/// counts, so `Node.js Notes.md` is Markdown.
+fn file_extensions(title: Option<&str>, document: Option<&str>, project_first: bool) -> Vec<String> {
     if let Some(ext) = document.and_then(|d| d.rsplit('/').next()).and_then(file_extension) {
         return vec![ext];
     }
-    title
+    let mut exts: Vec<String> = title
         .unwrap_or_default()
-        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '|' | '—' | '–' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '*' | '●' | '•'))
-        .filter_map(file_extension)
-        .collect()
+        .split(['—', '–', '|'])
+        .flat_map(|part| part.split(" - "))
+        .filter_map(|part| {
+            part.split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '*' | '●' | '•'))
+                .filter_map(file_extension)
+                .last()
+        })
+        .collect();
+    if project_first {
+        exts.reverse();
+    }
+    exts
+}
+
+/// Zed (also Preview/Nightly) titles its windows `project — file`; VS Code and
+/// Cursor put the file first.
+fn title_is_project_first(bundle_id: &str) -> bool {
+    bundle_id.starts_with("dev.zed.Zed")
 }
 
 /// Logs the first editor window without a readable title or document, then
@@ -490,7 +505,7 @@ pub async fn detect_target(
                 if title.is_none() && document.is_none() {
                     warn_editor_window_unreadable_once();
                 }
-                file_extensions(title.as_deref(), document.as_deref())
+                file_extensions(title.as_deref(), document.as_deref(), title_is_project_first(&f.bundle_id))
             }
             _ => Vec::new(),
         };
@@ -567,7 +582,7 @@ mod tests {
 
     #[test]
     fn the_file_type_comes_from_the_document_or_any_file_name_in_the_title() {
-        let title = |t: &str| file_extensions(Some(t), None);
+        let title = |t: &str| file_extensions(Some(t), None, false);
         for t in ["Foo.java — verba", "● Foo.java — verba", "verba — src/Foo.java", "Foo.java - verba - Visual Studio Code",
             "Foo.java (Working Tree) — verba", "My Foo.java — verba", "verba – Foo.java [main]", "Foo.JAVA"] {
             assert_eq!(title(t), ["java"], "{t}");
@@ -576,8 +591,17 @@ mod tests {
         for t in ["", "Welcome — verba", ".env — verba", "Release v1.2 — verba", "verba", "Makefile — verba", "wait... — x"] {
             assert!(title(t).is_empty(), "{t}");
         }
-        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///a%20b/Foo.java")), ["java"], "the document wins");
-        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///repo.git/verba")), ["md"], "a folder settles nothing");
+        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///a%20b/Foo.java"), false), ["java"], "the document wins");
+        assert_eq!(file_extensions(Some("Notes.md — x"), Some("file:///repo.git/verba"), false), ["md"], "a folder settles nothing");
+    }
+
+    #[test]
+    fn a_dotted_word_or_project_name_does_not_hide_the_file() {
+        assert_eq!(file_extensions(Some("Node.js Notes.md — verba"), None, false), ["md"], "a part's last extension");
+        assert_eq!(file_extensions(Some("next.js — README.md"), None, true), ["md", "js"], "the file before the project");
+        assert_eq!(file_extensions(Some("demo.java — Foo.ts ↗"), None, true), ["ts", "java"]);
+        assert!(title_is_project_first("dev.zed.Zed") && title_is_project_first("dev.zed.Zed-Preview"));
+        assert!(!title_is_project_first("com.microsoft.VSCode"));
     }
 
     #[test]

@@ -35,8 +35,8 @@ suite('templateSelection: selectTemplate', () => {
 		['an unknown extension before the file', editor('project', 'md'), 'Markdown'],
 		['a file type without a template', editor('ts'), ACTIVE],
 		['a typed file before a folder that looks like one', editor('ts', 'java'), ACTIVE],
-		// The price of that rule: `next.js — README.md` gets the fallback.
-		['a folder that looks like a typed file, before the file', editor('js', 'md'), ACTIVE],
+		// Rust sends the open file's extension first (Zed: `next.js — README.md`).
+		['a Markdown file in a folder that looks like a typed one', editor('md', 'js'), 'Markdown'],
 		['an editor without a file', editor(), ACTIVE],
 		['a plain terminal', { class: 'generic', bundleId: 'com.apple.Terminal' }, ACTIVE],
 		['an unknown app', { class: 'generic', bundleId: 'com.tinyspeck.slackmacgap' }, ACTIVE],
@@ -62,6 +62,13 @@ suite('templateSelection: selectTemplate', () => {
 		] as unknown as Template[];
 		assert.strictEqual(choose(editor('rs'), own), 'Rust');
 		assert.strictEqual(choose(editor('proto'), own), 'Proto');
+	});
+
+	test('extensions map to the same language as in VS Code', () => {
+		const own: Template[] = ['c', 'cpp', 'python'].map((id) => ({ name: id, prompt: 'p', fileTypes: [id] }));
+		for (const [ext, language] of [['c', 'c'], ['h', 'cpp'], ['hh', 'cpp'], ['hxx', 'cpp'], ['pyi', 'python']]) {
+			assert.strictEqual(choose(editor(ext), own), language, ext);
+		}
 	});
 
 	test('switched off: always the active template, agent panes included', () => {

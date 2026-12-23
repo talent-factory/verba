@@ -303,7 +303,7 @@
               }
             }
           },
-          "description": "Text expansions: abbreviations that are automatically expanded during post-processing. Define abbreviation/expansion pairs (e.g. 'mfg' → 'Mit freundlichen Grüssen'). Workspace-specific expansions can be added via '.verba-expansions.json'."
+          "description": "Text expansions: abbreviations that are automatically expanded during post-processing. Define abbreviation/expansion pairs (e.g. 'mfg' → 'Mit freundlichen Grüssen'). Workspace-specific expansions can be added via '.verba-expansions.json'. An abbreviation may have at most 64 characters, an expansion at most 500; entries that are longer or contain control or invisible characters are ignored. Line breaks become spaces."
         },
         "verba.language": {
           "type": "string",

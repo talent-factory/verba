@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { TranscriptionSettingsError } from './transcriptionService';
-import { Expansion, glossaryCapacity, mergeGlossary, parseGlossaryEntries, parseGlossaryFile, toGlossaryTerm, type GlossaryCapacity, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
+import { Expansion, glossaryCapacity, mergeGlossary, parseExpansions, parseGlossaryEntries, parseGlossaryFile, toGlossaryTerm, type GlossaryCapacity, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -35,15 +35,9 @@ export function cleanupFile(filePath: string): void {
 	}
 }
 
-/** Validates that a value is a well-formed Expansion with non-empty strings. */
-export function isValidExpansion(e: unknown): e is Expansion {
-	return typeof (e as any)?.abbreviation === 'string' && (e as any).abbreviation.trim() !== ''
-		&& typeof (e as any)?.expansion === 'string' && (e as any).expansion.trim() !== '';
-}
-
 /**
  * Merges two expansion lists, with overrides taking precedence over base
- * for same abbreviation (case-insensitive).
+ * for same abbreviation (case-insensitive: the user may say "MFG", "mfg" or "Mfg").
  */
 export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expansion[] {
 	const merged = new Map<string, Expansion>();
@@ -126,16 +120,22 @@ export function applyGlossarySelection(
 }
 
 /**
- * Parses and validates a JSON expansions file content.
- * Returns valid expansions, skip count, and an optional warning if the format was unexpected.
+ * Parses the content of a `.verba-expansions.json`: the usable expansions (core's
+ * `toSafeExpansion`, VERBA-94) and the number of dropped entries. Never throws:
+ * unusable content yields no expansions plus a `warning`, which never quotes the
+ * file (a `SyntaxError`'s own message does).
  */
 export function parseExpansionsFile(content: string): { valid: Expansion[]; skipped: number; warning?: string } {
-	const parsed = JSON.parse(content);
-	if (!Array.isArray(parsed)) {
-		return { valid: [], skipped: 0, warning: 'Expansions file must be a JSON array of {abbreviation, expansion} objects' };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(content);
+	} catch {
+		return { valid: [], skipped: 0, warning: '.verba-expansions.json: invalid JSON syntax' };
 	}
-	const valid = parsed.filter(isValidExpansion);
-	return { valid, skipped: parsed.length - valid.length };
+	if (!Array.isArray(parsed)) {
+		return { valid: [], skipped: 0, warning: '.verba-expansions.json must be a JSON array of {abbreviation, expansion} objects' };
+	}
+	return parseExpansions(parsed);
 }
 
 export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [

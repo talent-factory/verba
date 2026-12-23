@@ -5,8 +5,9 @@ import * as os from 'os';
 
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
-	applyGlossarySelection, glossaryPickItems, isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
+	applyGlossarySelection, glossaryPickItems,
+	mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary, parseExpansionsFile,
+	resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 import { TranscriptionSettingsError } from '../../transcriptionService';
@@ -138,56 +139,6 @@ suite('cleanupFile', () => {
 		fs.writeFileSync(filePath, 'data');
 		cleanupFile(filePath);
 		assert.doesNotThrow(() => cleanupFile(filePath));
-	});
-});
-
-suite('isValidExpansion', () => {
-	test('accepts valid expansion', () => {
-		assert.ok(isValidExpansion({ abbreviation: 'mfg', expansion: 'Mit freundlichen Gruessen' }));
-	});
-
-	test('rejects missing abbreviation', () => {
-		assert.ok(!isValidExpansion({ expansion: 'text' }));
-	});
-
-	test('rejects missing expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg' }));
-	});
-
-	test('rejects empty abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '', expansion: 'text' }));
-	});
-
-	test('rejects whitespace-only abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '   ', expansion: 'text' }));
-	});
-
-	test('rejects empty expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '' }));
-	});
-
-	test('rejects whitespace-only expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '   ' }));
-	});
-
-	test('rejects null', () => {
-		assert.ok(!isValidExpansion(null));
-	});
-
-	test('rejects undefined', () => {
-		assert.ok(!isValidExpansion(undefined));
-	});
-
-	test('rejects number', () => {
-		assert.ok(!isValidExpansion(42));
-	});
-
-	test('rejects string', () => {
-		assert.ok(!isValidExpansion('mfg'));
-	});
-
-	test('rejects object with numeric abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 123, expansion: 'text' }));
 	});
 });
 
@@ -333,8 +284,24 @@ suite('parseExpansionsFile', () => {
 		assert.ok(result.warning!.includes('array'), 'warning should mention array');
 	});
 
-	test('throws on invalid JSON', () => {
-		assert.throws(() => parseExpansionsFile('broken'), /Unexpected token/);
+	test('an unsafe workspace entry is skipped and does not hide the global one (VERBA-94)', () => {
+		const { valid, skipped } = parseExpansionsFile(JSON.stringify([
+			{ abbreviation: 'MFG', expansion: 'x'.repeat(501) },
+			{ abbreviation: 'vg', expansion: 'Viele\u2028Gruesse' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]));
+		assert.strictEqual(skipped, 2);
+		assert.deepStrictEqual(mergeExpansions([{ abbreviation: 'mfg', expansion: 'global' }], valid), [
+			{ abbreviation: 'mfg', expansion: 'global' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]);
+	});
+
+	test('invalid JSON: a warning that does not quote the file (VERBA-94)', () => {
+		const result = parseExpansionsFile('SECRET');
+		assert.deepStrictEqual(result.valid, []);
+		assert.match(result.warning ?? '', /invalid JSON/);
+		assert.ok(!result.warning!.includes('SECRET'));
 	});
 });
 

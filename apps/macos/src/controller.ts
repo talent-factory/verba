@@ -4,6 +4,7 @@ import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { t } from './i18n';
+import { protectsBeforeTemplate, restoreOuterWhitespace, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -207,7 +208,15 @@ export interface ControllerDeps {
 	 * `targetPid`: read nothing unless that app is still in front.
 	 */
 	projectGlossary?: { capture(targetPid?: number): Promise<string[] | null> };
-	/** Wait for hints and project glossary after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
+	/**
+	 * Selected text (VERBA-89): `capture` reads what is marked in the app the
+	 * user dictates into. Same lifecycle as {@link contextHints}; the text goes
+	 * to this dictation's cleanup only. `required`: the active template works
+	 * on the selection, so a cleanup that fails before the host has chosen the
+	 * template must not paste the raw transcript. Optional (tests).
+	 */
+	selection?: { capture(): Promise<SelectionCapture>; required(): boolean };
+	/** Wait for hints, project glossary and selection after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
 	contextHintsWaitMs?: number;
 	/**
 	 * API cost tracking (VERBA-51). `init` runs after `store.init()` (the
@@ -245,7 +254,7 @@ export interface PttRelease {
 }
 
 /** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
-export interface CleanupMeta {
+export interface CleanupMeta extends SelectionMeta {
 	templateName?: string;
 	/** Called by the host once it has chosen the template (VERBA-88), before the cleanup runs. */
 	onTemplate?: (name: string) => void;
@@ -373,6 +382,8 @@ export class DictationController {
 	private contextCapture: Promise<string[]> | null = null;
 	/** The running recording's project glossary (VERBA-87); never rejects. */
 	private glossaryCapture: Promise<string[] | null> | null = null;
+	/** The running recording's selected text (VERBA-89); never rejects. */
+	private selectionCapture: Promise<SelectionCapture> | null = null;
 	/** The running recording's template preview (VERBA-88); identity guards against a late one. */
 	private templatePreview: Promise<void> | null = null;
 	/** Warn about a failed history write once per session, not per dictation. */
@@ -631,12 +642,15 @@ export class DictationController {
 			// Runs next to the capture start, so it never delays it (VERBA-68).
 			const contextCapture = this.startSideCapture(this.deps.contextHints, [], 'context hints');
 			const glossaryCapture = this.startSideCapture(this.deps.projectGlossary, null, 'project glossary');
+			const selectionCapture = this.startSideCapture(this.deps.selection, UNREADABLE_SELECTION, 'selected text');
 			this.contextCapture = null;
 			this.glossaryCapture = null;
+			this.selectionCapture = null;
 			const templatePreview = this.startTemplatePreview();
 			await this.deps.invoke('start_capture');
 			this.contextCapture = contextCapture;
 			this.glossaryCapture = glossaryCapture;
+			this.selectionCapture = selectionCapture;
 			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
 			this.showTemplatePreview(templatePreview);
@@ -660,6 +674,7 @@ export class DictationController {
 		this.recordingSource = null;
 		this.contextCapture = null;
 		this.glossaryCapture = null;
+		this.selectionCapture = null;
 		this.templatePreview = null;
 		this.deps.setDictationActive?.(true);
 		this.deps.ui.setPhase(t('phase.idle'));
@@ -698,6 +713,8 @@ export class DictationController {
 		this.contextCapture = null;
 		const glossaryCapture = this.glossaryCapture;
 		this.glossaryCapture = null;
+		const selectionCapture = this.selectionCapture;
+		this.selectionCapture = null;
 		this.templatePreview = null;
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
@@ -750,10 +767,19 @@ export class DictationController {
 				);
 			}
 			// Together, so the two waits don't add up.
-			const [contextHints, glossary] = await Promise.all([
+			const [contextHints, glossary, selection] = await Promise.all([
 				this.takeSideCapture(contextCapture, [], 'context hints'),
 				this.takeSideCapture(glossaryCapture, null, 'project glossary'),
+				this.takeSideCapture(selectionCapture, UNREADABLE_SELECTION, 'selected text'),
 			]);
+			if (this.deps.selection) {
+				cleanupMeta.selection = selection;
+				const required = this.deps.selection.required();
+				// Until the host has chosen the template (`applySelectionRules`).
+				cleanupMeta.protectSelection = protectsBeforeTemplate(selection, required);
+				// A template that needs the selection fails with this reason itself.
+				if (selection.kind === 'too-long' && !required) { this.deps.notifier.warn(t('notify.selectionTooLong')); }
+			}
 			let transcription: { text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean };
 			try {
 				transcription = await this.withTranscribeTimeout((signal) =>
@@ -772,6 +798,13 @@ export class DictationController {
 			this.setState('processing');
 			let text = transcript;
 			let cleanupStatus: CleanupStatus = 'cleaned';
+			/** The raw transcript must not replace the selected text (VERBA-89): shown, not pasted. */
+			let keepSelection = false;
+			const cleanupFailed = (status: CleanupStatus, reason: string, rawFallbackText: string): void => {
+				cleanupStatus = status;
+				keepSelection = cleanupMeta.protectSelection === true;
+				this.deps.notifier.warn(keepSelection ? t('notify.selectionKept', { error: reason }) : rawFallbackText);
+			};
 			const recordAs = (delivery: HistoryDelivery): void => {
 				historyEntry = {
 					createdAt: Date.now(),
@@ -799,8 +832,7 @@ export class DictationController {
 					);
 				} catch (err) {
 					cleanupKeyReady = false;
-					cleanupStatus = 'skipped';
-					this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
+					cleanupFailed('skipped', errText(err), t('notify.cleanupSkipped', { error: errText(err) }));
 				}
 			}
 			if (cleanupKeyReady) {
@@ -813,7 +845,11 @@ export class DictationController {
 					text = await this.withCleanupTimeout((signal) =>
 						this.deps.cleanup.process(
 							transcript,
-							{ ...cleanupLanguageContext(transcription), ...(glossary && { glossary }) },
+							{
+								...cleanupLanguageContext(transcription),
+								...(glossary && { glossary }),
+								...(selection.kind === 'text' && { selectedText: selection.text }),
+							},
 							signal, cleanupMeta, progress.report,
 						)
 					);
@@ -825,7 +861,6 @@ export class DictationController {
 								: HUD_MESSAGES.localCleanup;
 					}
 				} catch (err) {
-					cleanupStatus = 'raw-fallback';
 					// Cleanup is refinement, not a gate: a cancelled key prompt, an
 					// API failure, or a timeout must never cost the user their dictation.
 					if (err instanceof CleanupTimeoutError) {
@@ -833,9 +868,14 @@ export class DictationController {
 						// benign cancelled key prompt — surface it distinctly so a
 						// degraded service is noticeable rather than looking like a skip.
 						// The local model (selected, or Claude's offline fallback) is not Claude.
-						this.deps.notifier.warn(t(cleanupMeta.cleanedBy === 'local' ? 'notify.cleanupTimeoutLocal' : 'notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }));
+						const local = cleanupMeta.cleanedBy === 'local';
+						cleanupFailed(
+							'raw-fallback',
+							t(local ? 'error.cleanupTimeoutLocal' : 'error.cleanupTimeout'),
+							t(local ? 'notify.cleanupTimeoutLocal' : 'notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }),
+						);
 					} else {
-						this.deps.notifier.warn(t('notify.cleanupSkipped', { error: errText(err) }));
+						cleanupFailed('raw-fallback', errText(err), t('notify.cleanupSkipped', { error: errText(err) }));
 					}
 				} finally {
 					progress.stop();
@@ -855,9 +895,22 @@ export class DictationController {
 				this.deps.ui.setPhase(t('phase.idle'));
 				return;
 			}
+			if (keepSelection) {
+				this.pendingHudMessage = HUD_MESSAGES.selectionKept;
+				recordAs('shown');
+				await this.deps.ui.showTranscript(text);
+				this.deps.ui.setPhase(t('phase.idle'));
+				return;
+			}
 
 			try {
-				const outcome = await deliver(text, this.intent, this.deps.delivery);
+				// Read again only when there is whitespace to give back (VERBA-89).
+				const padded = cleanupStatus === 'cleaned' && cleanupMeta.transformsSelection
+					&& selection.kind === 'text' && selection.text !== selection.text.trim();
+				const now = padded
+					? await this.takeSideCapture(this.startSideCapture(this.deps.selection, UNREADABLE_SELECTION, 'selected text'), UNREADABLE_SELECTION, 'selected text')
+					: UNREADABLE_SELECTION;
+				const outcome = await deliver(restoreOuterWhitespace(text, selection, now), this.intent, this.deps.delivery);
 				// Secure Input often means a password field: never keep that text.
 				if (outcome !== 'secure-input') {
 					recordAs(

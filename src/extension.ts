@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, generateGlossaryCandidates, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, generateGlossaryCandidates, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -22,8 +22,8 @@ import { workspaceScanHost } from './glossaryScanHost';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	applyGlossarySelection, cleanupFile, glossaryPickItems, isValidExpansion, resolveTranscriptionSetup, resolveWorkspaceGlossary,
-	isSameInsertTarget, transcribeWithRetry,
+	applyGlossarySelection, cleanupFile, glossaryPickItems, resolveTranscriptionSetup, resolveWorkspaceGlossary,
+	isSameInsertTarget, transcribeWithRetry, mergeExpansions, parseExpansionsFile,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -122,6 +122,12 @@ export function activate(context: vscode.ExtensionContext) {
 		statusBar.setRetrying(attempt, maxAttempts);
 	};
 	const costTracker = new CostTracker(context.globalState, notifier);
+	/** Records the last Claude call once; also after a rejected answer, which is billed all the same. */
+	const trackCleanupUsage = (): void => {
+		const usage = cleanupService.lastUsage;
+		cleanupService.lastUsage = undefined;
+		if (usage) { costTracker.trackClaudeUsage(usage.inputTokens, usage.outputTokens); }
+	};
 	const maxHistoryEntries = vscode.workspace.getConfiguration('verba').get<number>('history.maxEntries', 500);
 	const historyManager = new HistoryManager(context.globalState, maxHistoryEntries, notifier);
 	let selectedTemplate: Template | undefined;
@@ -133,6 +139,8 @@ export function activate(context: vscode.ExtensionContext) {
 	let continuousRecorder: ContinuousRecorder | null = null;
 	let continuousSegmentQueue: Promise<void> = Promise.resolve();
 	let continuousSegmentsInserted = 0;
+	/** Raw segments of the session not inserted because text was selected (VERBA-89). */
+	let continuousHeldSegments: string[] = [];
 	let continuousAbortController: AbortController | null = null;
 	let continuousStopInProgress = false;
 
@@ -216,37 +224,34 @@ export function activate(context: vscode.ExtensionContext) {
 	applyGlossary();
 
 	function loadExpansions(): Expansion[] {
+		const warnSkipped = (skipped: number, source: string): void => {
+			if (skipped === 0) { return; }
+			const message = skippedExpansionsWarning(skipped, source);
+			console.warn(`[Verba] ${message}`);
+			vscode.window.showWarningMessage(`Verba: ${message}`);
+		};
+
 		const globalExpansions = resolvedVerbaConfig().expansions;
+		// The resolved config only holds the usable entries; count the others for the user.
+		warnSkipped(parseExpansions(vscode.workspace.getConfiguration('verba').get('expansions')).skipped, 'verba.expansions');
 
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		let workspaceExpansions: Expansion[] = [];
 		if (workspaceRoot) {
 			const expansionsPath = path.join(workspaceRoot, '.verba-expansions.json');
 			try {
-				const content = fs.readFileSync(expansionsPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					workspaceExpansions = parsed.filter(isValidExpansion);
-					const skippedWs = parsed.length - workspaceExpansions.length;
-					if (skippedWs > 0) {
-						console.warn(`[Verba] Skipped ${skippedWs} invalid entries in .verba-expansions.json`);
-						vscode.window.showWarningMessage(
-							`Verba: ${skippedWs} expansion(s) in .verba-expansions.json were skipped (each entry must have non-empty "abbreviation" and "expansion" strings).`
-						);
-					}
-				} else {
-					console.warn('[Verba] .verba-expansions.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-expansions.json must be a JSON array of {abbreviation, expansion} objects. Workspace expansions ignored.'
-					);
+				const { valid, skipped, warning } = parseExpansionsFile(fs.readFileSync(expansionsPath, 'utf-8'));
+				workspaceExpansions = valid;
+				if (warning) {
+					console.warn(`[Verba] ${warning}, ignoring`);
+					vscode.window.showWarningMessage(`Verba: ${warning}. Workspace expansions ignored.`);
 				}
+				warnSkipped(skipped, '.verba-expansions.json');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
+					const detail = err instanceof Error ? err.message : String(err);
 					console.warn('[Verba] Failed to read .verba-expansions.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-expansions.json (${detail}). Workspace expansions will not be applied.`
@@ -255,14 +260,9 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// Merge: workspace expansions override global ones with the same abbreviation.
-		// Abbreviations are lowercased for case-insensitive matching (the user may say "MFG", "mfg", or "Mfg").
-		const merged = new Map<string, Expansion>();
-		for (const e of [...globalExpansions, ...workspaceExpansions]) {
-			const key = e.abbreviation.toLowerCase();
-			merged.set(key, { abbreviation: key, expansion: e.expansion });
-		}
-		return [...merged.values()];
+		// Workspace expansions override global ones with the same abbreviation. Both lists
+		// are already filtered, so an unusable workspace entry never hides a global one.
+		return mergeExpansions(globalExpansions, workspaceExpansions);
 	}
 
 	function applyExpansions(): void {
@@ -499,24 +499,26 @@ export function activate(context: vscode.ExtensionContext) {
 						(charCount) => statusBar.setProcessing(charCount),
 						abortController.signal,
 					);
-					if (cleanupService.lastUsage) {
-						costTracker.trackClaudeUsage(
-							cleanupService.lastUsage.inputTokens,
-							cleanupService.lastUsage.outputTokens,
-						);
-						cleanupService.lastUsage = undefined; // Consume to prevent double-counting
-					}
 				} catch (err: unknown) {
 					if (err instanceof Error && err.name === 'AbortError') {
 						statusBar.setIdle(template?.name);
 						vscode.window.showInformationMessage('Verba: Dictation cancelled.');
 						return;
 					}
+					if (selectedText) {
+						// Not inserted over the selection, but not lost either (VERBA-89).
+						addToHistory(rawTranscript, rawTranscript, template?.name, toTerminal ? 'terminal' : 'editor', targetAtStop.document?.languageId);
+						await vscode.env.clipboard.writeText(rawTranscript);
+						const message = err instanceof Error ? err.message : String(err);
+						throw new Error(`${message} Your raw transcript is on the clipboard.`, { cause: err });
+					}
 					throw err;
 				} finally {
 					processingAbortController = null;
+					trackCleanupUsage();
 				}
-				console.log(`[Verba] Final text (${transcript.length} chars): ${transcript.substring(0, 200)}`);
+				// With a selection the answer may repeat its text: length only (VERBA-89).
+				console.log(`[Verba] Final text (${transcript.length} chars)${selectedText ? '' : `: ${transcript.substring(0, 200)}`}`);
 
 				const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 
@@ -1426,6 +1428,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const continuousLanguage = applyLanguageSetting(); // returns validated language
 			continuousRecorder.setLanguage(continuousLanguage);
 			continuousSegmentsInserted = 0;
+			continuousHeldSegments = [];
 			continuousSegmentQueue = Promise.resolve();
 
 			// Continuous dictation targets the editor
@@ -1458,13 +1461,6 @@ export function activate(context: vscode.ExtensionContext) {
 								(_charCount) => statusBar.setRecordingContinuous(continuousSegmentsInserted, true),
 								abortController.signal,
 							);
-							if (cleanupService.lastUsage) {
-								costTracker.trackClaudeUsage(
-									cleanupService.lastUsage.inputTokens,
-									cleanupService.lastUsage.outputTokens,
-								);
-								cleanupService.lastUsage = undefined;
-							}
 						} catch (err: unknown) {
 							if (err instanceof Error && (
 								err.name === 'AbortError'
@@ -1478,18 +1474,31 @@ export function activate(context: vscode.ExtensionContext) {
 							const httpStatus = err instanceof Error ? (err as any).status : undefined;
 							console.error('[Verba] Claude cleanup failed for segment:', err);
 
+							// Over a selection the spoken text may be an instruction: never
+							// insert it there (VERBA-89). Asked now, since an earlier segment
+							// has usually replaced the text selected at the start.
+							const overSelection = vscode.window.activeTextEditor?.selections.some(sel => !sel.isEmpty) ?? false;
+							const outcome = overSelection ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
 							if (httpStatus === 401 || httpStatus === 403) {
 								vscode.window.showErrorMessage(
-									'Verba: Claude API key invalid or expired. Raw transcript inserted. Fix via "Verba: Manage API Keys".'
+									`Verba: Claude API key invalid or expired. ${outcome} Fix via "Verba: Manage API Keys".`
 								);
 							} else {
 								vscode.window.showWarningMessage(
-									`Verba: Post-processing failed for segment. Raw transcript inserted. (${message})`
+									`Verba: Post-processing failed for segment. ${outcome} (${message})`
 								);
+							}
+							if (overSelection) {
+								continuousHeldSegments.push(rawTranscript);
+								await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
+								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', vscode.window.activeTextEditor?.document.languageId);
+								statusBar.setRecordingContinuous(continuousSegmentsInserted);
+								return;
 							}
 							transcript = rawTranscript;
 						} finally {
 							continuousAbortController = null;
+							trackCleanupUsage();
 						}
 
 						// Prepend separator between segments (space or newline)

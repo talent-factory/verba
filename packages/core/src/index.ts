@@ -17,4 +17,5 @@ export * from './config';
 export * from './configObject';
 export * from './glossary';
 export * from './glossaryGenerator';
+export * from './expansions';
 export * from './costs';

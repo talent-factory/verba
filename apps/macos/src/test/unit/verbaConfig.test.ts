@@ -202,6 +202,17 @@ suite('templates', () => {
 	});
 });
 
+suite('loadConfig onSkippedExpansions (VERBA-94)', () => {
+	test('reports the number of dropped expansions, also 0', async () => {
+		const onSkipped = sinon.stub();
+		const load = (expansions: unknown) => loadConfig(sinon.stub().resolves(JSON.stringify({ expansions })), undefined, undefined, onSkipped);
+		const cfg = await load([{ abbreviation: 'mfg', expansion: 'ok' }, { abbreviation: 'agb', expansion: 'x'.repeat(501) }]);
+		await load([{ abbreviation: 'mfg', expansion: 'ok' }]);
+		assert.deepStrictEqual(cfg.expansions, [{ abbreviation: 'mfg', expansion: 'ok' }]);
+		assert.deepStrictEqual(onSkipped.args, [[1], [0]]);
+	});
+});
+
 suite('loadConfig onMalformed', () => {
 	test('fires the callback when the file content is not valid JSON', async () => {
 		const onMalformed = sinon.stub();

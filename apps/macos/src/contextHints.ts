@@ -1,3 +1,5 @@
+import { resolveOptIn } from './config/optIn';
+
 /**
  * Context hints (VERBA-68): identifiers from the focused editor/terminal
  * window and, in a herdr agent pane, from the pane's repo, collected natively
@@ -18,24 +20,7 @@ export const MAX_CONTEXT_TERMS = 40;
  * `transcription` that is not an object.
  */
 export function resolveContextHintsEnabled(config: Record<string, unknown>): boolean {
-	const warnOff = (why: string): false => {
-		console.warn(`[Verba] ${why}; context hints off`);
-		return false;
-	};
-	if ('transcription.contextHints' in config) {
-		return warnOff('`"transcription.contextHints"` must be nested as `transcription: { contextHints }`');
-	}
-	const transcription = config.transcription;
-	if (transcription === undefined) { return false; }
-	if (!transcription || typeof transcription !== 'object' || Array.isArray(transcription)) {
-		return warnOff('`transcription` is not an object');
-	}
-	const raw = (transcription as Record<string, unknown>).contextHints;
-	if (raw === undefined) { return false; }
-	if (typeof raw !== 'boolean') {
-		return warnOff('`transcription.contextHints` is not true/false');
-	}
-	return raw;
+	return resolveOptIn(config, 'transcription', 'contextHints', 'context hints');
 }
 
 /**

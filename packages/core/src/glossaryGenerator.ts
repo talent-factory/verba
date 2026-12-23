@@ -420,7 +420,6 @@ export async function generateGlossaryCandidates(
 	limits: GlossaryScanLimits = GLOSSARY_SCAN_LIMITS,
 	now: () => number = Date.now,
 ): Promise<GlossaryScanResult> {
-	const deadline = now() + limits.maxDurationMs;
 	let skippedFiles = 0;
 	const read = async (file: string): Promise<string | undefined> => {
 		try {
@@ -451,8 +450,12 @@ export async function generateGlossaryCandidates(
 	const listing = await host.listFiles();
 	const files = [...new Set(listing.files)].filter(isGlossarySourceFile).sort();
 	let truncated = listing.truncated || files.length > limits.maxFiles;
-	const sources: string[] = [];
-	const sourceFiles = new Map<string, number>();
+	// Listing has its own bounds in the host; a slow one must not use up the time for reading.
+	const deadline = now() + limits.maxDurationMs;
+	const declared = new Set<string>();
+	/** Number of files each word occurs in, counted while reading: a scan cut short still ranks by use. */
+	const filesWithWord = new Map<string, number>();
+	let readFiles = 0;
 	let chars = 0;
 	for (const file of files.slice(0, limits.maxFiles)) {
 		if (now() > deadline || chars > limits.maxTotalChars) {
@@ -464,22 +467,16 @@ export async function generateGlossaryCandidates(
 		chars += content.length;
 		const language = file.slice(file.lastIndexOf('.') + 1);
 		const source = withoutInlineTests(content, language);
-		sources.push(source);
+		readFiles++;
 		for (const name of filterTerms(parseSymbols(source, language), existingTerms)) {
 			// All lower case is an ordinary word (`fn open`), often from a comment ("type into").
-			if (!/^[a-z]+$/.test(name)) { sourceFiles.set(name, 0); }
-		}
-	}
-	for (const source of sources) {
-		if (now() > deadline) {
-			truncated = true;
-			break;
+			if (!/^[a-z]+$/.test(name)) { declared.add(name); }
 		}
 		for (const word of new Set(source.match(/\w+/g))) {
-			const count = sourceFiles.get(word);
-			if (count !== undefined) { sourceFiles.set(word, count + 1); }
+			filesWithWord.set(word, (filesWithWord.get(word) ?? 0) + 1);
 		}
 	}
+	const sourceFiles = new Map([...declared].map(name => [name, filesWithWord.get(name) ?? 0]));
 
 	const ranked = rank({
 		sourceFiles,
@@ -495,7 +492,7 @@ export async function generateGlossaryCandidates(
 		return !known.has(key) && !!known.add(key);
 	});
 	if (skippedFiles > 0 || truncated) {
-		console.warn(`[Verba] Glossary scan: ${sources.length} of ${files.length} source files read, ${skippedFiles} files skipped${truncated ? ', stopped at a scan limit' : ''}`);
+		console.warn(`[Verba] Glossary scan: ${readFiles} of ${files.length} source files read, ${skippedFiles} files skipped${truncated ? ', stopped at a scan limit' : ''}`);
 	}
 	return { candidates: candidates.slice(0, MAX_CANDIDATES), skippedFiles, truncated };
 }

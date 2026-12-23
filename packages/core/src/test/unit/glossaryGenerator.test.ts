@@ -471,6 +471,29 @@ suite('generateGlossaryCandidates (VERBA-96)', () => {
 		assert.strictEqual(await run({}, () => (t += 600)), true);
 		assert.strictEqual((await generateGlossaryCandidates(repo(files, true), [])).truncated, true);
 	});
+
+	test('a scan cut by the time limit still ranks by use; listing the files costs none of that time', async () => {
+		let t = 0;
+		const sources = {
+			'a.ts': 'class AaaRare {}\nuse(ZzzCommon);',
+			'b.ts': 'class ZzzCommon {}',
+			'c.ts': 'use(ZzzCommon);',
+			'd.ts': 'class NeverRead {}',
+		};
+		const base = repo(sources);
+		const host = {
+			listFiles: async () => { t += 60_000; return base.listFiles(); },
+			readFile: async (file: string, max: number) => {
+				const content = await base.readFile(file, max);
+				t += 400; // the limit passes while c.ts is read
+				return content;
+			},
+		};
+		const limits = { maxFiles: 100, maxFileBytes: 1000, maxTotalChars: 1000, maxDurationMs: 1000 };
+		const result = await generateGlossaryCandidates(host, [], limits, () => t);
+		assert.strictEqual(result.truncated, true);
+		assert.deepStrictEqual(result.candidates, ['ZzzCommon', 'AaaRare']);
+	});
 });
 
 suite('glossaryCapacity (VERBA-96)', () => {

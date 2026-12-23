@@ -117,6 +117,23 @@ suite('createServer', () => {
 		assert.strictEqual(r.json.cleaned, true);
 	});
 
+	test('verba_transcribe passes on the keyterm warning; the terms are "merged" of verba_get_glossary (VERBA-84)', async () => {
+		let passed: string[] | undefined;
+		const createTranscriber = (): Transcriber => ({
+			name: 'truncating',
+			setLanguage() {},
+			async transcribe(_file, glossary) { passed = glossary; return { text: 'raw', keytermTruncation: { sent: 1, total: 3 } }; },
+		});
+		const files = { '/proj/.verba-glossary.json': '["Project", {"term": "Pin", "important": true}]' };
+		const client = await connect(createServer(deps({ createTranscriber }, { glossary: ['Global'] }, files)));
+
+		const r = await callTool(client, TOOL_NAMES.transcribe, { path: '/a.wav', projectRoot: '/proj' });
+		const glossary = await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/proj' });
+
+		assert.match(r.json.warnings.join(), /only the first 1 of 3 glossary terms/);
+		assert.deepStrictEqual(passed, glossary.json.merged);
+	});
+
 	test('parallel transcribe calls keep their own language and glossary', async () => {
 		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 		// Stubs that, like core, read their settings only after an await.

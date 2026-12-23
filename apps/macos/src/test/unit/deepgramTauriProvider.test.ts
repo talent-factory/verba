@@ -140,6 +140,14 @@ suite('DeepgramTauriProvider', () => {
 		assert.ok(fallbackKeyterms(primary).length < primary.length);
 	});
 
+	test('reports how many terms were sent, from the native reply (VERBA-84)', async () => {
+		invoke.onFirstCall().resolves({ text: 'hi', keytermsSent: 30 });
+		invoke.onSecondCall().resolves({ text: 'hi', keytermsSent: 2 });
+
+		assert.deepStrictEqual((await provider.transcribe('/tmp/rec.wav', glossary)).keytermTruncation, { sent: 30, total: 80 });
+		assert.ok(!('keytermTruncation' in await provider.transcribe('/tmp/rec.wav', ['alpha', 'beta'])));
+	});
+
 	test('sends more terms with a fixed language than with multi (VERBA-83)', async () => {
 		invoke.resolves({ text: 'hi' });
 

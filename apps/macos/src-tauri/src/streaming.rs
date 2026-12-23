@@ -575,6 +575,16 @@ impl Drop for Reservation {
     }
 }
 
+/// Reply of `continuous_start`.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Started {
+    session_id: u64,
+    /// Keyterms of the accepted handshake (VERBA-84): fewer than passed after
+    /// the keyterm fallback (VERBA-82).
+    keyterms_sent: usize,
+}
+
 /// Starts a continuous session; resolves with its id once the microphone
 /// records and Deepgram accepted the connection. `keyterms` are glossary terms
 /// already truncated by the frontend (as for `deepgram_transcribe`); if
@@ -588,7 +598,7 @@ pub async fn continuous_start(
     keyterms: Vec<String>,
     fallback_keyterms: Option<Vec<String>>,
     language: String,
-) -> Result<u64, String> {
+) -> Result<Started, String> {
     // Reserve the microphone under the single-shot capture lock (see `session_running`).
     let mut reservation = {
         let capture = app.state::<CaptureState>();
@@ -610,8 +620,8 @@ pub async fn continuous_start(
     let auth = HeaderValue::from_str(&format!("Token {api_key}"))
         .map_err(|_| "invalid Deepgram API key".to_string())?;
     let fallback_keyterms = fallback_keyterms.filter(|f| f.len() < keyterms.len());
-    let ws = match connect(&language, &keyterms, sample_rate, &auth).await? {
-        Ok(ws) => ws,
+    let (ws, keyterms_sent) = match connect(&language, &keyterms, sample_rate, &auth).await? {
+        Ok(ws) => (ws, keyterms.len()),
         Err(e) if is_keyterm_limit_refusal(&e) && fallback_keyterms.is_some() => {
             let fallback = fallback_keyterms.unwrap_or_default();
             eprintln!(
@@ -620,9 +630,10 @@ pub async fn continuous_start(
                 refusal_reason(&e),
                 fallback.len()
             );
-            connect(&language, &fallback, sample_rate, &auth)
+            let ws = connect(&language, &fallback, sample_rate, &auth)
                 .await?
-                .map_err(|e| connect_error_message(&e))?
+                .map_err(|e| connect_error_message(&e))?;
+            (ws, fallback.len())
         }
         Err(e) => return Err(connect_error_message(&e)),
     };
@@ -676,7 +687,7 @@ pub async fn continuous_start(
         .await;
         end_session(&task_app, id, summary);
     });
-    Ok(id)
+    Ok(Started { session_id: id, keyterms_sent })
 }
 
 /// Ends the session and inserts what was said (bounded).
@@ -1344,6 +1355,12 @@ mod tests {
             builder = builder.header("dg-error", h);
         }
         WsError::Http(Box::new(builder.body(body.map(|b| b.as_bytes().to_vec())).unwrap()))
+    }
+
+    #[test]
+    fn the_start_reply_is_serialized_for_the_frontend() {
+        let started = Started { session_id: 7, keyterms_sent: 30 };
+        assert_eq!(serde_json::to_value(&started).unwrap(), serde_json::json!({ "sessionId": 7, "keytermsSent": 30 }));
     }
 
     #[test]

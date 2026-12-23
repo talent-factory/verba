@@ -3,6 +3,7 @@ import {
 	CleanupService,
 	cleanupProviderKind,
 	NoSpeechError,
+	type KeytermTruncation,
 	type ResolvedConfig,
 	type Template,
 	isLanguageCode,
@@ -136,6 +137,15 @@ export function resolveTemplate(config: ResolvedConfig, name?: string): Template
 }
 
 /**
+ * Tells the agent which glossary terms Deepgram did not get (VERBA-84), by
+ * position: the terms themselves can be looked up with `verba_get_glossary`.
+ */
+function keytermWarning({ sent, total }: KeytermTruncation): string {
+	return `Deepgram's keyterm limit: only the first ${sent} of ${total} glossary terms were sent for the transcription; `
+		+ `the other ${total - sent} may be misspelled in rawTranscript. The order is that of "merged" in verba_get_glossary (same projectRoot): important terms first.`;
+}
+
+/**
  * Transcribes one audio file with Deepgram and cleans it up with the template.
  * A failed or timed-out cleanup is not fatal: the raw transcript comes back with
  * a warning, because the transcription has already been paid for.
@@ -172,6 +182,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	let raw: string;
 	let detectedLanguage: string | undefined;
 	let languageContext: ReturnType<typeof cleanupLanguageContext>;
+	const warnings: string[] = [];
 	const timeoutMs = deps.transcribeTimeoutMs ?? transcribeTimeoutFor(await fileSize(req.file));
 	try {
 		const result = await withTimeout(
@@ -182,6 +193,9 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 		raw = result.text;
 		detectedLanguage = result.detectedLanguage;
 		languageContext = cleanupLanguageContext(result);
+		if (result.keytermTruncation) {
+			warnings.push(keytermWarning(result.keytermTruncation));
+		}
 	} catch (err) {
 		if (err instanceof NoSpeechError) {
 			throw new Error('no speech detected in the audio file');
@@ -190,7 +204,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	}
 
 	if (!template) {
-		return { text: raw, rawTranscript: raw, cleaned: false, detectedLanguage, warnings: [] };
+		return { text: raw, rawTranscript: raw, cleaned: false, detectedLanguage, warnings };
 	}
 	if (cleanupSkipped) {
 		return {
@@ -199,7 +213,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 			cleaned: false,
 			template: template.name,
 			detectedLanguage,
-			warnings: [`cleanup skipped, returning the raw transcript: ${cleanupSkipped}`],
+			warnings: [...warnings, `cleanup skipped, returning the raw transcript: ${cleanupSkipped}`],
 		};
 	}
 	if (anthropicMissing) {
@@ -209,7 +223,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 			cleaned: false,
 			template: template.name,
 			detectedLanguage,
-			warnings: [`cleanup skipped, returning the raw transcript: ${missingKeyMessage('anthropic')}`],
+			warnings: [...warnings, `cleanup skipped, returning the raw transcript: ${missingKeyMessage('anthropic')}`],
 		};
 	}
 
@@ -236,7 +250,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 			'cleanup timed out',
 			controller,
 		);
-		return { text: cleaned, rawTranscript: raw, cleaned: true, template: template.name, detectedLanguage, warnings: [] };
+		return { text: cleaned, rawTranscript: raw, cleaned: true, template: template.name, detectedLanguage, warnings };
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
 		return {
@@ -245,7 +259,7 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 			cleaned: false,
 			template: template.name,
 			detectedLanguage,
-			warnings: [`cleanup failed, returning the raw transcript: ${detail}`],
+			warnings: [...warnings, `cleanup failed, returning the raw transcript: ${detail}`],
 		};
 	}
 }

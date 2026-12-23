@@ -1,10 +1,14 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as child_process from 'child_process';
 
 import { TranscriptionService } from '../../transcriptionService';
-import { MAX_WHISPER_PROMPT_CHARS } from '../../localWhisperProvider';
+import {
+	MAX_WHISPER_PROMPT_CHARS, LocalWhisperProvider, findWhisperCli, getWhisperInstallHint,
+} from '../../localWhisperProvider';
 
 // Fake SecretStorage matching vscode.SecretStorage interface
 function createFakeSecretStorage(): {
@@ -369,11 +373,16 @@ suite('TranscriptionService', () => {
 
 	suite('local transcription (whisper.cpp)', () => {
 		let spawnStub: sinon.SinonStub;
-		let spawnSyncStub: sinon.SinonStub;
+		let findBinaryStub: sinon.SinonStub;
 		let existsSyncStub: sinon.SinonStub;
+		let originalPlatform: PropertyDescriptor;
+
+		function setPlatform(value: NodeJS.Platform): void {
+			Object.defineProperty(process, 'platform', { value, configurable: true });
+		}
 
 		/** Creates a fake child process that emits stdout/stderr and exits with the given code. */
-		function fakeSpawn(stdout: string, stderr: string, exitCode: number | null, error?: Error) {
+		function fakeSpawn(stdout: string, stderr: string, exitCode: number | null, error?: Error, signal: string | null = null) {
 			const { EventEmitter } = require('events');
 
 			const proc = new EventEmitter();
@@ -390,7 +399,7 @@ suite('TranscriptionService', () => {
 					if (error) {
 						proc.emit('error', error);
 					} else {
-						proc.emit('close', exitCode);
+						proc.emit('close', exitCode, signal);
 					}
 				});
 			});
@@ -402,8 +411,14 @@ suite('TranscriptionService', () => {
 			service.setProvider('local');
 			service.setModelPath('/models/ggml-base.bin');
 			spawnStub = sinon.stub(child_process, 'spawn');
-			spawnSyncStub = sinon.stub(child_process, 'spawnSync');
+			findBinaryStub = sinon.stub((service as any).localProvider, 'findWhisperCpp').returns('/usr/bin/whisper-cli');
 			existsSyncStub = sinon.stub(fs, 'existsSync');
+			originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+			setPlatform('linux');
+		});
+
+		teardown(() => {
+			Object.defineProperty(process, 'platform', originalPlatform);
 		});
 
 		test('calls whisper-cli with correct arguments', async () => {
@@ -416,7 +431,7 @@ suite('TranscriptionService', () => {
 			assert.strictEqual(result.detectedLanguage, undefined, 'local provider should not detect language');
 			assert.ok(spawnStub.calledOnce);
 			const [binary, args] = spawnStub.firstCall.args;
-			assert.ok(typeof binary === 'string');
+			assert.strictEqual(binary, '/usr/bin/whisper-cli', 'must spawn the resolved path, not a bare name');
 			assert.ok(args.includes('-m'));
 			assert.ok(args.includes('/models/ggml-base.bin'));
 			assert.ok(args.includes('-f'));
@@ -474,21 +489,68 @@ suite('TranscriptionService', () => {
 		});
 
 		test('throws when whisper-cli binary is not found', async () => {
-			existsSyncStub.returns(false);
-			spawnSyncStub.returns({ status: 1, stdout: '', stderr: '', error: undefined, pid: 0, output: [], signal: null });
+			findBinaryStub.returns(null);
+
+			for (const platform of ['darwin', 'linux', 'win32'] as const) {
+				setPlatform(platform);
+				await assert.rejects(
+					() => service.process('/tmp/test.wav'),
+					(err: Error) => err.message === `whisper-cli not found. ${getWhisperInstallHint(platform)}`,
+				);
+			}
+			assert.match(getWhisperInstallHint('darwin'), /brew install whisper-cpp/);
+			assert.match(getWhisperInstallHint('win32'), /scoop install whisper-cpp/);
+			assert.doesNotMatch(getWhisperInstallHint('linux'), /brew|scoop/);
+		});
+
+		test('names the setting when the configured whisper-cli path is unusable', async () => {
+			findBinaryStub.returns(null);
+			service.setWhisperPath('/nope/whisper-cli');
 
 			await assert.rejects(
 				() => service.process('/tmp/test.wav'),
-				/whisper-cli not found/
+				/verba\.transcription\.whisperPath.*\/nope\/whisper-cli/
 			);
 		});
 
+		test('on Windows runs in the model directory and passes only the file name', async () => {
+			setPlatform('win32');
+			service.setModelPath('C:\\Users\\Jürg\\models\\ggml-base.bin');
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('Hallo', '', 0));
+
+			await service.process('C:\\tmp\\test.wav', ['Überweisung', 'Kubernetes']);
+
+			const [, args, options] = spawnStub.firstCall.args;
+			assert.strictEqual(args[args.indexOf('-m') + 1], 'ggml-base.bin');
+			assert.strictEqual(args[args.indexOf('-f') + 1], 'C:\\tmp\\test.wav');
+			assert.strictEqual(options.cwd, 'C:\\Users\\Jürg\\models');
+			assert.strictEqual(options.windowsHide, true);
+			assert.strictEqual(args[args.indexOf('--prompt') + 1], 'Kubernetes', 'non-ASCII terms would arrive garbled');
+		});
+
+		test('keeps non-ASCII glossary terms and the full model path on Linux', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('Hallo', '', 0));
+
+			await service.process('/tmp/test.wav', ['Überweisung', 'Kubernetes']);
+
+			const [, args, options] = spawnStub.firstCall.args;
+			assert.strictEqual(args[args.indexOf('-m') + 1], '/models/ggml-base.bin');
+			assert.strictEqual(options.cwd, undefined);
+			assert.strictEqual(args[args.indexOf('--prompt') + 1], 'Überweisung, Kubernetes');
+		});
+
+		test('explains a missing DLL on Windows', async () => {
+			setPlatform('win32');
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('', '', 0xC0000135));
+
+			await assert.rejects(() => service.process('C:\\tmp\\test.wav'), /DLL is missing/);
+		});
+
 		test('throws when model file does not exist', async () => {
-			existsSyncStub.callsFake((p: string) => {
-				if (typeof p === 'string' && p.includes('whisper-cli')) { return true; }
-				if (typeof p === 'string' && p.includes('ggml-')) { return false; }
-				return false;
-			});
+			existsSyncStub.returns(false);
 
 			await assert.rejects(
 				() => service.process('/tmp/test.wav'),
@@ -514,6 +576,28 @@ suite('TranscriptionService', () => {
 				() => service.process('/tmp/test.wav'),
 				/Local transcription failed.*failed to load model/
 			);
+		});
+
+		test('shows only the error line of a long whisper-cli output', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('', `error: input file not found\n${'usage\n'.repeat(500)}`, 2));
+
+			await assert.rejects(() => service.process('/tmp/test.wav'), (err: Error) =>
+				err.message === 'Local transcription failed (exit code 2): error: input file not found');
+		});
+
+		test('names the signal when whisper-cli is killed', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('', '', null, undefined, 'SIGILL'));
+
+			await assert.rejects(() => service.process('/tmp/test.wav'), /signal SIGILL/);
+		});
+
+		test('reports an unreadable recording instead of "no speech" (whisper-cli exits 0)', async () => {
+			existsSyncStub.returns(true);
+			spawnStub.callsFake(() => fakeSpawn('', "error: failed to read audio file '/tmp/test.wav'", 0));
+
+			await assert.rejects(() => service.process('/tmp/test.wav'), /failed to read audio file/);
 		});
 
 		test('throws when whisper-cli produces empty output', async () => {
@@ -572,50 +656,154 @@ suite('TranscriptionService', () => {
 		});
 	});
 
-	suite('findWhisperCpp()', () => {
-		let existsSyncStub: sinon.SinonStub;
-
-		setup(() => {
-			existsSyncStub = sinon.stub(fs, 'existsSync');
-		});
-
-		test('finds whisper-cli at /opt/homebrew/bin/whisper-cli on macOS', () => {
-			existsSyncStub.callsFake((p: string) => p === '/opt/homebrew/bin/whisper-cli');
-			const result = (service as any).localProvider.findWhisperCpp();
-			assert.strictEqual(result, '/opt/homebrew/bin/whisper-cli');
-		});
-
-		test('finds whisper-cli at /usr/local/bin/whisper-cli on macOS', () => {
-			existsSyncStub.callsFake((p: string) => p === '/usr/local/bin/whisper-cli');
-			const result = (service as any).localProvider.findWhisperCpp();
-			assert.strictEqual(result, '/usr/local/bin/whisper-cli');
-		});
-
-		test('falls back to which command when binary is not at known paths', () => {
-			existsSyncStub.returns(false);
-			sinon.stub(child_process, 'spawnSync').returns({
-				status: 0, stdout: '/custom/path/whisper-cli\n', stderr: '',
-				error: undefined, pid: 0, output: [], signal: null,
+	suite('findWhisperCli()', () => {
+		/** Runs the lookup on a fake machine where only `files` exist. */
+		function find(platform: NodeJS.Platform, files: string[], opts: { path?: string; configured?: string } = {}) {
+			return findWhisperCli({
+				platform,
+				homeDir: platform === 'win32' ? 'C:\\Users\\dev' : '/home/dev',
+				pathValue: opts.path ?? '',
+				configuredPath: opts.configured ?? '',
+				isExecutable: p => files.includes(p),
 			});
-			const result = (service as any).localProvider.findWhisperCpp();
-			assert.strictEqual(result, '/custom/path/whisper-cli');
+		}
+
+		const wellKnown: [NodeJS.Platform, string][] = [
+			['darwin', '/opt/homebrew/bin/whisper-cli'],
+			['darwin', '/usr/local/bin/whisper-cli'],
+			['linux', '/usr/bin/whisper-cli'],
+			['linux', '/usr/local/bin/whisper-cli'],
+			['linux', '/home/linuxbrew/.linuxbrew/bin/whisper-cli'],
+			['win32', 'C:\\Users\\dev\\scoop\\shims\\whisper-cli.exe'],
+		];
+		for (const [platform, file] of wellKnown) {
+			test(`finds ${file} on ${platform} without PATH`, () => {
+				assert.strictEqual(find(platform, [file]), file);
+			});
+		}
+
+		test('searches PATH in order on Linux', () => {
+			const files = ['/opt/b/whisper-cli', '/opt/a/whisper-cli'];
+			assert.strictEqual(find('linux', files, { path: '/bin:/opt/a:/opt/b' }), '/opt/a/whisper-cli');
+		});
+
+		test('searches PATH on Windows, with spaces, quotes and empty entries', () => {
+			const file = 'D:\\Program Files\\whisper\\whisper-cli.exe';
+			assert.strictEqual(
+				find('win32', [file], { path: 'C:\\Windows;;"D:\\Program Files\\whisper"' }),
+				file,
+			);
+		});
+
+		test('needs the .exe on Windows', () => {
+			assert.strictEqual(find('win32', ['C:\\w\\whisper-cli'], { path: 'C:\\w' }), null);
+		});
+
+		test('never looks in the current directory (relative or empty PATH entries)', () => {
+			const everywhere = (p: string) => !p.includes('scoop') && !p.startsWith('/usr') && !p.startsWith('/home');
+			for (const [platform, pathValue] of [['win32', '.;;bin'], ['linux', '.::bin']] as const) {
+				assert.strictEqual(findWhisperCli({
+					platform, homeDir: '/home/dev', pathValue, configuredPath: '', isExecutable: everywhere,
+				}), null);
+			}
+		});
+
+		test('prefers a well-known location over PATH on macOS', () => {
+			const files = ['/opt/homebrew/bin/whisper-cli', '/opt/a/whisper-cli'];
+			assert.strictEqual(find('darwin', files, { path: '/opt/a' }), '/opt/homebrew/bin/whisper-cli');
+		});
+
+		test("on Linux prefers the user's own build over the distribution's package", () => {
+			const own = '/home/dev/.local/bin/whisper-cli';
+			const files = ['/usr/bin/whisper-cli', '/usr/local/bin/whisper-cli', own];
+			assert.strictEqual(find('linux', files, { path: '/home/dev/.local/bin:/usr/local/bin:/usr/bin' }), own);
+			assert.strictEqual(find('linux', files), '/usr/local/bin/whisper-cli');
+		});
+
+		test('a configured path wins over an installed binary', () => {
+			const files = ['/usr/bin/whisper-cli', '/opt/whisper/main'];
+			assert.strictEqual(find('linux', files, { configured: ' /opt/whisper/main ' }), '/opt/whisper/main');
+		});
+
+		test('expands ~ in a configured path', () => {
+			assert.strictEqual(
+				find('linux', ['/home/dev/whisper/whisper-cli'], { configured: '~/whisper/whisper-cli' }),
+				'/home/dev/whisper/whisper-cli',
+			);
+			assert.strictEqual(
+				find('win32', ['C:\\Users\\dev\\w\\whisper-cli.exe'], { configured: '~\\w\\whisper-cli.exe' }),
+				'C:\\Users\\dev\\w\\whisper-cli.exe',
+			);
+		});
+
+		test('an unusable configured path never falls back to another binary', () => {
+			for (const configured of ['/nope/whisper-cli', 'whisper-cli']) {
+				assert.strictEqual(
+					find('linux', ['/usr/bin/whisper-cli', 'whisper-cli'], { path: '/usr/bin', configured }),
+					null,
+				);
+			}
 		});
 
 		test('returns null when whisper-cli is not installed', () => {
-			existsSyncStub.returns(false);
-			sinon.stub(child_process, 'spawnSync').returns({
-				status: 1, stdout: '', stderr: '', error: undefined,
-				pid: 0, output: [], signal: null,
-			});
-			const result = (service as any).localProvider.findWhisperCpp();
-			assert.strictEqual(result, null);
+			for (const platform of ['darwin', 'linux', 'win32'] as const) {
+				assert.strictEqual(find(platform, [], { path: '/usr/bin' }), null);
+			}
+		});
+	});
+
+	suite('LocalWhisperProvider on the real file system', () => {
+		const originalPath = process.env.PATH;
+		let dir: string;
+
+		suiteSetup(function () {
+			if (process.platform === 'win32') { this.skip(); }
+		});
+		setup(() => {
+			dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verba-whisper-'));
+		});
+		teardown(() => {
+			process.env.PATH = originalPath;
+			fs.rmSync(dir, { recursive: true, force: true });
 		});
 
-		test('returns null when which command throws', () => {
-			existsSyncStub.returns(false);
-			sinon.stub(child_process, 'spawnSync').throws(new Error('ENOENT'));
-			const result = (service as any).localProvider.findWhisperCpp();
-			assert.strictEqual(result, null);
+		test('accepts an executable file, rejects a directory and a non-executable file', () => {
+			const provider = new LocalWhisperProvider();
+			const binary = path.join(dir, 'whisper-cli');
+			const find = (p: string) => { provider.setWhisperPath(p); return (provider as any).findWhisperCpp(); };
+
+			fs.writeFileSync(binary, '#!/bin/sh\n', { mode: 0o644 });
+			assert.strictEqual(find(dir), null);
+			assert.strictEqual(find(binary), null);
+			fs.chmodSync(binary, 0o755);
+			assert.strictEqual(find(binary), binary);
 		});
+
+		test('uses the PATH and home directory of the process', () => {
+			const provider = new LocalWhisperProvider();
+			const binary = path.join(dir, 'whisper-cli');
+			fs.writeFileSync(binary, '#!/bin/sh\n', { mode: 0o755 });
+			// Hide a whisper-cli installed on this machine: well-known locations come first.
+			const realAccess = fs.accessSync;
+			sinon.stub(fs, 'accessSync').callsFake((p, mode) => {
+				if (!String(p).startsWith(dir)) { throw new Error('ENOENT'); }
+				realAccess(p, mode);
+			});
+
+			process.env.PATH = dir;
+			assert.strictEqual((provider as any).findWhisperCpp(), binary);
+
+			process.env.PATH = '';
+			sinon.stub(os, 'homedir').returns(dir);
+			provider.setWhisperPath('~/whisper-cli');
+			assert.strictEqual((provider as any).findWhisperCpp(), binary);
+		});
+	});
+
+	test('the whisperPath setting exists and a workspace cannot set it', () => {
+		const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../package.json'), 'utf8'));
+		const setting = manifest.contributes.configuration.properties['verba.transcription.whisperPath'];
+		assert.strictEqual(setting.scope, 'machine', 'it names a program that Verba runs');
+		assert.strictEqual(setting.default, '');
 	});
 });

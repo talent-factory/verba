@@ -12,9 +12,10 @@ import { t } from './i18n';
 /** Outcome of reading the selection; mirrors `Selection` in `selection.rs`, plus `off` (not opted in). */
 export type SelectionCapture =
 	| { kind: 'text'; text: string }
-	| { kind: 'none' | 'too-long' | 'withheld' | 'terminal' | 'no-permission' | 'off' };
+	| { kind: 'none' | 'too-long' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
 
-export const NO_SELECTION: SelectionCapture = { kind: 'none' };
+/** For a read that failed or stalled: text may be marked all the same. */
+export const UNREADABLE_SELECTION: SelectionCapture = { kind: 'unreadable' };
 
 /**
  * `cleanup.selectionContext` (macOS only). Opt-in like the context hints
@@ -60,7 +61,7 @@ export interface SelectionMeta {
  */
 function protects(selection: SelectionCapture, needed: boolean): boolean {
 	if (selection.kind === 'no-permission') { return false; }
-	return needed || selection.kind === 'text' || selection.kind === 'too-long' || selection.kind === 'withheld';
+	return needed || ['text', 'too-long', 'withheld', 'unreadable'].includes(selection.kind);
 }
 
 /**
@@ -84,6 +85,7 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 	if (!needed || selection.kind === 'text') { return; }
 	const reason = {
 		none: 'error.selectionNone',
+		unreadable: 'error.selectionNone',
 		terminal: 'error.selectionNone',
 		'too-long': 'error.selectionTooLong',
 		withheld: 'error.selectionWithheld',

@@ -56,7 +56,7 @@ suite('selectionContext: template rules', () => {
 		for (const name of ['Transform Selection', 'JavaDoc', 'Freitext']) {
 			assert.strictEqual(apply(template(name), SELECTED).protectSelection, true, name);
 		}
-		for (const [kind, expected] of [['too-long', true], ['withheld', true], ['none', false], ['terminal', false], ['off', false], ['no-permission', false]] as const) {
+		for (const [kind, expected] of [['too-long', true], ['withheld', true], ['unreadable', true], ['none', false], ['terminal', false], ['off', false], ['no-permission', false]] as const) {
 			assert.strictEqual(apply(template('JavaDoc'), { kind }).protectSelection, expected, kind);
 		}
 	});
@@ -203,6 +203,14 @@ suite('selectionContext: DictationController', () => {
 	test('a failed or stalled cleanup never replaces the selection with the instruction', async () => {
 		for (const answer of [() => Promise.reject(new Error('HTTP 500')), () => never<string>()]) {
 			const run = make(async () => SELECTED, { cleanup: cleanupWith(TRANSFORM, answer), cleanupTimeoutMs: 20 });
+			await dictate(run.controller);
+			assertNotPasted(run);
+		}
+	});
+
+	test('a failed or stalled read counts as maybe marked: a failed cleanup pastes nothing', async () => {
+		for (const capture of [() => Promise.reject(new Error('ax broke')), () => never<SelectionCapture>()]) {
+			const run = make(capture, { cleanup: cleanupWith(template('E-Mail'), () => Promise.reject(new Error('HTTP 500'))) });
 			await dictate(run.controller);
 			assertNotPasted(run);
 		}

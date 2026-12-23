@@ -4,7 +4,7 @@ import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { t } from './i18n';
-import { NO_SELECTION, protectsBeforeTemplate, type SelectionCapture, type SelectionMeta } from './selectionContext';
+import { protectsBeforeTemplate, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -642,7 +642,7 @@ export class DictationController {
 			// Runs next to the capture start, so it never delays it (VERBA-68).
 			const contextCapture = this.startSideCapture(this.deps.contextHints, [], 'context hints');
 			const glossaryCapture = this.startSideCapture(this.deps.projectGlossary, null, 'project glossary');
-			const selectionCapture = this.startSideCapture(this.deps.selection, NO_SELECTION, 'selected text');
+			const selectionCapture = this.startSideCapture(this.deps.selection, UNREADABLE_SELECTION, 'selected text');
 			this.contextCapture = null;
 			this.glossaryCapture = null;
 			this.selectionCapture = null;
@@ -770,7 +770,7 @@ export class DictationController {
 			const [contextHints, glossary, selection] = await Promise.all([
 				this.takeSideCapture(contextCapture, [], 'context hints'),
 				this.takeSideCapture(glossaryCapture, null, 'project glossary'),
-				this.takeSideCapture(selectionCapture, NO_SELECTION, 'selected text'),
+				this.takeSideCapture(selectionCapture, UNREADABLE_SELECTION, 'selected text'),
 			]);
 			if (this.deps.selection) {
 				cleanupMeta.selection = selection;

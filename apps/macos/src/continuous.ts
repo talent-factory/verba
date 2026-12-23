@@ -67,9 +67,15 @@ export interface ContinuousDeps {
 	/**
 	 * Glossary terms, already truncated for Deepgram's `keyterm`, and the
 	 * shorter list the handshake is retried with once if Deepgram rejects them
-	 * as over its limit (VERBA-82; `null` = no retry).
+	 * as over its limit (VERBA-82; `null` = no retry). `glossary`: the session's
+	 * list from {@link projectGlossary}, `null` = the global one.
 	 */
-	keyterms(): { keyterms: string[]; fallback: string[] | null };
+	keyterms(glossary: string[] | null): { keyterms: string[]; fallback: string[] | null };
+	/**
+	 * See {@link ControllerDeps.projectGlossary} (VERBA-87). Read once at start,
+	 * from the target app: its keyterms are fixed with the stream's URL.
+	 */
+	projectGlossary?: ControllerDeps['projectGlossary'];
 	/** Deepgram `language` (`multi` or a code). */
 	language(): string;
 	/** The same cleanup as a single dictation, so the provider choice applies here too. */
@@ -285,6 +291,8 @@ export class ContinuousSession {
 				return;
 			}
 			run.targetPid = pid;
+			// Before any key prompt, while the target app is still in front.
+			const glossaryRead = this.readProjectGlossary(pid);
 			// A key prompt below hands focus back to this app (VERBA-40/41).
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] continuous: could not capture the key-prompt target app: ${errText(err)}`);
@@ -305,7 +313,8 @@ export class ContinuousSession {
 				this.abortStart();
 				return;
 			}
-			const { keyterms, fallback } = this.deps.keyterms();
+			run.glossary = await glossaryRead;
+			const { keyterms, fallback } = this.deps.keyterms(run.glossary);
 			const id = await this.deps.invoke<number>('continuous_start', {
 				apiKey,
 				keyterms,
@@ -448,7 +457,7 @@ export class ContinuousSession {
 		if (run.cleanupReady) {
 			try {
 				text = await withAbortTimeout(
-					(signal) => this.deps.cleanup.process(raw, cleanupLanguageContext(e), signal, meta),
+					(signal) => this.deps.cleanup.process(raw, { ...cleanupLanguageContext(e), ...(run.glossary && { glossary: run.glossary }) }, signal, meta),
 					this.cleanupTimeoutMs,
 				);
 			} catch (err) {
@@ -572,6 +581,18 @@ export class ContinuousSession {
 		return run.heldOnClipboard;
 	}
 
+	/** The session's merged glossary; `null` (= global only) without one, on failure or stall. Never rejects. */
+	private async readProjectGlossary(targetPid: number): Promise<string[] | null> {
+		const port = this.deps.projectGlossary;
+		if (!port) { return null; }
+		try {
+			return await withTimeout(port.capture(targetPid), this.ioTimeoutMs, 'reading the project glossary');
+		} catch (err) {
+			console.warn(`[Verba] continuous: ${errText(err)}`);
+			return null;
+		}
+	}
+
 	private async readTarget(): Promise<TargetApp | null> {
 		const history = this.deps.history;
 		if (!history) { return null; }
@@ -614,6 +635,8 @@ export class ContinuousSession {
 interface Run {
 	id: number | null;
 	targetPid: number | null;
+	/** Global glossary merged with the target repo's (VERBA-87); `null` = global only. */
+	glossary: string[] | null;
 	cleanupReady: boolean;
 	cleanupWarned: boolean;
 	accessibilityShown: boolean;
@@ -634,7 +657,7 @@ interface Run {
 
 function newRun(): Run {
 	return {
-		id: null, targetPid: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
+		id: null, targetPid: null, glossary: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
 		heldWarned: false, queue: Promise.resolve(), received: 0, inserted: 0, held: [], heldOnClipboard: false,
 		previewIndex: null, placed: 0,
 	};

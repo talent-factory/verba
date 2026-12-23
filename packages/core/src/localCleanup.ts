@@ -352,7 +352,7 @@ export class LocalCleanupService {
 
 	async process(input: string, context?: PipelineContext, signal?: AbortSignal): Promise<string> {
 		this.assertLocalModel();
-		const messages = buildLocalCleanupMessages(input, context, this.glossary, this.expansions);
+		const messages = buildLocalCleanupMessages(input, context, context?.glossary ?? this.glossary, this.expansions);
 		const res = await this.transport.post('/api/chat', this.request(messages), signal);
 		this.checkStatus(res);
 		let content: unknown;

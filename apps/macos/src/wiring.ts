@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, truncateKeyterms, fallbackKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -13,6 +13,7 @@ import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupS
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { mergeTerms } from './contextHints';
+import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -305,14 +306,19 @@ export async function createDictationController(): Promise<{
 			}
 		},
 	};
+	// Project glossary (VERBA-87): `.verba-glossary.json` of the repo in front,
+	// merged with the global one; for the single and the continuous dictation.
+	const projectGlossary: ControllerDeps['projectGlossary'] = {
+		capture: (targetPid) => captureProjectGlossary(invoke, configState.current, targetPid),
+	};
 	const setDictationActive = (active: boolean): void => { void invoke('set_dictation_active', { active }); };
 	const controller = new DictationController({
 		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
 			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
 			// VERBA-68: this dictation's context terms after the glossary.
-			transcribe: (audioPath, signal, contextHints) =>
-				transcription.transcribe(audioPath, mergeTerms(configState.current.glossary, contextHints ?? []), signal),
+			transcribe: (audioPath, signal, contextHints, glossary) =>
+				transcription.transcribe(audioPath, mergeTerms(glossary ?? configState.current.glossary, contextHints ?? []), signal),
 			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
@@ -328,6 +334,7 @@ export async function createDictationController(): Promise<{
 				return invoke<string[]>('context_hints', { editorApps: cfg.editorApps, terminalApps: cfg.terminalApps });
 			},
 		},
+		projectGlossary,
 		notifier,
 		store,
 		costs,
@@ -377,10 +384,8 @@ export async function createDictationController(): Promise<{
 		provider: () => configState.current.provider,
 		liveApiKey: (signal) => provider.liveApiKey(signal),
 		rejectApiKey: (usedKey) => provider.rejectApiKey(usedKey),
-		keyterms: () => {
-			const keyterms = configState.current.glossary.length ? truncateKeyterms(configState.current.glossary, configState.current.transcriptionLanguage) : [];
-			return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
-		},
+		projectGlossary,
+		keyterms: (sessionGlossary) => streamKeyterms(sessionGlossary, configState.current),
 		language: () => configState.current.transcriptionLanguage,
 		cleanup: cleanupPort,
 		delivery,

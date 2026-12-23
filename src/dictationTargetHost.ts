@@ -1,6 +1,6 @@
 /** Connects {@link DictationTarget} to VS Code (VERBA-97). */
 import * as vscode from 'vscode';
-import { DictationTarget, type TargetEditBuilder } from './dictationTarget';
+import { DictationTarget, UndeliveredText, type TargetEditBuilder } from './dictationTarget';
 
 export type VerbaTarget = DictationTarget<vscode.TextDocument, vscode.Terminal>;
 
@@ -19,7 +19,7 @@ function isDocumentOpen(document: vscode.TextDocument): boolean {
 }
 
 /** Fixes where a dictation goes: what is active now (VERBA-97). */
-export function captureDictationTarget(preferTerminal: boolean): VerbaTarget {
+function captureDictationTarget(preferTerminal: boolean): VerbaTarget {
 	return DictationTarget.capture<vscode.TextDocument, vscode.Terminal>({
 		activeEditor: () => vscode.window.activeTextEditor,
 		activeTerminal: () => vscode.window.activeTerminal,
@@ -36,4 +36,34 @@ export function captureDictationTarget(preferTerminal: boolean): VerbaTarget {
 		},
 		createSelection: (start, end) => new vscode.Selection(start.line, start.character, end.line, end.character),
 	}, preferTerminal);
+}
+
+/** The targets still waiting for text: edits meanwhile must move their positions. */
+export class WaitingTargets implements vscode.Disposable {
+	private readonly targets = new Set<VerbaTarget>();
+	private readonly listener = vscode.workspace.onDidChangeTextDocument((event) => {
+		this.targets.forEach((target) => target.documentChanged(event.document, event.contentChanges));
+	});
+
+	/** Fixes a target now; {@link release} it once nothing more goes there. */
+	capture(preferTerminal: boolean): VerbaTarget {
+		const target = captureDictationTarget(preferTerminal);
+		this.targets.add(target);
+		return target;
+	}
+
+	release(target: VerbaTarget | undefined): void {
+		if (target) { this.targets.delete(target); }
+	}
+
+	dispose(): void {
+		this.listener.dispose();
+	}
+}
+
+export function undeliveredText(): UndeliveredText {
+	return new UndeliveredText({
+		copy: (text) => vscode.env.clipboard.writeText(text),
+		warn: (message) => { void vscode.window.showWarningMessage(message); },
+	});
 }

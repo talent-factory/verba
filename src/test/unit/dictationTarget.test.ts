@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 
-import { DictationTarget, type Pos, type TargetEditBuilder, type TextChange } from '../../dictationTarget';
+import { DictationTarget, UndeliveredText, type Pos, type TargetEditBuilder, type TextChange } from '../../dictationTarget';
 
 /** `[line, character]` pairs keep the cases readable. */
 type P = [number, number];
@@ -230,5 +230,33 @@ suite('DictationTarget', () => {
 			await target.insert('T', false);
 			assert.deepStrictEqual(editor.edits, ['insert 1:0 T']);
 		});
+	});
+});
+
+suite('UndeliveredText', () => {
+	test('collects the texts on the clipboard and says so once', async () => {
+		const copied: string[] = [];
+		const warned: string[] = [];
+		const kept = new UndeliveredText({ copy: async (t) => { copied.push(t); }, warn: (m) => { warned.push(m); } });
+		await kept.keep('one', 'the file was closed');
+		await kept.keep('two', 'the file was closed');
+		assert.deepStrictEqual(copied, ['one', 'one\ntwo']);
+		assert.deepStrictEqual(warned, ['Verba: Not inserted, the file was closed. The text is on the clipboard.']);
+	});
+
+	test('a failed copy never claims the clipboard; the next one brings both texts and the notice', async () => {
+		const warned: string[] = [];
+		const copied: string[] = [];
+		let fails = true;
+		const kept = new UndeliveredText({
+			copy: async (t) => { if (fails) { throw new Error('denied'); } copied.push(t); },
+			warn: (m) => { warned.push(m); },
+		});
+		await kept.keep('one', 'x');
+		fails = false;
+		await kept.keep('two', 'x');
+		assert.match(warned[0], /history/);
+		assert.match(warned[1], /on the clipboard/);
+		assert.deepStrictEqual(copied, ['one\ntwo']);
 	});
 });

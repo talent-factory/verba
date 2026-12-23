@@ -7,7 +7,7 @@ import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Not
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText } from './insertText';
-import { captureDictationTarget, type VerbaTarget } from './dictationTargetHost';
+import { WaitingTargets, undeliveredText, type VerbaTarget } from './dictationTargetHost';
 import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor } from './undoManager';
 import { selectTemplate, chooseAutoTemplate, Template } from './templatePicker';
 import { ContextProvider } from './contextProvider';
@@ -340,7 +340,7 @@ export function activate(context: vscode.ExtensionContext) {
 	statusBar.setIdle(context.workspaceState.get<string>('verba.lastTemplateName'));
 
 	recorder.onUnexpectedStop = (error) => {
-		releaseTarget(recordingTarget);
+		waitingTargets.release(recordingTarget);
 		recordingTarget = undefined;
 		selectedTemplate = undefined;
 		capturedSelectedText = undefined;
@@ -351,19 +351,10 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// Where the running recording's text goes (VERBA-97).
 	let recordingTarget: VerbaTarget | undefined;
-	// Targets still waiting for text. Edits meanwhile must move their positions.
-	const waitingTargets = new Set<VerbaTarget>();
-	context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
-		waitingTargets.forEach((target) => target.documentChanged(event.document, event.contentChanges));
-	}));
-	const captureTarget = (preferTerminal: boolean): VerbaTarget => {
-		const target = captureDictationTarget(preferTerminal);
-		waitingTargets.add(target);
-		return target;
-	};
-	const releaseTarget = (target: VerbaTarget | undefined): void => {
-		if (target) { waitingTargets.delete(target); }
-	};
+	const waitingTargets = new WaitingTargets();
+	context.subscriptions.push(waitingTargets);
+	/** A second stop would take over the recording from the first, which holds the target. */
+	let stopInProgress = false;
 
 	// Text selected in the editor when recording started (captured early so it
 	// survives editor focus changes during recording).
@@ -439,6 +430,8 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
+		if (stopInProgress) { return; }
+
 		if (recorder.isRecording) {
 			let filePath: string | undefined;
 			// Own copies: another dictation may start while this one is processed
@@ -451,7 +444,12 @@ export function activate(context: vscode.ExtensionContext) {
 			capturedSelectedText = undefined;
 			dictationsInProgress++;
 			try {
-				filePath = await recorder.stop();
+				stopInProgress = true;
+				try {
+					filePath = await recorder.stop();
+				} finally {
+					stopInProgress = false;
+				}
 				pendingRecordings.add(filePath);
 
 				const fileStats = fs.statSync(filePath);
@@ -542,11 +540,8 @@ export function activate(context: vscode.ExtensionContext) {
 				);
 
 				if (insertion.status === 'unreachable') {
-					await vscode.env.clipboard.writeText(transcript);
+					await undeliveredText().keep(transcript, insertion.reason);
 					statusBar.setIdle(template?.name);
-					vscode.window.showWarningMessage(
-						`Verba: Not inserted, ${insertion.reason}. The text is on the clipboard.`
-					);
 					return;
 				}
 
@@ -578,7 +573,7 @@ export function activate(context: vscode.ExtensionContext) {
 				vscode.window.showErrorMessage(`Verba: ${message}`);
 			} finally {
 				dictationsInProgress--;
-				releaseTarget(target);
+				waitingTargets.release(target);
 				if (filePath) {
 					cleanupFile(filePath);
 					pendingRecordings.delete(filePath);
@@ -634,7 +629,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// Capture the target and the selected text before recording starts
 				// (both survive editor changes during recording)
-				target = captureTarget(forTerminal);
+				target = waitingTargets.capture(forTerminal);
 				const activeEditor = vscode.window.activeTextEditor;
 				if (activeEditor && !forTerminal) {
 					const sel = activeEditor.selection;
@@ -666,7 +661,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// The setting may have become invalid while a picker was open.
 				transcriptionService.assertNotBlocked();
 				await recorder.start(audioDevice);
-				releaseTarget(recordingTarget);
+				waitingTargets.release(recordingTarget);
 				recordingTarget = target;
 				statusBar.setRecording();
 				vscode.window.showInformationMessage(
@@ -697,7 +692,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			} finally {
 				dictationStarting = false;
-				if (target !== recordingTarget) { releaseTarget(target); }
+				if (target !== recordingTarget) { waitingTargets.release(target); }
 			}
 		}
 	};
@@ -1310,7 +1305,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			} finally {
 				continuousStopInProgress = false;
-				releaseTarget(continuousTarget);
+				waitingTargets.release(continuousTarget);
 			}
 			return;
 		}
@@ -1361,7 +1356,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const continuousTemplate = template;
 
 			// Capture the target and the selected text (once at recording start, shared across all segments)
-			const target = captureTarget(false);
+			const target = waitingTargets.capture(false);
 			continuousTarget = target;
 			const activeEditor = vscode.window.activeTextEditor;
 			let capturedText: string | undefined;
@@ -1374,7 +1369,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Guard: template referencing <selection> requires actual selection
 			if (!capturedText && continuousTemplate.prompt.includes('<selection>')) {
-				releaseTarget(target);
+				waitingTargets.release(target);
 				vscode.window.showWarningMessage(
 					'Verba: This template requires text to be selected in the editor.'
 				);
@@ -1395,7 +1390,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 			// Segments whose target was gone, all together on the clipboard.
-			const heldSegments: string[] = [];
+			const undelivered = undeliveredText();
 
 			// Listen for transcripts (Deepgram already transcribed — no Whisper needed)
 			continuousRecorder.on('transcript', (event: TranscriptEvent) => {
@@ -1480,13 +1475,7 @@ export function activate(context: vscode.ExtensionContext) {
 						}
 
 						if (insertion.status === 'unreachable') {
-							heldSegments.push(transcript);
-							await vscode.env.clipboard.writeText(heldSegments.join('\n'));
-							if (heldSegments.length === 1) {
-								vscode.window.showWarningMessage(
-									`Verba: Not inserted, ${insertion.reason}. The text of this session is collected on the clipboard.`
-								);
-							}
+							await undelivered.keep(transcript, insertion.reason);
 							statusBar.setRecordingContinuous(continuousSegmentsInserted);
 							return;
 						}
@@ -1525,7 +1514,7 @@ export function activate(context: vscode.ExtensionContext) {
 					continuousRecorder.dispose();
 					continuousRecorder = null;
 					// Segments still in the queue need the target.
-					void continuousSegmentQueue.then(() => releaseTarget(target));
+					void continuousSegmentQueue.then(() => waitingTargets.release(target));
 				}
 			});
 
@@ -1538,7 +1527,7 @@ export function activate(context: vscode.ExtensionContext) {
 				`Verba: Continuous recording started (${continuousTemplate.name})...`
 			);
 		} catch (err: unknown) {
-			releaseTarget(continuousTarget);
+			waitingTargets.release(continuousTarget);
 			if (continuousRecorder) {
 				continuousRecorder.dispose();
 			}

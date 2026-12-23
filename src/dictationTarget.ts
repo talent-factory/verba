@@ -128,7 +128,12 @@ export class DictationTarget<D extends TargetDocument, T extends TargetTerminal>
 			if (place.terminal.exitStatus !== undefined) {
 				return { status: 'unreachable', reason: 'the terminal was closed' };
 			}
-			await insertText(text, undefined, place.terminal, executeCommand, true);
+			try {
+				await insertText(text, undefined, place.terminal, executeCommand, true);
+			} catch (err: unknown) {
+				console.warn('[Verba] Sending to the start terminal failed:', err);
+				return { status: 'unreachable', reason: 'the terminal did not take the text' };
+			}
 			return { status: 'inserted', target: 'terminal', terminal: place.terminal };
 		}
 
@@ -167,6 +172,30 @@ export class DictationTarget<D extends TargetDocument, T extends TargetTerminal>
 		return [...this.spans]
 			.sort((a, b) => compare(a.start, b.start) || compare(a.end, b.end))
 			.filter((s, i, all) => i === 0 || compare(s.start, all[i - 1].start) !== 0 || compare(s.end, all[i - 1].end) !== 0);
+	}
+}
+
+/** Keeps the texts of one dictation or session that could not be inserted. They are in the history already. */
+export class UndeliveredText {
+	private readonly texts: string[] = [];
+	private told = false;
+
+	constructor(private readonly ports: { copy(text: string): Thenable<void>; warn(message: string): void }) {}
+
+	/** Puts all of them on the clipboard and says so once. Never rejects. */
+	async keep(text: string, reason: string): Promise<void> {
+		this.texts.push(text);
+		try {
+			await this.ports.copy(this.texts.join('\n'));
+		} catch (err: unknown) {
+			console.warn('[Verba] Copying the undelivered text failed:', err);
+			this.ports.warn(`Verba: Not inserted, ${reason}. Copying it failed too; the text is in the dictation history.`);
+			return;
+		}
+		if (!this.told) {
+			this.told = true;
+			this.ports.warn(`Verba: Not inserted, ${reason}. The text is on the clipboard.`);
+		}
 	}
 }
 

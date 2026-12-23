@@ -1,18 +1,18 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { captureDictationTarget, type VerbaTarget } from '../../dictationTargetHost';
+import { WaitingTargets, type VerbaTarget } from '../../dictationTargetHost';
 
 /** The start target against the real editor API (VERBA-97). */
 suite('Dictation target', () => {
 	let target: VerbaTarget;
-	let watcher: vscode.Disposable;
+	let targets: WaitingTargets;
 
 	setup(() => {
-		watcher = vscode.workspace.onDidChangeTextDocument((e) => target?.documentChanged(e.document, e.contentChanges));
+		targets = new WaitingTargets();
 	});
 
 	teardown(async () => {
-		watcher.dispose();
+		targets.dispose();
 		await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 	});
@@ -23,8 +23,9 @@ suite('Dictation target', () => {
 	test('inserts into the start file behind another tab, at every cursor', async () => {
 		const editor = await open('one\ntwo');
 		editor.selections = [new vscode.Selection(0, 3, 0, 3), new vscode.Selection(1, 0, 1, 3)];
-		target = captureDictationTarget(false);
+		target = targets.capture(false);
 		const other = await open('other');
+		other.selection = new vscode.Selection(0, 1, 0, 3);
 
 		const result = await target.insert('X', false);
 
@@ -32,12 +33,13 @@ suite('Dictation target', () => {
 		assert.strictEqual(editor.document.getText(), 'oneX\nX');
 		assert.strictEqual(other.document.getText(), 'other');
 		assert.strictEqual(vscode.window.activeTextEditor?.document, other.document, 'no switch');
+		assert.ok(other.selection.isEqual(new vscode.Selection(0, 1, 0, 3)), 'selection untouched');
 	});
 
 	test('follows edits above the cursor and puts the next text behind the last', async () => {
 		const editor = await open('end');
 		editor.selection = new vscode.Selection(0, 0, 0, 0);
-		target = captureDictationTarget(false);
+		target = targets.capture(false);
 		const edit = new vscode.WorkspaceEdit();
 		edit.insert(editor.document.uri, new vscode.Position(0, 0), 'top\n');
 		await vscode.workspace.applyEdit(edit);
@@ -51,7 +53,7 @@ suite('Dictation target', () => {
 
 	test('reports a closed file instead of inserting elsewhere', async () => {
 		await open('');
-		target = captureDictationTarget(false);
+		target = targets.capture(false);
 		await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 		const other = await open('other');
 

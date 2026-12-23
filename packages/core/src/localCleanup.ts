@@ -255,7 +255,7 @@ export function stripThinking(text: string): string {
 }
 
 /**
- * True when a plain cleanup (`plainCleanup`, no selection) came back far longer
+ * True when a plain cleanup came back far longer
  * than the transcript: a small model answered or executed the dictation
  * ("write a poem about cats") instead of cleaning it. Cleaning only shortens or
  * keeps the length; voice commands and expansions add a little.
@@ -378,7 +378,9 @@ export class LocalCleanupService {
 			}
 			throw new LocalCleanupRejectedError('the local model returned an empty response');
 		}
-		if (isPlainCleanup(context) && !hasSelection && looksLikeAnAnswer(input, text)) {
+		// Freitext stays a plain cleanup with text selected: its dictation is the replacement.
+		const plain = context?.plainCleanup === true || (isPlainCleanup(context) && !hasSelection);
+		if (plain && looksLikeAnAnswer(input, text)) {
 			console.warn(`[Verba] local cleanup output is ${text.length} chars for a ${input.length}-char transcript; using the raw transcript`);
 			throw new LocalCleanupRejectedError('the local model answered the dictation instead of cleaning it');
 		}

@@ -165,6 +165,19 @@ suite('CleanupService', () => {
 			assert.deepStrictEqual(service.lastUsage, { inputTokens: 5, outputTokens: 4096 }, 'billed all the same');
 		});
 
+		test('an answer that ended in any other way counts as incomplete', async () => {
+			fakeClient.messages.stream.returns(stream('refusal'));
+			await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /incomplete answer \(refusal\)/);
+			// The body closed cleanly without `message_stop`.
+			fakeClient.messages.stream.returns({ ...stream('end_turn'), finalMessage: sinon.stub().rejects(new Error('stream ended')) });
+			const error = sinon.stub(console, 'error');
+			try {
+				await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /incomplete answer/);
+			} finally {
+				error.restore();
+			}
+		});
+
 		test('without a selection a cut answer is still delivered', async () => {
 			fakeClient.messages.create.resolves(answer('max_tokens'));
 			assert.strictEqual(await service.process('kürzen'), 'private par');

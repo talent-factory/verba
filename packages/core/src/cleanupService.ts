@@ -178,14 +178,19 @@ function logExcerpt(answer: string, context: PipelineContext | undefined): strin
 	return context?.selectedText ? '' : `: ${answer.substring(0, 200)}`;
 }
 
+/** Stand-in for a stream that ended without a final message. */
+const STOP_REASON_UNKNOWN = 'unknown';
+
 /**
- * Throws when Claude ran into `max_tokens` with text selected (VERBA-89): the
- * answer replaces the selection, so a cut one would silently lose its rest.
+ * Throws unless Claude finished its answer, when text is selected (VERBA-89):
+ * the answer replaces the selection, so a partial one would silently lose the
+ * rest. Only a normal end counts (`undefined`: a fake or proxy without the field).
  */
 function assertCompleteForSelection(stopReason: string | null | undefined, context: PipelineContext | undefined): void {
-	if (context?.selectedText && stopReason === 'max_tokens') {
-		throw new Error('Post-processing was cut off: the answer is too long. Your selection was not modified. Select less text and try again.');
-	}
+	if (!context?.selectedText || stopReason === undefined || stopReason === 'end_turn' || stopReason === 'stop_sequence') { return; }
+	throw new Error(stopReason === 'max_tokens'
+		? 'Post-processing was cut off: the answer is too long. Your selection was not modified. Select less text and try again.'
+		: `Post-processing returned an incomplete answer (${stopReason}). Your selection was not modified. Try again.`);
 }
 
 /**
@@ -354,6 +359,7 @@ export class CleanupService implements ProcessingStage {
 				} catch (err: unknown) {
 					console.error('[Verba] Failed to extract usage from streaming response — Claude cost not tracked:', err);
 					this.lastUsage = undefined;
+					stopReason = STOP_REASON_UNKNOWN;
 				}
 
 				break; // success — exit retry loop

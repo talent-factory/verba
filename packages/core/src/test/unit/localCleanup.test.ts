@@ -157,7 +157,7 @@ suite('LocalCleanupService', () => {
 		assert.strictEqual(await service.process('Timeout einbauen', { templatePrompt: 'Agent' }), long.trim());
 	});
 
-	test('an answer cut by the context limit is an error only with a selection (VERBA-89)', async () => {
+	test('an answer with done_reason "length" is an error only with a selection (VERBA-89)', async () => {
 		const cut = { status: 200, body: JSON.stringify({ message: { role: 'assistant', content: 'Halber Satz' }, done_reason: 'length' }) };
 		const service = new LocalCleanupService(new FakeTransport(() => cut));
 		await assert.rejects(() => service.process('kürzen', { selectedText: 'Ein ganzer Satz.' }), /cut off.*selection was not modified/);
@@ -168,6 +168,12 @@ suite('LocalCleanupService', () => {
 		const service = new LocalCleanupService(new FakeTransport(() => chat('  ')));
 		await assert.rejects(() => service.process('roh'), LocalCleanupRejectedError);
 		await assert.rejects(() => service.process('übersetzen', { selectedText: 'Hallo' }), /selection was not modified/);
+	});
+
+	test('Freitext keeps the length guard with text selected (VERBA-89)', async () => {
+		const service = new LocalCleanupService(new FakeTransport(() => chat('Die Katze sitzt am Fenster und ist still. '.repeat(6))));
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})), { selectedText: 'Ein Satz.' });
+		await assert.rejects(() => service.process('schreib ein Gedicht über Katzen', context), LocalCleanupRejectedError);
 	});
 
 	test('a missing model is a LocalCleanupModelMissingError naming the pull command', async () => {

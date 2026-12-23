@@ -432,6 +432,35 @@ suite('TranscriptionService', () => {
 		});
 	});
 
+	suite('streaming refusal (continuous dictation, VERBA-95)', () => {
+		test('deepgram may stream', () => {
+			assert.strictEqual(service.streamingRefusal(), undefined);
+			service.assertStreamingAllowed();
+		});
+
+		test('local refuses with the reason and both alternatives, single dictation stays allowed', () => {
+			service.setProvider('local');
+			assert.throws(() => service.assertStreamingAllowed(), (err: Error) => {
+				assert.strictEqual(err.name, 'TranscriptionSettingsError');
+				assert.match(err.message, /streams audio to Deepgram.*single dictation.*"deepgram"/);
+				return true;
+			});
+			service.assertNotBlocked();
+		});
+
+		test('invalid settings refuse with their own message', () => {
+			service.setProvider('local');
+			service.block('Unknown model "bsae"');
+			assert.throws(() => service.assertStreamingAllowed(), /Unknown model "bsae"/);
+		});
+
+		test('switching back to deepgram allows streaming again', () => {
+			service.setProvider('local');
+			service.setProvider('deepgram');
+			service.assertStreamingAllowed();
+		});
+	});
+
 	suite('local transcription (whisper.cpp)', () => {
 		let spawnStub: sinon.SinonStub;
 		let findBinaryStub: sinon.SinonStub;

@@ -59,7 +59,7 @@ function installFakeDeepgramSdk() {
 // Install before importing ContinuousRecorder
 installFakeDeepgramSdk();
 
-import { ContinuousRecorder, TranscriptEvent } from '../../continuousRecorder';
+import { ContinuousRecorder, TranscriptEvent, actionWhenStreamingRefused } from '../../continuousRecorder';
 
 // --- Fake ffmpeg process ---
 
@@ -155,6 +155,16 @@ suite('ContinuousRecorder (Deepgram)', () => {
 		await stopPromise;
 	}
 
+	suite('actionWhenStreamingRefused (VERBA-95)', () => {
+		test('stops a running session, cancels a starting one, else does nothing', () => {
+			assert.strictEqual(actionWhenStreamingRefused({ isRecording: true }, false), 'stop');
+			assert.strictEqual(actionWhenStreamingRefused({ isRecording: false }, false), 'cancel');
+			assert.strictEqual(actionWhenStreamingRefused({ isRecording: true }, true), 'none');
+			assert.strictEqual(actionWhenStreamingRefused({ isRecording: false }, true), 'none');
+			assert.strictEqual(actionWhenStreamingRefused(null, false), 'none');
+		});
+	});
+
 	suite('constructor and properties', () => {
 		test('isRecording is false initially', () => {
 			assert.strictEqual(cr.isRecording, false);
@@ -209,6 +219,32 @@ suite('ContinuousRecorder (Deepgram)', () => {
 
 			assert.ok(fakeConnection.send.calledOnce, 'Deepgram send should be called');
 			assert.ok(fakeConnection.send.calledWith(audioChunk), 'Deepgram should receive the audio chunk');
+		});
+
+		test('dispose() while connecting rejects at once and never starts ffmpeg (VERBA-95)', async () => {
+			const rejected = assert.rejects(cr.start(), /cancelled while starting/);
+			cr.dispose();
+			await rejected;
+
+			fakeConnection.emit(FakeLiveTranscriptionEvents.Open);
+			await clock.tickAsync(11000);
+			assert.ok(spawnStub.notCalled);
+			assert.strictEqual(cr.isRecording, false);
+		});
+
+		test('dispose() while ffmpeg starts rejects and sends no further audio (VERBA-95)', async () => {
+			const rejected = assert.rejects(cr.start(), /terminated during startup/);
+			fakeConnection.emit(FakeLiveTranscriptionEvents.Open);
+			await clock.tickAsync(100);
+			assert.ok(spawnStub.calledOnce);
+			cr.dispose();
+			fakeProcess.stdout.emit('data', Buffer.from([1, 2]));
+			await clock.tickAsync(500);
+			await rejected;
+
+			assert.ok(fakeProcess.kill.calledWith('SIGKILL'));
+			assert.ok(fakeConnection.send.notCalled);
+			assert.strictEqual(cr.isRecording, false);
 		});
 
 		test('rejects when Deepgram connection times out', async () => {

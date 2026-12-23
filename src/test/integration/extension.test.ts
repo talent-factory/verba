@@ -103,22 +103,53 @@ suite('Extension', () => {
 			});
 		}
 
-		// Last: choosing a template here makes later runs skip the picker.
-		test('continuous dictation stops if the setting becomes invalid while the key prompt is open', async () => {
+		test('valid local provider: continuous dictation refuses before the picker and the key prompt (VERBA-95)', async () => {
 			const showError = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
-			sinon.stub(vscode.window, 'showQuickPick').callsFake((async (items: any) => (await items)[0]) as any);
-			const inputBox = sinon.stub(vscode.window, 'showInputBox').callsFake(async () => {
-				await set('provider', 'lokal');
-				showError.resetHistory();
-				return 'dg-not-a-real-key';
-			});
+			const quickPick = sinon.stub(vscode.window, 'showQuickPick').resolves(undefined);
+			const inputBox = sinon.stub(vscode.window, 'showInputBox').resolves(undefined);
 			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
+			await set('provider', 'local');
+			assert.ok(showError.notCalled, 'the setting itself is valid');
 
 			await vscode.commands.executeCommand('dictation.startContinuous');
 
-			assert.ok(inputBox.calledOnce, 'the key prompt did not open');
 			assert.strictEqual(showError.callCount, 1);
-			assert.match(String(showError.firstCall.args[0]), /Unknown transcription provider "lokal"/);
+			assert.match(String(showError.firstCall.args[0]), /streams audio to Deepgram.*single dictation.*"deepgram"/);
+			assert.ok(quickPick.notCalled, 'got as far as the template picker');
+			assert.ok(inputBox.notCalled, 'asked for a Deepgram key');
 		});
+
+		// Last: choosing a template here makes later runs skip the picker.
+		for (const [name, provider, expected] of [
+			['becomes invalid', 'lokal', /Unknown transcription provider "lokal"/],
+			['changes to local (VERBA-95)', 'local', /streams audio to Deepgram/],
+		] as const) {
+			test(`continuous dictation stops if the setting ${name} while the key prompt is open`, async () => {
+				const showError = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+				sinon.stub(vscode.window, 'showQuickPick').callsFake((async (items: any) => (await items)[0]) as any);
+				const inputBox = sinon.stub(vscode.window, 'showInputBox').callsFake(async () => {
+					await set('provider', provider);
+					showError.resetHistory();
+					return 'dg-not-a-real-key';
+				});
+				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
+
+				await vscode.commands.executeCommand('dictation.startContinuous');
+				await deleteDeepgramKey();
+
+				assert.ok(inputBox.calledOnce, 'the key prompt did not open');
+				assert.strictEqual(showError.callCount, 1);
+				assert.match(String(showError.firstCall.args[0]), expected);
+			});
+		}
+
+		/** The prompt stores the key it got; without it, the next run asks again. */
+		async function deleteDeepgramKey(): Promise<void> {
+			(vscode.window.showQuickPick as unknown as sinon.SinonStub).callsFake(async (items: any) => {
+				const list = await items;
+				return list.find((i: any) => i.action === 'delete' || i.keyLabel === 'Deepgram');
+			});
+			await vscode.commands.executeCommand('dictation.manageApiKeys');
+		}
 	});
 });

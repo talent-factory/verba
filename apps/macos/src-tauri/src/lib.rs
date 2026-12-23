@@ -24,6 +24,7 @@ mod http;
 mod i18n;
 mod keys;
 mod hud;
+mod main_window;
 mod mcp_host;
 mod menu;
 mod menu_shortcut;
@@ -110,38 +111,22 @@ pub fn run() {
         .manage(permissions::PermissionState::new(permissions::check()))
         // Target app of a re-insert from the history window (VERBA-13).
         .manage(history_cmd::HistoryWindowState::default())
-        // The history window is created once (tauri.conf.json) and only ever
-        // hidden: closing it hands focus back to the app it was opened from.
+        // Every window is created once and only ever hidden, never destroyed: the
+        // WebView of `main` runs the dictation flow (VERBA-97). Closing hands focus
+        // back to the app the window was opened from.
         .on_window_event(|window, event| {
-            if window.label() == history_cmd::WINDOW {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let app = window.app_handle().clone();
-                    tauri::async_runtime::spawn(history_cmd::close_window(app));
-                }
-            }
-            // Same for the "Getting started" window (VERBA-10).
-            if window.label() == welcome::WINDOW {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let app = window.app_handle().clone();
-                    tauri::async_runtime::spawn(welcome::close_window(app));
-                }
-            }
-            // Same for the cost overview window (VERBA-51).
-            if window.label() == costs::WINDOW {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let app = window.app_handle().clone();
-                    tauri::async_runtime::spawn(costs::close_window(app));
-                }
-            }
-            // Same for the API key window (VERBA-64).
-            if window.label() == keys::WINDOW {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let app = window.app_handle().clone();
-                    tauri::async_runtime::spawn(keys::close_window(app));
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                match window.label() {
+                    history_cmd::WINDOW => drop(tauri::async_runtime::spawn(history_cmd::close_window(app))),
+                    welcome::WINDOW => drop(tauri::async_runtime::spawn(welcome::close_window(app))),
+                    costs::WINDOW => drop(tauri::async_runtime::spawn(costs::close_window(app))),
+                    keys::WINDOW => drop(tauri::async_runtime::spawn(keys::close_window(app))),
+                    main_window::WINDOW => drop(tauri::async_runtime::spawn(main_window::close_window(app))),
+                    _ => {
+                        let _ = window.hide();
+                    }
                 }
             }
         })
@@ -161,6 +146,7 @@ pub fn run() {
             focus::restore_focus,
             grepai::grepai_search,
             heartbeat::set_dictation_active,
+            main_window::main_window_reveal,
             keys::keys_status,
             keys::keys_set,
             keys::keys_delete,

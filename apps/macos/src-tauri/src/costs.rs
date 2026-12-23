@@ -118,14 +118,14 @@ pub(crate) fn wake_main(app: &AppHandle) {
 /// The hand-back target after the tray opened the window: another app in
 /// front becomes the target; with Verba in front (`None`, e.g. the window is
 /// already open and focused) the earlier target stays.
-fn next_target(current: Option<i32>, frontmost: Option<i32>) -> Option<i32> {
+pub(crate) fn next_target(current: Option<i32>, frontmost: Option<i32>) -> Option<i32> {
     frontmost.or(current)
 }
 
 /// Whether closing should hand focus back: there is a target, Verba is still
 /// in front (`frontmost_other` = `None`), and the user is not in another Verba
 /// window or the About panel.
-fn should_hand_back(target: Option<i32>, frontmost_other: Option<i32>, other_verba_window: bool) -> Option<i32> {
+pub(crate) fn should_hand_back(target: Option<i32>, frontmost_other: Option<i32>, other_verba_window: bool) -> Option<i32> {
     match (target, frontmost_other, other_verba_window) {
         (Some(pid), None, false) => Some(pid),
         _ => None,

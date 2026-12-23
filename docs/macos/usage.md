@@ -13,7 +13,7 @@ A hotkey press while idle starts recording; a press while recording stops and pr
 
 A successful dictation shows no macOS notification banner: the HUD is the feedback. Banners appear only when you have to do something, e.g. a blocked paste (press ⌘V), a missing Enter, skipped cleanup or an error.
 
-If Verba can't paste (e.g. Accessibility permission not yet granted, or the paste itself fails), the transcript is shown in Verba's window instead so you never lose it.
+If Verba can't paste (e.g. Accessibility permission not yet granted, or the paste itself fails), the transcript is shown in Verba's window instead so you never lose it. You can close that window; Verba keeps running and the app you came from gets focus back.
 
 ### Where the text goes
 

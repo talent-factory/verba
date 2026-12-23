@@ -38,6 +38,7 @@
   "ui.dismiss": "Dismiss",
 
   "notify.malformedConfig": "Verba: config.json has a syntax error and was ignored — using defaults; tray changes are not saved until it is fixed (tray → Open Configuration…).",
+  "notify.skippedExpansions": "Verba: {count} expansion(s) in config.json are ignored: blank, invalid, with invisible characters or too long (abbreviation max. 64, expansion max. 500 characters).",
   "notify.customPttKeys": "Verba: custom Push-to-Talk keys are not supported yet — using right-Command / right-Option.",
   "notify.hotkeyFailed": "Verba: could not register the hotkey {hotkey} — another app may already use it. The shortcut won't work until that's resolved.",
   "notify.recording": "Verba: recording…",

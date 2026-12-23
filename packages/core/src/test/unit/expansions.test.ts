@@ -3,7 +3,7 @@ import * as sinon from 'sinon';
 
 import { buildCleanupPrompt } from '../../cleanupService';
 import { resolveConfig } from '../../config';
-import { MAX_ABBREVIATION_LENGTH, MAX_EXPANSION_LENGTH, parseExpansions, toSafeExpansion } from '../../expansions';
+import { MAX_ABBREVIATION_LENGTH, MAX_EXPANSION_LENGTH, parseExpansions, skippedExpansionsWarning, toSafeExpansion } from '../../expansions';
 import { buildLocalCleanupMessages } from '../../localCleanup';
 
 const e = (expansion: string, abbreviation = 'mfg') => ({ abbreviation, expansion });
@@ -24,13 +24,13 @@ suite('expansions (VERBA-94)', () => {
 		});
 
 		test('keeps quotes, backslashes, accents, joiners and emoji', () => {
-			for (const text of ['Say "hi"', 'C:\\temp', 'Liebe Grüsse', 'a\u200Db', 'Danke \u2764\uFE0F', '👍']) {
+			for (const text of ['Say "hi"', 'C:\\temp', 'Liebe Grüsse', 'a\u200Db', 'Danke \u2764\uFE0F', '1\uFE0F\u20E3', '👍']) {
 				assert.deepStrictEqual(toSafeExpansion(e(text)), e(text));
 			}
 		});
 
 		test('rejects control and invisible characters in either field', () => {
-			for (const c of ['\u0000', '\u001B', '\u0085', '\u2028', '\u2029', '\u202E', '\u{E0041}', '\u200B', '\uFE00', '\uFE0F', '\u2764\uFE0F\uFE0F', '\uE000', '\uD800']) {
+			for (const c of ['\u0000', '\u001B', '\u0085', '\u2028', '\u2029', '\u202E', '\u{E0041}', '\u200B', '\uFE00', '\uFE0F', '\u2764\uFE0F\uFE0F', '1\uFE0F2\uFE0F', '#\uFE0F', '\uE000', '\uD800']) {
 				assert.strictEqual(toSafeExpansion(e(`a${c}b`)), undefined, JSON.stringify(c));
 				assert.strictEqual(toSafeExpansion(e('x', `a${c}b`)), undefined, JSON.stringify(c));
 			}
@@ -50,6 +50,11 @@ suite('expansions (VERBA-94)', () => {
 	test('parseExpansions counts the dropped entries; a non-array yields none', () => {
 		assert.deepStrictEqual(parseExpansions([e('x'), e('a\u2028b'), 42]), { valid: [e('x')], skipped: 2 });
 		assert.deepStrictEqual(parseExpansions('nope'), { valid: [], skipped: 0 });
+	});
+
+	test('the notice for skipped entries names count, source and the documented limits', () => {
+		const message = skippedExpansionsWarning(2, 'verba.expansions');
+		assert.match(message, /^2 expansion\(s\) in verba\.expansions .*at most 64 .*at most 500 /);
 	});
 
 	test('resolveConfig drops unusable entries and logs only their number', () => {

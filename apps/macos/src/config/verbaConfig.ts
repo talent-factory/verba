@@ -4,6 +4,7 @@ import {
 	resolveActiveTemplate,
 	cleanupContextFor,
 	ObjectConfigProvider,
+	parseExpansions,
 	DEFAULT_TEMPLATES,
 	type DetectedSurface,
 	type Expansion,
@@ -47,6 +48,7 @@ export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
 	previous?: Pick<MacConfig, 'provider' | 'localModel'> & Partial<Pick<MacConfig, 'cleanupProvider' | 'cleanupLocalModel'>>,
+	onSkippedExpansions?: (count: number) => void,
 ): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
 	let malformed = false;
@@ -72,6 +74,8 @@ export async function loadConfig(
 		history.enabled = false;
 	}
 	const resolved = resolveConfig(provider);
+	// Always reported, also 0, so the caller can tell when the number changed (VERBA-94).
+	onSkippedExpansions?.(parseExpansions(provider.get<unknown>('expansions', undefined)).skipped);
 	// VERBA-17: the default provider is the cloud. Standing in for a file we
 	// could not read, it would send the audio of a user who chose `local` to
 	// Deepgram. Keep the last good choice instead; without one, no provider

@@ -29,10 +29,11 @@ function normalize(s: string): string {
 	return s.replace(/[\r\n\t]+/g, ' ').trim();
 }
 
-/** Like the glossary's rule, but a single emoji variation selector right after
- *  an emoji ("❤️") is fine: long forms are prose. */
+/** Like the glossary's rule, but a single emoji variation selector right after a
+ *  pictograph ("❤️") or in a keycap ("1️⃣") is fine: long forms are prose. Not
+ *  `\p{Emoji}`, which also matches plain digits, `#` and `*`. */
 function hasUnsafeChars(s: string): boolean {
-	return hasUnsafePromptChars(s.replace(/(\p{Emoji})\uFE0F/gu, '$1'));
+	return hasUnsafePromptChars(s.replace(/(\p{Extended_Pictographic}|[0-9#*](?=\uFE0F\u20E3))\uFE0F/gu, '$1'));
 }
 
 /**
@@ -66,4 +67,9 @@ export function parseExpansions(raw: unknown): ParsedExpansions {
 	}
 	const valid = raw.map(toSafeExpansion).filter((e): e is Expansion => e !== undefined);
 	return { valid, skipped: raw.length - valid.length };
+}
+
+/** User-facing notice for dropped expansions of `source`; gives their number, never their content. */
+export function skippedExpansionsWarning(skipped: number, source: string): string {
+	return `${skipped} expansion(s) in ${source} were skipped (each entry needs a non-empty "abbreviation" of at most ${MAX_ABBREVIATION_LENGTH} and "expansion" of at most ${MAX_EXPANSION_LENGTH} characters, without control or invisible characters).`;
 }

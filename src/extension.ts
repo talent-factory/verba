@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -24,7 +24,6 @@ import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 	cleanupFile, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
 	isSameInsertTarget, transcribeWithRetry, mergeExpansions, parseExpansionsFile,
-	skippedExpansionsWarning,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 

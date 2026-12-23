@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { ObjectConfigProvider, resolveConfig, type ResolvedConfig } from '@verba/core';
+import { ObjectConfigProvider, parseExpansions, resolveConfig, skippedExpansionsWarning, type ResolvedConfig } from '@verba/core';
 
 /** MCP-specific settings from the `mcp.*` section of config.json. */
 export interface McpSettings {
@@ -65,6 +65,10 @@ export async function loadVerbaConfig(file: string = configPath(), read: ReadTex
 	const port = provider.get<unknown>('mcp.port', undefined);
 	if (port !== undefined && !isPort(port)) {
 		warnings.push('mcp.port must be an integer between 1024 and 65535; ignored');
+	}
+	const { skipped } = parseExpansions(provider.get<unknown>('expansions', undefined));
+	if (skipped > 0) {
+		warnings.push(skippedExpansionsWarning(skipped, 'config.json'));
 	}
 	const config = resolveConfig(provider);
 	// VERBA-15: the default `claude` must not stand in for a broken file — the

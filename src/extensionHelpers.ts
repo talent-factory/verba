@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { TranscriptionSettingsError } from './transcriptionService';
-import { Expansion, MAX_ABBREVIATION_LENGTH, MAX_EXPANSION_LENGTH, mergeGlossary, parseExpansions, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
+import { Expansion, mergeGlossary, parseExpansions, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -111,11 +111,6 @@ export function parseExpansionsFile(content: string): { valid: Expansion[]; skip
 		return { valid: [], skipped: 0, warning: '.verba-expansions.json must be a JSON array of {abbreviation, expansion} objects' };
 	}
 	return parseExpansions(parsed);
-}
-
-/** User-facing notice for dropped expansions of `source`; gives their number, never their content. */
-export function skippedExpansionsWarning(skipped: number, source: string): string {
-	return `${skipped} expansion(s) in ${source} were skipped (each entry needs a non-empty "abbreviation" of at most ${MAX_ABBREVIATION_LENGTH} and "expansion" of at most ${MAX_EXPANSION_LENGTH} characters, without control or invisible characters).`;
 }
 
 export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [

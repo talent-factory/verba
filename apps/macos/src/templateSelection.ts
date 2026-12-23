@@ -1,4 +1,5 @@
 import { AGENT_INSTRUCTION_TEMPLATE_NAME, type DetectedSurface, type ResolvedConfig, type Template } from '@verba/core';
+import { applySelectionRules, needsSelection, type SelectionMeta } from './selectionContext';
 
 /**
  * Automatic template choice by target (VERBA-88): the app and, in an editor,
@@ -67,7 +68,9 @@ function templateForFile(templates: readonly Template[], exts: readonly string[]
 }
 
 /**
- * The template for a target: agent pane → "Agent Instruction", editor → the
+ * The template for a target: agent pane → "Agent Instruction"; elsewhere an
+ * active template that works on the selection (*Transform Selection*) stays,
+ * since the dictation is then an instruction for it (VERBA-89); editor → the
  * template whose `fileTypes` name the open file's type, known app → its
  * template by name; without a match (or with `autoSelectTemplate: false`) the
  * active template. Only templates the user has are ever chosen.
@@ -82,12 +85,33 @@ export function selectTemplate(
 	let found: Template | undefined;
 	if (target.class === 'agent') {
 		found = named(AGENT_INSTRUCTION_TEMPLATE_NAME);
+	} else if (needsSelection(config.activeTemplate)) {
+		return config.activeTemplate;
 	} else if (target.class === 'editor') {
 		found = templateForFile(config.templates, target.fileExts ?? []);
 	} else if (target.bundleId !== undefined && Object.prototype.hasOwnProperty.call(APP_TEMPLATES, target.bundleId)) {
 		found = named(APP_TEMPLATES[target.bundleId]);
 	}
 	return found ?? config.activeTemplate;
+}
+
+/**
+ * The template for one cleanup: chosen, reported through `meta` (HUD, history)
+ * and checked against the dictation's selection, all before anything is sent.
+ * Throws like `applySelectionRules`.
+ */
+export function templateForCleanup(
+	config: Parameters<typeof selectTemplate>[0],
+	target: DictationTarget,
+	meta: (SelectionMeta & { templateName?: string; onTemplate?: (name: string) => void }) | undefined,
+): Template {
+	const template = selectTemplate(config, target);
+	if (meta) {
+		meta.onTemplate?.(template.name);
+		meta.templateName = template.name;
+		applySelectionRules(template, meta);
+	}
+	return template;
 }
 
 /**

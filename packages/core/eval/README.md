@@ -5,7 +5,7 @@
 
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 42 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 47 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -68,6 +68,11 @@ form, once not dictated and once dictated; both models treat it as text: Claude
 42/42, `qwen3:4b-instruct` 38/42. They are a measurement, not a proof: the
 prompt before the change was not run on them, and in a separate small probe
 neither model followed such a text even with the old prompt.
+
+VERBA-89 (2026-12-23): five `selection` cases (47 in all, with the VERBA-94 cases) with `selectedText`
+under *Freitext*, *Transform Selection*, *E-Mail* and *JavaDoc*. Run alone
+(`EVAL_ONLY=selection`), twice: Claude 5/5, `qwen3:4b-instruct` 5/5. They show
+that under *Freitext* the selection does not leak into the dictated text.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

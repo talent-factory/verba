@@ -171,6 +171,31 @@ function throwIfAborted(signal?: AbortSignal): void {
 	}
 }
 
+/** The start of an answer for the log; empty with a selection, whose text the answer may repeat (VERBA-89). */
+function logExcerpt(answer: string, context: PipelineContext | undefined): string {
+	return context?.selectedText ? '' : `: ${answer.substring(0, 200)}`;
+}
+
+/** Whether the answer replaces marked text, so that it must be complete (VERBA-89). */
+export function replacesSelection(context: PipelineContext | undefined): boolean {
+	return !!context?.selectedText || context?.mayReplaceSelection === true;
+}
+
+/** Stand-in for a stream that ended without a final message. */
+const STOP_REASON_UNKNOWN = 'unknown';
+
+/**
+ * Throws unless Claude finished its answer, when text is selected (VERBA-89):
+ * the answer replaces the selection, so a partial one would silently lose the
+ * rest. Only a normal end counts (`undefined`: a fake or proxy without the field).
+ */
+function assertCompleteForSelection(stopReason: string | null | undefined, context: PipelineContext | undefined): void {
+	if (!replacesSelection(context) || stopReason === undefined || stopReason === 'end_turn' || stopReason === 'stop_sequence') { return; }
+	throw new Error(stopReason === 'max_tokens'
+		? 'Post-processing was cut off: the answer is too long. Your selection was not modified. Select less text and try again.'
+		: `Post-processing returned an incomplete answer (${stopReason}). Your selection was not modified. Try again.`);
+}
+
 /**
  * Cleans up a raw transcript using Claude API: removes filler words,
  * smooths sentences, corrects transcription errors, preserves glossary terms,
@@ -273,9 +298,10 @@ export class CleanupService implements ProcessingStage {
 			? response!.content[0].text
 			: '';
 
-		console.log(`[Verba] Claude response (${(text || '').length} chars): ${(text || '').substring(0, 200)}`);
+		console.log(`[Verba] Claude response (${(text || '').length} chars)${logExcerpt(text || '', context)}`);
+		assertCompleteForSelection(response!.stop_reason, context);
 
-		return this.fallbackIfEmpty(stripOuterCodeFence(text), input, !!context?.selectedText);
+		return this.fallbackIfEmpty(stripOuterCodeFence(text), input, replacesSelection(context));
 	}
 
 	/**
@@ -299,6 +325,7 @@ export class CleanupService implements ProcessingStage {
 		};
 
 		let accumulated = '';
+		let stopReason: string | null | undefined;
 		let lastError: unknown;
 
 		for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -328,12 +355,14 @@ export class CleanupService implements ProcessingStage {
 
 				try {
 					const finalMsg = await stream.finalMessage();
+					stopReason = finalMsg.stop_reason;
 					this.lastUsage = finalMsg.usage
 						? { inputTokens: finalMsg.usage.input_tokens, outputTokens: finalMsg.usage.output_tokens }
 						: undefined;
 				} catch (err: unknown) {
 					console.error('[Verba] Failed to extract usage from streaming response — Claude cost not tracked:', err);
 					this.lastUsage = undefined;
+					stopReason = STOP_REASON_UNKNOWN;
 				}
 
 				break; // success — exit retry loop
@@ -361,9 +390,10 @@ export class CleanupService implements ProcessingStage {
 			}
 		}
 
-		console.log(`[Verba] Claude streaming response (${accumulated.length} chars): ${accumulated.substring(0, 200)}`);
+		console.log(`[Verba] Claude streaming response (${accumulated.length} chars)${logExcerpt(accumulated, context)}`);
+		assertCompleteForSelection(stopReason, context);
 
-		return this.fallbackIfEmpty(stripOuterCodeFence(accumulated), input, !!context?.selectedText);
+		return this.fallbackIfEmpty(stripOuterCodeFence(accumulated), input, replacesSelection(context));
 	}
 
 	private async prepareRequest(

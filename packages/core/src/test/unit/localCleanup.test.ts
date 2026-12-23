@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as sinon from 'sinon';
 
 import {
 	buildLocalCleanupMessages,
@@ -157,10 +158,36 @@ suite('LocalCleanupService', () => {
 		assert.strictEqual(await service.process('Timeout einbauen', { templatePrompt: 'Agent' }), long.trim());
 	});
 
+	test('an answer with done_reason "length" is an error only with a selection (VERBA-89)', async () => {
+		const cut = { status: 200, body: JSON.stringify({ message: { role: 'assistant', content: 'Halber Satz' }, done_reason: 'length' }) };
+		const service = new LocalCleanupService(new FakeTransport(() => cut));
+		await assert.rejects(() => service.process('kürzen', { selectedText: 'Ein ganzer Satz.' }), /cut off.*selection was not modified/);
+		assert.strictEqual(await service.process('Ein halber Satz'), 'Halber Satz');
+	});
+
 	test('an empty answer is rejected (raw transcript), and never touches a selection', async () => {
 		const service = new LocalCleanupService(new FakeTransport(() => chat('  ')));
 		await assert.rejects(() => service.process('roh'), LocalCleanupRejectedError);
 		await assert.rejects(() => service.process('übersetzen', { selectedText: 'Hallo' }), /selection was not modified/);
+	});
+
+	test('marked text whose content is not sent is protected too, and the length guard stays (VERBA-89)', async () => {
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})), { mayReplaceSelection: true });
+		const run = (body: string) => new LocalCleanupService(new FakeTransport(() => ({ status: 200, body }))).process('schreib ein Gedicht', context);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: 'Halb' }, done_reason: 'length' })), /cut off/);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: '' }, done_reason: 'stop' })), /not modified/);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: 'Die Katze sitzt still. '.repeat(9) } })), LocalCleanupRejectedError);
+	});
+
+	test('over a selection Ollama must report a context overflow instead of dropping text (VERBA-89)', async () => {
+		const transport = new FakeTransport(() => chat('Text.'));
+		const post = sinon.spy(transport, 'post');
+		const service = new LocalCleanupService(transport);
+		await service.process('kürzen', { selectedText: 'Ein Satz.' });
+		await service.process('kürzen');
+		const [selected, plain] = post.args.map(([, body]) => body as { truncate?: boolean; shift?: boolean });
+		assert.deepStrictEqual([selected.truncate, selected.shift], [false, false]);
+		assert.deepStrictEqual([plain.truncate, plain.shift], [undefined, undefined]);
 	});
 
 	test('a missing model is a LocalCleanupModelMissingError naming the pull command', async () => {

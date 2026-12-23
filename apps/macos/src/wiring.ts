@@ -14,7 +14,8 @@ import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { createKeytermReporter, transcribeWithNotice } from './keytermNotice';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
-import { selectTemplate, type DictationTarget } from './templateSelection';
+import { createSelectionPort, withSelectionRules } from './selectionContext';
+import { selectTemplate, templateForCleanup, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -291,10 +292,7 @@ export async function createDictationController(): Promise<{
 		process: async (transcript, context, signal, meta, onProgress) => {
 			const cfg = configState.current;
 			const surface = await detectTarget(command);
-			const template = selectTemplate(cfg, surface);
-			meta?.onTemplate?.(template.name);
-			// For the history entry (VERBA-13): the template this cleanup used.
-			if (meta) { meta.templateName = template.name; }
+			const template = templateForCleanup(cfg, surface, meta);
 			const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
 			// VERBA-51: hand this call's billed tokens to the controller and
 			// consume them, so a later failed call can't count them twice. If
@@ -303,7 +301,8 @@ export async function createDictationController(): Promise<{
 			cleanup.lastUsage = undefined;
 			try {
 				// The switch records who cleans in `meta` (HUD, timeout message).
-				return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta, onProgress);
+				const cleanupContext = cleanupContextFor(cfg, { ...withSelectionRules(context, template, meta), contextSnippets }, template);
+				return await cleanupSwitch.process(transcript, cleanupContext, signal, meta, onProgress);
 			} finally {
 				// (Read back after the await; TS would narrow it to the `undefined` set above.)
 				const usage = cleanup.lastUsage as CleanupService['lastUsage'];
@@ -359,6 +358,8 @@ export async function createDictationController(): Promise<{
 			},
 		},
 		projectGlossary,
+		// Selected text (VERBA-89): opt-in via `cleanup.selectionContext: true`.
+		selection: createSelectionPort(invoke, () => configState.current),
 		notifier,
 		store,
 		costs,

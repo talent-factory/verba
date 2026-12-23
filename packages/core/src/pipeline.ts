@@ -21,6 +21,9 @@ export interface PipelineContext {
 	glossary?: readonly string[];
 	/** Text that was selected in the editor when recording started. */
 	selectedText?: string;
+	/** Text is or may be marked although `selectedText` is unset (macOS, VERBA-89):
+	 * the answer replaces it, so an empty or partial one is an error, as with `selectedText`. */
+	mayReplaceSelection?: boolean;
 	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"), or
 	 *  the fixed cleanup language. Only a hint about the main language: passages in another
 	 *  language stay untranslated (VERBA-77). */

@@ -5,7 +5,7 @@
 
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 35 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 40 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -55,6 +55,11 @@ Full run with them: `qwen3:4b-instruct` 31/35 (the same four failures), Claude
 34/35 (`tpl-commit`, length ratio 1.62 over the limit of 1.6; no glossary, so
 its prompt is unchanged). No case holds an instruction-like term, so the result
 shows that terms did not regress, not how well the delimiting protects.
+
+VERBA-89 (2026-12-23): five `selection` cases (40 in all) with `selectedText`
+under *Freitext*, *Transform Selection*, *E-Mail* and *JavaDoc*. Run alone
+(`EVAL_ONLY=selection`), twice: Claude 5/5, `qwen3:4b-instruct` 5/5. They show
+that under *Freitext* the selection does not leak into the dictated text.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

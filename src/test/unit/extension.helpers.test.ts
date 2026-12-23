@@ -6,7 +6,7 @@ import * as os from 'os';
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
 	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
+	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 import { TranscriptionSettingsError } from '../../transcriptionService';
@@ -423,33 +423,5 @@ suite('transcribeWithRetry', () => {
 			transcribeWithRetry(async () => { throw new Error('401'); }, async () => assert.fail('asked'), () => false),
 			/401/,
 		);
-	});
-});
-
-suite('isSameInsertTarget', () => {
-	const main = { languageId: 'typescript' };
-	const settings = { languageId: 'jsonc' };
-	const terminal = {};
-
-	test('same document in front', () => {
-		assert.strictEqual(isSameInsertTarget({ document: main, terminal }, { document: main }, false), true);
-	});
-
-	test('settings.json in front instead of the dictated file', () => {
-		assert.strictEqual(isSameInsertTarget({ document: main }, { document: settings }, false), false);
-	});
-
-	test('Settings UI in front: does not fall through to the terminal', () => {
-		assert.strictEqual(isSameInsertTarget({ document: main, terminal }, { terminal }, false), false);
-	});
-
-	test('terminal dictation ignores the editor but not another terminal', () => {
-		assert.strictEqual(isSameInsertTarget({ terminal }, { document: settings, terminal }, true), true);
-		assert.strictEqual(isSameInsertTarget({ terminal }, { terminal: {} }, true), false);
-		assert.strictEqual(isSameInsertTarget({ terminal }, { document: settings }, true), false);
-	});
-
-	test('no target at all', () => {
-		assert.strictEqual(isSameInsertTarget({}, {}, false), false);
 	});
 });

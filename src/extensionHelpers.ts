@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { TranscriptionSettingsError } from './transcriptionService';
 import { Expansion, mergeGlossary, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
@@ -121,3 +122,79 @@ export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [
 ];
 
 export const WHISPER_MODEL_BASE_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main';
+
+/** Outcome of reading `verba.transcription.provider` and `verba.transcription.localModel`. */
+export type TranscriptionSetup =
+	| { kind: 'deepgram' }
+	| { kind: 'local'; model: { name: string; file: string } }
+	/** `provider` is what the user asked for, `'invalid'` when that is unknown. */
+	| { kind: 'blocked'; provider: 'local' | 'invalid'; message: string };
+
+/**
+ * Validates the transcription settings. An invalid value blocks dictation and
+ * never selects Deepgram: whoever chose (or tried to choose) offline
+ * transcription must not have audio sent to the cloud (VERBA-93).
+ * `localModel` only matters for the local provider.
+ */
+export function resolveTranscriptionSetup(provider: unknown, localModel: unknown): TranscriptionSetup {
+	if (provider === 'deepgram') { return { kind: 'deepgram' }; }
+	if (provider !== 'local') {
+		return {
+			kind: 'blocked',
+			provider: 'invalid',
+			message: `Unknown transcription provider "${provider}" in "verba.transcription.provider". Valid values: deepgram, local. Dictation is disabled until this is corrected.`,
+		};
+	}
+	const model = WHISPER_MODELS.find(m => m.name === localModel);
+	if (!model) {
+		return {
+			kind: 'blocked',
+			provider: 'local',
+			message: `Unknown model "${localModel}" in "verba.transcription.localModel". Valid models: ${WHISPER_MODELS.map(m => m.name).join(', ')}. Dictation is disabled until this is corrected.`,
+		};
+	}
+	return { kind: 'local', model };
+}
+
+/**
+ * Runs `transcribe`. If the transcription settings are invalid by then (they
+ * changed during the recording), the finished recording is not lost: `askRetry`
+ * shows the message and the user can retry after correcting the setting.
+ * Resolves `undefined` when the user gives up. Other errors are passed on, unless
+ * the recording was already kept: the corrected setting can still fail (model not
+ * downloaded, no API key), so then every error asks again.
+ * While `isBusy` (another dictation), a retry only asks again.
+ */
+export async function transcribeWithRetry<T>(
+	transcribe: () => Promise<T>,
+	askRetry: (message: string) => Promise<boolean>,
+	isBusy: () => boolean,
+): Promise<T | undefined> {
+	let kept = false;
+	for (;;) {
+		try {
+			return await transcribe();
+		} catch (err: unknown) {
+			if (!kept && !(err instanceof TranscriptionSettingsError)) { throw err; }
+			kept = true;
+			let message = err instanceof Error ? err.message : String(err);
+			do {
+				if (!await askRetry(message)) { return undefined; }
+				message = 'Another dictation is running. Finish it first, then retry.';
+			} while (isBusy());
+		}
+	}
+}
+
+/** Where `insertText` would put a text: the active document and terminal. */
+export interface InsertTarget {
+	document?: { readonly languageId: string };
+	terminal?: object;
+}
+
+/** Whether `insertText` would write to the same place now as `before` (same priority rules). */
+export function isSameInsertTarget(before: InsertTarget, now: InsertTarget, preferTerminal: boolean): boolean {
+	const resolve = (t: InsertTarget) => (preferTerminal && t.terminal) || t.document || t.terminal;
+	const target = resolve(now);
+	return target !== undefined && target === resolve(before);
+}

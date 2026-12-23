@@ -10,7 +10,7 @@
  * both hosts follow the same rules.
  */
 
-import { truncateKeyterms } from './deepgramProvider';
+import { estimateKeytermTokens, fillKeytermBudget } from './deepgramProvider';
 import { isSafeGlossaryTerm, mergeGlossary, prioritizeGlossary, type GlossaryTerm } from './glossary';
 
 /** Most terms a generated project glossary may hold (existing ones included). */
@@ -42,8 +42,8 @@ export const GLOSSARY_SCAN_LIMITS: GlossaryScanLimits = {
 
 /** Most candidates one scan returns. */
 const MAX_CANDIDATES = 100;
-/** Most terms taken from docs and manifests each (they are searched for in the docs). */
-const MAX_PHRASES = 1000;
+/** Most terms taken from docs and manifests each: every one is searched for in the docs, outside the time limit. */
+const MAX_PHRASES = 300;
 
 /** Access to one repository. All paths are relative to its root, with `/`. */
 export interface GlossaryScanHost {
@@ -105,7 +105,7 @@ export async function readRepoFile(fs: RepoFs, root: string, relPath: string, ma
 export interface GlossaryScanResult {
 	/** New terms, most important first; none is already in the glossary. */
 	candidates: string[];
-	/** Files that exist but were refused or unreadable. */
+	/** Files that exist but were refused, unreadable or (manifests) invalid. */
 	skippedFiles: number;
 	/** Whether a bound ended the scan early. */
 	truncated: boolean;
@@ -115,6 +115,8 @@ export interface GlossaryScanResult {
 export interface ManifestTerms {
 	project?: string;
 	dependencies: string[];
+	/** The file cannot be parsed. */
+	invalid?: boolean;
 }
 
 export const STOPWORDS = new Set([
@@ -203,12 +205,12 @@ export function parsePackageJson(content: string): ManifestTerms {
 	try {
 		pkg = JSON.parse(content);
 	} catch {
-		console.warn('[Verba] package.json has invalid JSON; ignored for the glossary');
-		return { dependencies: [] };
+		return { dependencies: [], invalid: true };
 	}
 	const { name, dependencies, devDependencies } = (pkg ?? {}) as Record<string, unknown>;
 	const terms: string[] = [];
-	for (const dep of Object.keys({ ...(dependencies as object), ...(devDependencies as object) })) {
+	const keys = (value: unknown): string[] => typeof value === 'object' && value !== null ? Object.keys(value) : [];
+	for (const dep of new Set([...keys(dependencies), ...keys(devDependencies)])) {
 		// `@deepgram/sdk` is spoken as "Deepgram" or "SDK", never with its scope.
 		const [, scope, name] = /^@([^/]+)\/(.+)$/.exec(dep) ?? [undefined, undefined, dep];
 		if (scope && scope !== 'types') { terms.push(scope); }
@@ -357,7 +359,8 @@ interface Evidence {
 function rank(evidence: Evidence): string[] {
 	const words = countWords(evidence.docs);
 	const proseWords = countWords(evidence.docsProse);
-	const dependencies = new Set(evidence.dependencies.map(d => preferredSpelling(d, proseWords)));
+	const spellings = preferredSpellings(proseWords);
+	const dependencies = new Set(evidence.dependencies.map(d => spellings.get(d.toLowerCase()) ?? d));
 	const phrases = new Set([...evidence.phrases, ...dependencies]);
 
 	const scoreOf = (term: string): number => {
@@ -380,7 +383,7 @@ function rank(evidence: Evidence): string[] {
 		return score - Math.max(0, term.length - 20) / 4;
 	};
 
-	const project = evidence.project && preferredSpelling(evidence.project, proseWords);
+	const project = evidence.project && (spellings.get(evidence.project.toLowerCase()) ?? evidence.project);
 	const scored = [...new Set([...phrases, ...evidence.sourceFiles.keys()])]
 		.map(term => ({ term, score: scoreOf(term) }))
 		.filter(({ score }) => score >= 0)
@@ -388,10 +391,15 @@ function rank(evidence: Evidence): string[] {
 	return project ? [project, ...scored.map(s => s.term)] : scored.map(s => s.term);
 }
 
-/** A package name as the docs write it (`verba` in package.json, "Verba" in the README). */
-function preferredSpelling(name: string, proseWords: Map<string, number>): string {
-	const spellings = [...proseWords].filter(([word]) => word.toLowerCase() === name.toLowerCase());
-	return spellings.sort((a, b) => b[1] - a[1])[0]?.[0] ?? name;
+/** How the docs write a word most often, by its lower case (`verba` in package.json, "Verba" in the README). */
+function preferredSpellings(proseWords: Map<string, number>): Map<string, string> {
+	const spellings = new Map<string, string>();
+	for (const [word, count] of proseWords) {
+		const key = word.toLowerCase();
+		const best = spellings.get(key);
+		if (best === undefined || count > proseWords.get(best)!) { spellings.set(key, word); }
+	}
+	return spellings;
 }
 
 const MANIFESTS: [string, (content: string) => ManifestTerms][] = [
@@ -424,13 +432,15 @@ export async function generateGlossaryCandidates(
 	};
 
 	let project: string | undefined;
-	const dependencies: string[] = [];
+	let dependencies: string[] = [];
 	for (const [file, parse] of MANIFESTS) {
 		const content = await read(file);
 		if (content === undefined) { continue; }
 		const terms = parse(content);
-		project ??= terms.project;
-		dependencies.push(...terms.dependencies);
+		if (terms.invalid) { skippedFiles++; }
+		const name = terms.project?.trim();
+		if (name && isNameLike(name)) { project ??= name; }
+		dependencies = dependencies.concat(terms.dependencies);
 	}
 	let docs = '';
 	for (const file of DOC_FILES) {
@@ -490,6 +500,9 @@ export async function generateGlossaryCandidates(
 	return { candidates: candidates.slice(0, MAX_CANDIDATES), skippedFiles, truncated };
 }
 
+/** Stand-ins of 16 characters for terms not known yet; 40 of them just fill the budget. */
+const TYPICAL_TERMS = Array.from({ length: MAX_GENERATED_GLOSSARY_TERMS }, (_, i) => `placeholderNam${i + 10}`);
+
 /** How a project glossary relates to what Deepgram gets. */
 export interface GlossaryCapacity {
 	/** Distinct terms in the project glossary. */
@@ -498,7 +511,7 @@ export interface GlossaryCapacity {
 	sent: number;
 	/** Most terms the project glossary should hold, {@link MAX_GENERATED_GLOSSARY_TERMS} or fewer. */
 	limit: number;
-	/** How many of `candidates`, taken from the start, may still be added. */
+	/** How many terms may still be added. */
 	free: number;
 }
 
@@ -507,8 +520,9 @@ export interface GlossaryCapacity {
  * left by the global terms ends earlier. Calculated for `multi`, where a term
  * costs most (VERBA-83), so the result holds for every transcription language.
  *
- * `candidates` are assumed to be appended unmarked and in order. Another
- * selection can cost more; check it by passing it as `project`.
+ * `candidates` are assumed to be appended unmarked and in order; places beyond
+ * them are counted for names of typical length. Another selection can cost
+ * more; check it by passing it as `project`.
  */
 export function glossaryCapacity(
 	project: readonly GlossaryTerm[],
@@ -516,11 +530,11 @@ export function glossaryCapacity(
 	candidates: readonly string[] = [],
 ): GlossaryCapacity {
 	const existing = prioritizeGlossary(project);
-	const added = candidates.slice(0, Math.max(0, MAX_GENERATED_GLOSSARY_TERMS - existing.length));
-	const keyterms = new Set(truncateKeyterms(mergeGlossary([...project, ...added], global), 'multi'));
-	const sent = existing.filter(t => keyterms.has(t)).length;
-	const sentAdded = added.filter(t => keyterms.has(t)).length;
-	const allSent = sent === existing.length && sentAdded === added.length;
-	const limit = allSent ? MAX_GENERATED_GLOSSARY_TERMS : Math.min(MAX_GENERATED_GLOSSARY_TERMS, sent + sentAdded);
+	const added = [...candidates, ...TYPICAL_TERMS].slice(0, Math.max(0, MAX_GENERATED_GLOSSARY_TERMS - existing.length));
+	// Same rule as `truncateKeyterms`, without its log line: these terms are not sent now.
+	const { keyterms } = fillKeytermBudget(mergeGlossary([...project, ...added], global), t => estimateKeytermTokens(t, 'multi'));
+	const fits = new Set(keyterms);
+	const sent = existing.filter(t => fits.has(t)).length;
+	const limit = Math.min(MAX_GENERATED_GLOSSARY_TERMS, sent + added.filter(t => fits.has(t)).length);
 	return { existing: existing.length, sent, limit, free: Math.max(0, limit - existing.length) };
 }

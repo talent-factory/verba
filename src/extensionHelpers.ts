@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { Expansion, mergeGlossary, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
+import { Expansion, glossaryCapacity, mergeGlossary, parseGlossaryEntries, parseGlossaryFile, toGlossaryTerm, type GlossaryCapacity, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -95,6 +95,33 @@ export function mergeGeneratedTerms(
 	const before = byTerm.size;
 	generated.forEach(keep);
 	return { entries: [...byTerm.values()], added: byTerm.size - before };
+}
+
+/** Quick Pick items for generated terms: only as many as still fit are preselected (VERBA-96). */
+export function glossaryPickItems(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+): { items: { label: string; picked: boolean }[]; capacity: GlossaryCapacity } {
+	const capacity = glossaryCapacity(parseGlossaryEntries(existing), globalEntries, candidates);
+	return { items: candidates.map((label, i) => ({ label, picked: i < capacity.free })), capacity };
+}
+
+/**
+ * The project glossary after the user's selection. New terms follow in the
+ * order of the ranking, not of the clicks. `overLimit` is set when it holds
+ * more terms than it should; the command then asks before saving.
+ */
+export function applyGlossarySelection(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+	selected: readonly string[],
+): { entries: GlossaryEntry[]; added: number; overLimit?: GlossaryCapacity } {
+	const labels = new Set(selected);
+	const merged = mergeGeneratedTerms(existing, candidates.filter(term => labels.has(term)));
+	const capacity = glossaryCapacity(parseGlossaryEntries(merged.entries), globalEntries);
+	return { ...merged, overLimit: capacity.existing > capacity.limit ? capacity : undefined };
 }
 
 /**

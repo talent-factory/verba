@@ -271,7 +271,8 @@ up much of Deepgram's budget ([how the limit works](concepts/glossary.md#adaptiv
 The scan reads only files inside the project: files ignored by Git, links that
 lead outside, files that look like they hold secrets and files over 512 KB are
 left out. If `projectRoot` is not a Git repository, the server walks the
-directory instead and skips hidden and build directories. It stops after 5000
+directory instead and skips hidden and build directories; it does the same, with
+a warning, if Git cannot list the files. It stops after 5000
 source files or 10 seconds and says so in `warnings`.
 
 ### Find an earlier dictation

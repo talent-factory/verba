@@ -50,60 +50,97 @@ function gitEnv(): NodeJS.ProcessEnv {
 		GIT_PROTOCOL_FROM_USER: '0',
 		GIT_ASKPASS: '/usr/bin/false',
 		SSH_ASKPASS: '/usr/bin/false',
+		LC_ALL: 'C', // its messages are matched below
 	};
 }
 
-/** Tracked and untracked files that are not ignored; `undefined` if git cannot tell (no repository, no git, timeout). */
-function gitFiles(root: string): Promise<string[] | undefined> {
+/** What git lists below `root`, or why it cannot. */
+type GitListing = { files: string[]; incomplete: boolean } | 'no-repository' | 'failed';
+
+/** Tracked and untracked files that are not ignored. */
+function gitFiles(root: string): Promise<GitListing> {
 	const args = [...SAFE_GIT_CONFIG, '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'];
+	// Windows looks for `git` in the working directory first, which may be the
+	// scanned project: use a directory it does not control.
+	const options = { cwd: path.dirname(process.execPath), env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT };
 	return new Promise((resolve) => {
-		execFile('git', args, { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT }, (err, stdout) => {
-			resolve(err ? undefined : stdout.split('\0').filter(Boolean));
+		execFile('git', args, options, (err, stdout, stderr) => {
+			if (err) {
+				resolve(/not a git repository/i.test(stderr) ? 'no-repository' : 'failed');
+			} else {
+				resolve({ files: stdout.split('\0').filter(Boolean), incomplete: /could not open directory/i.test(stderr) });
+			}
 		});
 	});
 }
 
 /** Source files below `root` without git: bounded, follows no links, skips the ignored directories. */
-async function walkFiles(root: string): Promise<{ files: string[]; truncated: boolean }> {
+async function walkFiles(root: string): Promise<{ files: string[]; truncated: boolean; incomplete: boolean }> {
 	const files: string[] = [];
 	const dirs = [''];
 	const deadline = Date.now() + GIT_TIMEOUT_MS;
 	let entries = 0;
+	let incomplete = false;
 	for (let dir = dirs.shift(); dir !== undefined; dir = dirs.shift()) {
-		let handle;
 		try {
-			handle = await fs.opendir(path.join(root, dir));
+			for await (const entry of await fs.opendir(path.join(root, dir))) {
+				if (++entries > MAX_WALK_ENTRIES || files.length > GLOSSARY_SCAN_LIMITS.maxFiles || Date.now() > deadline) {
+					return { files, truncated: true, incomplete };
+				}
+				const relPath = dir ? `${dir}/${entry.name}` : entry.name;
+				if (entry.isDirectory() && !isIgnoredGlossaryDir(entry.name)) {
+					dirs.push(relPath);
+				} else if (entry.isFile() && isGlossarySourceFile(relPath)) {
+					files.push(relPath);
+				}
+			}
 		} catch {
-			continue; // no permission, or removed meanwhile
-		}
-		for await (const entry of handle) {
-			if (++entries > MAX_WALK_ENTRIES || files.length > GLOSSARY_SCAN_LIMITS.maxFiles || Date.now() > deadline) {
-				return { files, truncated: true };
-			}
-			const relPath = dir ? `${dir}/${entry.name}` : entry.name;
-			if (entry.isDirectory() && !isIgnoredGlossaryDir(entry.name)) {
-				dirs.push(relPath);
-			} else if (entry.isFile() && isGlossarySourceFile(relPath)) {
-				files.push(relPath);
-			}
+			if (dir === '') { throw new Error('projectRoot cannot be listed (no permission?)'); }
+			incomplete = true;
 		}
 	}
-	return { files, truncated: false };
+	return { files, truncated: false, incomplete };
 }
 
-/** File access of the glossary generator for a project directory. */
-export function repoScanHost(root: string): GlossaryScanHost {
+// Neither extra flag exists on Windows. O_NONBLOCK: opening a FIFO must not hang.
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+const OPEN_FLAGS_NO_LINK = OPEN_FLAGS | (constants.O_NOFOLLOW ?? 0);
+
+/** Reads a `.verba-glossary.json`: a regular file (or a link to one) of bounded size. */
+export async function readGlossaryText(file: string): Promise<string> {
+	const handle = await fs.open(file, OPEN_FLAGS);
+	try {
+		const stat = await handle.stat();
+		if (!stat.isFile() || stat.size > GLOSSARY_SCAN_LIMITS.maxFileBytes) {
+			throw new Error('not a regular file or too large');
+		}
+		return await handle.readFile('utf-8');
+	} finally {
+		await handle.close();
+	}
+}
+
+/** File access of the glossary generator for a project directory; `warnings` fills up while listing. */
+export function repoScanHost(root: string): GlossaryScanHost & { warnings: string[] } {
+	const warnings: string[] = [];
 	return {
+		warnings,
 		async listFiles() {
-			const files = await gitFiles(root);
-			return files ? { files, truncated: false } : walkFiles(root);
+			const git = await gitFiles(root);
+			if (git === 'failed') {
+				warnings.push('Git could not list the files, so the directory was searched instead: candidates may come from files Git ignores.');
+			}
+			const listing = typeof git === 'string' ? await walkFiles(root) : { ...git, truncated: false };
+			if (listing.incomplete) {
+				warnings.push('Some directories could not be read; the candidates come from a part of the project.');
+			}
+			if (typeof git !== 'string' && git.files.length === 0) {
+				warnings.push('Git lists no files in projectRoot; it may be ignored by a repository above it.');
+			}
+			return { files: listing.files, truncated: listing.truncated };
 		},
 		readFile: (relPath, maxBytes) => readRepoFile({
-			realpath: fs.realpath,
-			open: fs.open,
-			sep: path.sep,
-			// The last two do not exist on Windows.
-			openFlags: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+			realpath: fs.realpath, open: fs.open, sep: path.sep, openFlags: OPEN_FLAGS_NO_LINK,
 		}, root, relPath, maxBytes),
 	};
 }

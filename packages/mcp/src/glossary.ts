@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 
 import {
-	generateGlossaryCandidates, glossaryCapacity, mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE,
+	generateGlossaryCandidates, glossaryCapacity, MAX_GLOSSARY_TERM_LENGTH, mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE,
 	type GlossaryCapacity, type GlossaryScanHost, type GlossaryTerm,
 } from '@verba/core';
 
@@ -26,6 +26,7 @@ export interface GlossaryResult {
  */
 export async function loadGlossary(globalTerms: readonly GlossaryTerm[], projectRoot: string | undefined, read: ReadText): Promise<GlossaryResult> {
 	let projectFileProblem: string | undefined;
+	const warnings: string[] = [];
 	let project: GlossaryTerm[] = [];
 	if (projectRoot !== undefined) {
 		if (!path.isAbsolute(projectRoot)) {
@@ -36,6 +37,9 @@ export async function loadGlossary(globalTerms: readonly GlossaryTerm[], project
 			const parsed = parseGlossaryFile(await read(file));
 			project = parsed.entries;
 			projectFileProblem = parsed.warning;
+			if (parsed.ignored > 0) {
+				warnings.push(`${parsed.ignored} entries of ${PROJECT_GLOSSARY_FILE} are ignored: malformed, over ${MAX_GLOSSARY_TERM_LENGTH} characters, or with a line break, control or invisible character.`);
+			}
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
 				projectFileProblem = `could not read ${file}: ${(err as Error)?.message ?? String(err)}`;
@@ -48,7 +52,7 @@ export async function loadGlossary(globalTerms: readonly GlossaryTerm[], project
 		merged: mergeGlossary(project, globalTerms),
 		projectEntries: project,
 		projectFileProblem,
-		warnings: projectFileProblem ? [projectFileProblem] : [],
+		warnings: projectFileProblem ? [projectFileProblem] : warnings,
 	};
 }
 
@@ -73,7 +77,7 @@ export async function suggestGlossary(
 	globalTerms: readonly GlossaryTerm[],
 	projectRoot: string,
 	read: ReadText,
-	host: GlossaryScanHost,
+	host: GlossaryScanHost & { warnings?: readonly string[] },
 ): Promise<GlossarySuggestion> {
 	const glossary = await loadGlossary(globalTerms, projectRoot, read);
 	if (glossary.projectFileProblem) {
@@ -81,12 +85,12 @@ export async function suggestGlossary(
 	}
 	const scan = await generateGlossaryCandidates(host, glossary.merged);
 	const capacity = glossaryCapacity(glossary.projectEntries, globalTerms, scan.candidates);
-	const warnings = capacityWarnings(capacity);
+	const warnings = [...glossary.warnings, ...capacityWarnings(capacity), ...(host.warnings ?? [])];
 	if (scan.truncated) {
 		warnings.push('The repository exceeds a scan limit (files, size or time); the candidates come from a part of it.');
 	}
 	if (scan.skippedFiles > 0) {
-		warnings.push(`${scan.skippedFiles} files were skipped (too large, unreadable, or links that may not be followed).`);
+		warnings.push(`${scan.skippedFiles} files were skipped (too large, unreadable, invalid, or links that may not be followed).`);
 	}
 	return { candidates: scan.candidates, existing: capacity.existing, limit: capacity.limit, free: capacity.free, warnings };
 }

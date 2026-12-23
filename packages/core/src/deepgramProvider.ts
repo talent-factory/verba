@@ -276,7 +276,7 @@ export function fallbackKeyterms(keyterms: string[]): string[] {
 }
 
 /** The longest prefix of `terms` whose estimated tokens fit {@link KEYTERM_TOKEN_BUDGET}. */
-function fillKeytermBudget(
+export function fillKeytermBudget(
 	terms: string[],
 	estimate: (term: string) => number
 ): { keyterms: string[]; tokenCount: number } {

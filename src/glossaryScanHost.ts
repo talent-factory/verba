@@ -3,6 +3,16 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { GLOSSARY_IGNORED_DIRS, GLOSSARY_SCAN_LIMITS, GLOSSARY_SOURCE_EXTENSIONS, readRepoFile, type GlossaryScanHost } from '@verba/core';
 
+/**
+ * What `isGlossarySourceFile` drops anyway; left out of the search already, or
+ * tests and declarations would use up its limit. Flat, since a glob's braces
+ * should not be nested.
+ */
+const EXCLUDE = `{${[
+	...[...GLOSSARY_IGNORED_DIRS, '.*'].map(dir => `**/${dir}/**`),
+	...['*.test.*', '*.spec.*', '*.d.ts', 'test_*.py', '*_test.py'].map(file => `**/${file}`),
+].join(',')}}`;
+
 /** File access of the glossary generator (`@verba/core`) for a workspace folder. */
 export function workspaceScanHost(folder: vscode.WorkspaceFolder): GlossaryScanHost {
 	const root = folder.uri.fsPath;
@@ -10,7 +20,7 @@ export function workspaceScanHost(folder: vscode.WorkspaceFolder): GlossaryScanH
 		async listFiles() {
 			const found = await vscode.workspace.findFiles(
 				new vscode.RelativePattern(folder, `**/*.{${GLOSSARY_SOURCE_EXTENSIONS.join(',')}}`),
-				`**/{${GLOSSARY_IGNORED_DIRS.join(',')},.*}/**`,
+				EXCLUDE,
 				GLOSSARY_SCAN_LIMITS.maxFiles + 1,
 			);
 			return {

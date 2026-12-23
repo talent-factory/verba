@@ -223,15 +223,26 @@ export function parsePackageJson(content: string): ManifestTerms {
 }
 
 export function parsePomXml(content: string): ManifestTerms {
-	// The first artifactId is the project's own, unless a <parent> precedes it.
-	const parentEnd = content.indexOf('</parent>');
-	const own = /<artifactId>([^<]+)<\/artifactId>/.exec(parentEnd < 0 ? content : content.slice(parentEnd))?.[1].trim();
+	// The first artifactId outside <parent>, which may stand before or after it.
+	const parentStart = content.indexOf('<parent>');
+	const parentEnd = parentStart < 0 ? -1 : content.indexOf('</parent>', parentStart);
+	const withoutParent = parentEnd < 0 ? content : content.slice(0, parentStart) + content.slice(parentEnd);
+	const own = /<artifactId>([^<]+)<\/artifactId>/.exec(withoutParent)?.[1].trim();
 	const ids = [...content.matchAll(/<(?:artifactId|groupId)>([^<]+)<\/(?:artifactId|groupId)>/g)].map(m => m[1].trim());
 	return { project: own, dependencies: ids.filter(id => id !== own) };
 }
 
 export function parsePyprojectToml(content: string): ManifestTerms {
-	const project = /^name[ \t]*=[ \t]*"([^"\n]+)"/m.exec(content)?.[1];
+	// Other tables have a `name` too (`[[tool.uv.index]]`).
+	const names: Record<string, string | undefined> = {};
+	let section = '';
+	for (const line of content.split('\n')) {
+		const header = /^\[\[?([\w][^\]]*)\]/.exec(line);
+		if (header) { section = header[1].trim(); }
+		const name = /^name[ \t]*=[ \t]*["']([^"']+)["']/.exec(line)?.[1];
+		if (name) { names[section] ??= name; }
+	}
+	const project = names['project'] ?? names['tool.poetry'];
 	const deps = [...content.matchAll(/^[ \t]*"([a-zA-Z0-9_-]+)(?:[>=<~!].*)?"/gm)].map(m => m[1]);
 	return { project, dependencies: deps.filter(d => d !== project) };
 }
@@ -294,11 +305,18 @@ export function parseDocs(content: string): string[] {
 }
 
 function withoutCodeBlocks(markdown: string): string {
-	let inBlock = false;
+	let open: string | undefined;
 	return markdown.split('\n').filter((line) => {
-		const fence = /^ {0,8}(?:```|~~~)/.test(line);
-		if (fence) { inBlock = !inBlock; }
-		return !fence && !inBlock;
+		const [, fence, rest] = /^ {0,8}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+		if (open !== undefined) {
+			// Only a bare fence of the same kind, at least as long, ends the block.
+			if (fence?.startsWith(open) && rest.trim() === '') { open = undefined; }
+			return false;
+		}
+		// "```npm i acme```" on one line is a code span.
+		if (fence === undefined || (fence[0] === '`' && rest.includes('`'))) { return true; }
+		open = fence;
+		return false;
 	}).join('\n');
 }
 
@@ -441,10 +459,11 @@ export async function generateGlossaryCandidates(
 		if (name && isNameLike(name)) { project ??= name; }
 		dependencies = dependencies.concat(terms.dependencies);
 	}
-	let docs = '';
+	const docFiles: string[] = [];
 	for (const file of DOC_FILES) {
-		docs += `${await read(file) ?? ''}\n`;
+		docFiles.push(await read(file) ?? '');
 	}
+	const docs = docFiles.join('\n');
 	const names = (terms: string[]): string[] => terms.filter(isNameLike).slice(0, MAX_PHRASES);
 
 	const listing = await host.listFiles();
@@ -480,11 +499,11 @@ export async function generateGlossaryCandidates(
 
 	const ranked = rank({
 		sourceFiles,
-		phrases: names(parseDocs(docs)),
+		phrases: names(docFiles.flatMap(parseDocs)),
 		dependencies: names(dependencies),
 		project,
 		docs,
-		docsProse: prose(docs),
+		docsProse: docFiles.map(prose).join('\n'),
 	});
 	const known = new Set(existingTerms.map(t => t.toLowerCase()));
 	const candidates = filterTerms(ranked, existingTerms).filter((term) => {

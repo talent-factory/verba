@@ -117,6 +117,8 @@ suite('parsePomXml', () => {
 	test('the project is the own artifactId, not that of the parent (VERBA-96)', () => {
 		const m = parsePomXml('<project><parent><artifactId>boot-parent</artifactId></parent><artifactId>orders</artifactId></project>');
 		assert.deepStrictEqual(m, { project: 'orders', dependencies: ['boot-parent'] });
+		const parentLast = parsePomXml('<project><artifactId>my-app</artifactId><parent><artifactId>boot</artifactId></parent><dependency><artifactId>lombok</artifactId></dependency></project>');
+		assert.deepStrictEqual(parentLast, { project: 'my-app', dependencies: ['boot', 'lombok'] });
 	});
 
 	test('handles no matches', () => {
@@ -140,6 +142,13 @@ dependencies = [
 		assert.ok(result.includes('requests'));
 		assert.ok(result.includes('click'));
 		assert.ok(result.includes('pydantic'));
+	});
+
+	test('the project name comes from [project] or [tool.poetry] only (VERBA-96)', () => {
+		const index = '[[tool.uv.index]]\nname = "pytorch"\n';
+		assert.strictEqual(parsePyprojectToml(`${index}[project]\nname = "acme"\n[tool.x]\nname = "other"`).project, 'acme');
+		assert.strictEqual(parsePyprojectToml(`${index}[tool.poetry]\nname = 'acme'`).project, 'acme');
+		assert.strictEqual(parsePyprojectToml(index).project, undefined);
 	});
 
 	test('handles no matches', () => {
@@ -267,6 +276,13 @@ Some text here.
 		assert.ok(!result.some(t => t.endsWith(':')));
 	});
 
+	test('only a matching fence ends a code block (VERBA-96)', () => {
+		assert.deepStrictEqual(parseDocs('```npm i acme```\n## OrderSaga'), ['OrderSaga'], 'a one-line span is no block');
+		assert.deepStrictEqual(parseDocs('````md\n```\n# Inner\n```\n~~~\n````\n# After'), ['After']);
+		assert.deepStrictEqual(parseDocs('~~~\n```\n# Inner\n~~~~\n# After'), ['After']);
+		assert.deepStrictEqual(parseDocs('```sh\n# Inner\n```sh\n# Inner2\n```\n# After'), ['After'], 'a closing fence has no language');
+	});
+
 	test('returns empty for content without headings or bold', () => {
 		const result = parseDocs('Just plain text without any special formatting.');
 		assert.deepStrictEqual(result, []);
@@ -389,6 +405,11 @@ suite('generateGlossaryCandidates (VERBA-96)', () => {
 		}), []);
 		assert.ok(candidates.includes('Ollama') && !candidates.includes('Install'), candidates.join());
 		assert.ok(candidates.indexOf('zod-lib') < candidates.indexOf('abc-lib'));
+	});
+
+	test('an open code block in README.md does not hide CLAUDE.md', async () => {
+		const { candidates } = await generateGlossaryCandidates(repo({ 'README.md': '```\nunclosed', 'CLAUDE.md': '**FleetPilot**' }), []);
+		assert.deepStrictEqual(candidates, ['FleetPilot']);
 	});
 
 	test('scans a Rust crate, tests left out', async () => {

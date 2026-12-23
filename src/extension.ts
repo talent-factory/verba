@@ -143,6 +143,14 @@ export function activate(context: vscode.ExtensionContext) {
 	let continuousHeldSegments: string[] = [];
 	let continuousAbortController: AbortController | null = null;
 	let continuousStopInProgress = false;
+	/** From the command until the session runs; `isRecording` is still false then. */
+	let continuousStarting = false;
+	let continuousDocument: vscode.TextDocument | undefined;
+	/**
+	 * The settings ended the session (VERBA-95). They are probably in front, so
+	 * remaining segments are only inserted into `continuousDocument`.
+	 */
+	let continuousEndedBySettings = false;
 
 	function applyTranscriptionProvider(): void {
 		const config = vscode.workspace.getConfiguration('verba.transcription');
@@ -862,7 +870,8 @@ export function activate(context: vscode.ExtensionContext) {
 				vscode.window.showWarningMessage('Verba: Failed to reload language setting. Changes may not take effect until VS Code is restarted.');
 			}
 			endContinuousIfRefused();
-			statusBar.setIdle(selectedTemplate?.name);
+			// A stopping session sets the status bar to idle itself.
+			if (!continuousStopInProgress) { statusBar.setIdle(selectedTemplate?.name); }
 		}
 		if (e.affectsConfiguration('verba.language')) {
 			try { applyLanguageSetting(); } catch (err) {
@@ -1285,12 +1294,12 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// --- Continuous Dictation Command ---
 
-	/** Stops the running session; what was already said is still processed and inserted. */
+	/** Stops the running session; what was already said is still processed. */
 	async function stopContinuous(active: ContinuousRecorder): Promise<void> {
 		continuousStopInProgress = true;
 		try {
 			console.log(`[Verba] Stopping continuous recording (${continuousSegmentsInserted} segments so far)`);
-			await active.stop();
+			await active.stop(continuousEndedBySettings);
 			console.log('[Verba] Recorder stopped, waiting for segment queue to drain...');
 			// Wait for all pending segment processing
 			await continuousSegmentQueue;
@@ -1314,24 +1323,35 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 	}
 
+	/** Whether a session ended by the settings must not insert: another editor, or the settings, are in front. */
+	function continuousTargetGone(): boolean {
+		return continuousEndedBySettings && vscode.window.activeTextEditor?.document !== continuousDocument;
+	}
+
 	/** Ends a running or starting session if the changed settings rule out Deepgram (VERBA-95). */
 	function endContinuousIfRefused(): void {
 		if (transcriptionService.streamingRefusal() === undefined || !continuousRecorder) { return; }
+		continuousEndedBySettings = true;
 		switch (actionWhenStreamingRefused(continuousRecorder, continuousStopInProgress)) {
 			case 'stop':
 				vscode.window.showWarningMessage(
-					'Verba: Continuous dictation stopped. It streams audio to Deepgram, which the changed transcription settings no longer allow.'
+					'Verba: Stopping continuous dictation. It streams audio to Deepgram, which the changed transcription settings no longer allow.'
 				);
 				void stopContinuous(continuousRecorder);
 				break;
 			case 'cancel':
-				// The pending start() rejects; the command then reports the refusal.
+				// The pending start() rejects; the command then reports it.
 				continuousRecorder.dispose();
 				break;
 		}
 	}
 
 	const startContinuousCommand = vscode.commands.registerCommand('dictation.startContinuous', async () => {
+		// Not the user's stop: don't let the shortcut discard the segment in progress.
+		if (continuousStopInProgress && continuousEndedBySettings) {
+			vscode.window.setStatusBarMessage('Verba: Continuous dictation is already stopping...', 3000);
+			return;
+		}
 		// Cancel ongoing segment processing if user triggers shortcut during streaming
 		if (continuousAbortController) {
 			continuousAbortController.abort();
@@ -1339,6 +1359,11 @@ export function activate(context: vscode.ExtensionContext) {
 			// Fall through to stop recording (don't return)
 		}
 		if (continuousStopInProgress) { return; }
+		// A second recorder would replace the first one, which nothing could stop then.
+		if (continuousStarting) {
+			vscode.window.setStatusBarMessage('Verba: Continuous dictation is already starting...', 3000);
+			return;
+		}
 
 		// Stop continuous recording if already active
 		if (continuousRecorder?.isRecording) {
@@ -1360,6 +1385,9 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 
 		// Template selection (same logic as handleDictation's else branch)
+		continuousStarting = true;
+		continuousEndedBySettings = false;
+		continuousDocument = vscode.window.activeTextEditor.document;
 		try {
 			// Streams to Deepgram without TranscriptionService, so it needs its own check.
 			transcriptionService.assertStreamingAllowed();
@@ -1469,7 +1497,8 @@ export function activate(context: vscode.ExtensionContext) {
 							// insert it there (VERBA-89). Asked now, since an earlier segment
 							// has usually replaced the text selected at the start.
 							const overSelection = vscode.window.activeTextEditor?.selections.some(sel => !sel.isEmpty) ?? false;
-							const outcome = overSelection ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
+							const hold = overSelection || continuousTargetGone();
+							const outcome = hold ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
 							if (httpStatus === 401 || httpStatus === 403) {
 								vscode.window.showErrorMessage(
 									`Verba: Claude API key invalid or expired. ${outcome} Fix via "Verba: Manage API Keys".`
@@ -1479,7 +1508,7 @@ export function activate(context: vscode.ExtensionContext) {
 									`Verba: Post-processing failed for segment. ${outcome} (${message})`
 								);
 							}
-							if (overSelection) {
+							if (hold) {
 								continuousHeldSegments.push(rawTranscript);
 								await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
 								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', vscode.window.activeTextEditor?.document.languageId);
@@ -1490,6 +1519,16 @@ export function activate(context: vscode.ExtensionContext) {
 						} finally {
 							continuousAbortController = null;
 							trackCleanupUsage();
+						}
+
+						if (continuousTargetGone()) {
+							continuousHeldSegments.push(transcript);
+							await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
+							addToHistory(rawTranscript, transcript, continuousTemplate?.name, 'editor', continuousDocument?.languageId);
+							vscode.window.showInformationMessage(
+								'Verba: The file you dictated into is no longer in front. The remaining text is on the clipboard.'
+							);
+							return;
 						}
 
 						// Prepend separator between segments (space or newline)
@@ -1571,8 +1610,9 @@ export function activate(context: vscode.ExtensionContext) {
 			continuousRecorder = null;
 			statusBar.setIdle(selectedTemplate?.name);
 			console.error('[Verba] Start continuous recording failed:', err);
-			// A start cancelled by a settings change names the setting, not the cancellation.
-			const message = transcriptionService.streamingRefusal() ?? (err instanceof Error ? err.message : String(err));
+			const message = continuousEndedBySettings
+				? 'Continuous dictation was not started. It streams audio to Deepgram, which the changed transcription settings no longer allow.'
+				: err instanceof Error ? err.message : String(err);
 			const httpStatus = err instanceof Error ? (err as any).status : undefined;
 			if (httpStatus === 401 || httpStatus === 403) {
 				await context.secrets.delete(DEEPGRAM_API_KEY_STORAGE_KEY);
@@ -1582,6 +1622,8 @@ export function activate(context: vscode.ExtensionContext) {
 			} else {
 				vscode.window.showErrorMessage(`Verba: ${message}`);
 			}
+		} finally {
+			continuousStarting = false;
 		}
 	});
 

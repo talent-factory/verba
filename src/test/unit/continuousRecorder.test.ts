@@ -232,6 +232,34 @@ suite('ContinuousRecorder (Deepgram)', () => {
 			assert.strictEqual(cr.isRecording, false);
 		});
 
+		test('a socket that opens or fails after dispose() is closed and reported to no one (VERBA-95)', async () => {
+			const onError = sinon.stub();
+			cr.on('error', onError);
+			const rejected = assert.rejects(cr.start(), /cancelled while starting/);
+			cr.dispose();
+			await rejected;
+			fakeConnection.requestClose.resetHistory();
+
+			fakeConnection.emit(FakeLiveTranscriptionEvents.Open);
+			fakeConnection.emit(FakeLiveTranscriptionEvents.Error, new Error('late'));
+			assert.ok(fakeConnection.requestClose.calledOnce);
+			assert.ok(onError.notCalled);
+		});
+
+		test('stop(true) sends no more audio but keeps the pending words (VERBA-95)', async () => {
+			await startRecording();
+			const texts: string[] = [];
+			cr.on('transcript', (e: TranscriptEvent) => texts.push(e.text));
+			fakeConnection.emit(FakeLiveTranscriptionEvents.Transcript, {
+				is_final: true, channel: { alternatives: [{ transcript: 'already said' }] },
+			});
+			const stopped = cr.stop(true);
+			fakeProcess.stdout.emit('data', Buffer.from([1, 2]));
+			await completeStop(stopped);
+			assert.ok(fakeConnection.send.notCalled);
+			assert.deepStrictEqual(texts, ['already said']);
+		});
+
 		test('dispose() while ffmpeg starts rejects and sends no further audio (VERBA-95)', async () => {
 			const rejected = assert.rejects(cr.start(), /terminated during startup/);
 			fakeConnection.emit(FakeLiveTranscriptionEvents.Open);

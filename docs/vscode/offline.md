@@ -50,10 +50,10 @@ By default, Verba sends recorded audio to the Deepgram Nova-3 API for transcript
     }
     ```
 
-An unknown `localModel` or `provider` value never switches to Deepgram: every dictation stops with a message naming the wrong value and the valid ones until you correct the setting (no restart needed). If the setting becomes invalid while you are recording, the recording is kept as long as the message is open: correct the setting and choose **Retry**. The text is inserted if the file (or terminal) you dictated into is in front again; otherwise it is copied to the clipboard. A continuous dictation that is already running stops; what you said until then is still inserted.
+An unknown `localModel` or `provider` value never switches to Deepgram: every dictation stops with a message naming the wrong value and the valid ones until you correct the setting (no restart needed). If the setting becomes invalid while you are recording, the recording is kept as long as the message is open: correct the setting and choose **Retry**. The text is inserted if the file (or terminal) you dictated into is in front again; otherwise it is copied to the clipboard. A continuous dictation that is already running stops; what you said until then is still inserted, or copied to the clipboard if another editor or the settings are in front.
 
 !!! warning "Continuous dictation needs Deepgram"
-    Continuous dictation (`dictation.startContinuous`) streams audio to Deepgram and has no local mode. With `provider: "local"` it does not start and says why: use single dictation, or set the provider to `"deepgram"`. If you switch to `local` during a continuous dictation, it stops; what you said until then is still inserted.
+    Continuous dictation (`dictation.startContinuous`) streams audio to Deepgram and has no local mode. With `provider: "local"` it does not start and says why: use single dictation, or set the provider to `"deepgram"`. If you switch to `local` during a continuous dictation, it stops; what you said until then is still inserted, or copied to the clipboard if another editor or the settings are in front.
 
 ### Where Verba looks for whisper-cli
 

@@ -64,6 +64,8 @@ export class ContinuousRecorder extends EventEmitter {
 	private pendingLanguage: string | undefined = undefined;
 	private lastEmittedText: string = '';
 	private sendFailureCount: number = 0;
+	/** Set when streaming is no longer allowed: audio ffmpeg still delivers is not sent. */
+	private discardAudio = false;
 	/** Rejects a `start()` that is waiting for the connection. */
 	private cancelConnect: (() => void) | null = null;
 	private static readonly MAX_SEND_FAILURES = 10;
@@ -146,6 +148,12 @@ export class ContinuousRecorder extends EventEmitter {
 			channels: 1,
 		});
 
+		const connection = this.connection;
+		// After dispose() (connection cleared) a late socket is closed and its errors concern no one.
+		connection.on(LiveTranscriptionEvents.Open, () => {
+			if (this.connection !== connection) { connection.requestClose(); }
+		});
+
 		// Set up Deepgram event handlers
 		this.connection.on(LiveTranscriptionEvents.Transcript, (data: any) => {
 			if (this._stopping) { return; }
@@ -171,6 +179,7 @@ export class ContinuousRecorder extends EventEmitter {
 		});
 
 		this.connection.on(LiveTranscriptionEvents.Error, (error: any) => {
+			if (this.connection !== connection) { return; }
 			console.error('[Verba] Deepgram error:', error);
 			this.emit('error', error instanceof Error ? error : new Error(String(error)));
 		});
@@ -219,6 +228,7 @@ export class ContinuousRecorder extends EventEmitter {
 
 		// Pipe ffmpeg stdout to Deepgram
 		this.ffmpegProcess.stdout?.on('data', (chunk: Buffer) => {
+			if (this.discardAudio) { return; }
 			try {
 				if (this.connection) {
 					this.connection.send(chunk);
@@ -277,12 +287,14 @@ export class ContinuousRecorder extends EventEmitter {
 	 * flushes the last pending utterance, closes the Deepgram connection,
 	 * and emits the 'stopped' event.
 	 *
+	 * @param discardAudio - Send nothing more to Deepgram; only what it already has is transcribed.
 	 * @throws If no recording is in progress.
 	 */
-	async stop(): Promise<void> {
+	async stop(discardAudio = false): Promise<void> {
 		if (!this._isRecording) {
 			throw new Error('No continuous recording in progress');
 		}
+		this.discardAudio = discardAudio;
 
 		// Step 1: Stop ffmpeg (stop sending audio to Deepgram)
 		if (this.ffmpegProcess) {

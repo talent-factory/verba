@@ -59,6 +59,11 @@ pub struct TranscriptionResult {
     /// (billed) response; `None` if the header is unusable.
     #[serde(rename = "audioDurationSec", skip_serializing_if = "Option::is_none")]
     audio_duration_sec: Option<f64>,
+    /// How many keyterms the answered request carried (VERBA-84): fewer than
+    /// the frontend passed after a keyterm fallback (VERBA-82). `None` until
+    /// the request loop fills it in.
+    #[serde(rename = "keytermsSent", skip_serializing_if = "Option::is_none")]
+    keyterms_sent: Option<usize>,
 }
 
 /// Duration in seconds of a PCM WAV file: the `data` chunk size divided by the
@@ -165,7 +170,8 @@ pub async fn deepgram_transcribe(
             }
         };
         // Only the kept response carries the duration, so the cost is counted once.
-        outcome.map(|result| TranscriptionResult { audio_duration_sec, ..result })
+        let keyterms_sent = Some(plan.keyterms.len());
+        outcome.map(|result| TranscriptionResult { audio_duration_sec, keyterms_sent, ..result })
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -500,6 +506,7 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         detected_language: majority_language(&languages),
         mixed_languages: languages.len() > 1,
         audio_duration_sec: None,
+        keyterms_sent: None,
     }
 }
 
@@ -875,6 +882,7 @@ mod tests {
                 detected_language: Some("en".to_string()),
                 mixed_languages: false,
                 audio_duration_sec: None,
+                keyterms_sent: None,
             }
         );
     }
@@ -934,8 +942,8 @@ mod tests {
 
     #[test]
     fn the_duration_is_serialized_for_the_frontend() {
-        let r = TranscriptionResult { text: "x".into(), detected_language: None, mixed_languages: false, audio_duration_sec: Some(2.0) };
-        assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
+        let r = TranscriptionResult { text: "x".into(), detected_language: None, mixed_languages: false, audio_duration_sec: Some(2.0), keyterms_sent: Some(30) };
+        assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0, "keytermsSent": 30 }));
     }
 
     #[test]

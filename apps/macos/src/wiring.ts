@@ -13,6 +13,7 @@ import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupS
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { mergeTerms } from './contextHints';
+import { createKeytermReporter } from './keytermNotice';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
 import { selectTemplate, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
@@ -321,14 +322,21 @@ export async function createDictationController(): Promise<{
 	const projectGlossary: ControllerDeps['projectGlossary'] = {
 		capture: (targetPid) => captureProjectGlossary(invoke, configState.current, targetPid),
 	};
+	// VERBA-84: one notice when Deepgram did not get the whole glossary.
+	const reportKeyterms = createKeytermReporter(notifier);
 	const setDictationActive = (active: boolean): void => { void invoke('set_dictation_active', { active }); };
 	const controller = new DictationController({
 		// Named `deepgram` for history; routes to Deepgram or local whisper.
 		deepgram: {
 			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
 			// VERBA-68: this dictation's context terms after the glossary.
-			transcribe: (audioPath, signal, contextHints, glossary) =>
-				transcription.transcribe(audioPath, mergeTerms(glossary ?? configState.current.glossary, contextHints ?? []), signal),
+			transcribe: async (audioPath, signal, contextHints, glossary) => {
+				const terms = glossary ?? configState.current.glossary;
+				const onSent = reportKeyterms(terms, configState.current.transcriptionLanguage);
+				const result = await transcription.transcribe(audioPath, mergeTerms(terms, contextHints ?? []), signal);
+				if (result.keytermTruncation) { onSent(result.keytermTruncation.sent); }
+				return result;
+			},
 			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
@@ -402,7 +410,10 @@ export async function createDictationController(): Promise<{
 		liveApiKey: (signal) => provider.liveApiKey(signal),
 		rejectApiKey: (usedKey) => provider.rejectApiKey(usedKey),
 		projectGlossary,
-		keyterms: (sessionGlossary) => streamKeyterms(sessionGlossary, configState.current),
+		keyterms: (sessionGlossary) => ({
+			...streamKeyterms(sessionGlossary, configState.current),
+			onSent: reportKeyterms(sessionGlossary ?? configState.current.glossary, configState.current.transcriptionLanguage),
+		}),
 		language: () => configState.current.transcriptionLanguage,
 		cleanup: cleanupPort('detect_surface'),
 		delivery,

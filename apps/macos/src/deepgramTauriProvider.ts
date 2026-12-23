@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
-import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
+import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, keytermTruncation, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
 // `../src-tauri/src/transcribe.rs` — there is no shared type across the
@@ -22,6 +22,13 @@ export const ENV_PINNED_DEEPGRAM_API_KEY_MESSAGE =
  * with the controller's key-prep timeout. A plain core `ApiKeyPrompt` fits too.
  */
 export type DeepgramKeyPrompt = (signal?: AbortSignal) => Promise<string | undefined>;
+
+/** Reply of `deepgram_transcribe` (`TranscriptionResult` in `transcribe.rs`). */
+type NativeResult = TranscriptionResult & {
+	audioDurationSec?: number;
+	/** Keyterms the answered request carried; fewer than passed after a fallback (VERBA-82/84). */
+	keytermsSent?: number;
+};
 
 /** Matches the shape of `@tauri-apps/api/core`'s `invoke`, narrowed to what this class needs. */
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -149,9 +156,9 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		const onAbort = (): void => { void this.invoke('cancel_request', { requestId }).catch(() => {}); };
 		signal?.addEventListener('abort', onAbort, { once: true });
 
-		let result: TranscriptionResult & { audioDurationSec?: number };
+		let result: NativeResult;
 		try {
-			result = await this.invoke<TranscriptionResult & { audioDurationSec?: number }>('deepgram_transcribe', {
+			result = await this.invoke<NativeResult>('deepgram_transcribe', {
 				apiKey,
 				audioPath: source,
 				keyterms,
@@ -176,10 +183,12 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		if (typeof result.audioDurationSec === 'number' && result.audioDurationSec > 0) {
 			this.billedAudioSec = result.audioDurationSec;
 		}
+		const truncation = keytermTruncation(result.keytermsSent ?? keyterms.length, glossary?.length ?? 0);
 		return {
 			text: validateTranscript(result.text),
 			detectedLanguage: result.detectedLanguage,
 			...(result.mixedLanguages ? { mixedLanguages: true as const } : {}),
+			...(truncation ? { keytermTruncation: truncation } : {}),
 		};
 	}
 

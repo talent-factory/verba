@@ -140,6 +140,46 @@ suite('CleanupService', () => {
 		});
 	});
 
+	suite('answers with text selected (VERBA-89)', () => {
+		const selection: PipelineContext = { templatePrompt: 'Transform.', selectedText: 'private paragraph' };
+		const answer = (stop_reason: string) => ({ content: [{ type: 'text', text: 'private par' }], stop_reason });
+		const stream = (stop_reason: string) => ({
+			[Symbol.asyncIterator]: async function* () {
+				yield { type: 'content_block_delta', delta: { type: 'text_delta', text: 'private par' } };
+			},
+			abort: sinon.stub(),
+			finalMessage: sinon.stub().resolves({ stop_reason, usage: { input_tokens: 5, output_tokens: 4096 } }),
+		});
+		let log: sinon.SinonStub;
+		setup(() => {
+			secretStorage.get.resolves('sk-ant-test-key');
+			log = sinon.stub(console, 'log');
+		});
+		teardown(() => { log.restore(); });
+
+		test('an answer cut at max_tokens is an error, so it never replaces the selection', async () => {
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			await assert.rejects(() => service.process('kürzen', selection), /cut off.*selection was not modified/);
+			fakeClient.messages.stream.returns(stream('max_tokens'));
+			await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /cut off.*selection was not modified/);
+			assert.deepStrictEqual(service.lastUsage, { inputTokens: 5, outputTokens: 4096 }, 'billed all the same');
+		});
+
+		test('without a selection a cut answer is still delivered', async () => {
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			assert.strictEqual(await service.process('kürzen'), 'private par');
+		});
+
+		test('the answer is logged only by length', async () => {
+			fakeClient.messages.create.resolves(answer('end_turn'));
+			fakeClient.messages.stream.returns(stream('end_turn'));
+			await service.process('kürzen', selection);
+			await service.processStreaming('kürzen', selection, () => {});
+			assert.ok(log.callCount >= 2);
+			assert.ok(!JSON.stringify(log.args).includes('private'), 'no selected text in the log');
+		});
+	});
+
 	test('has name "Text Cleanup"', () => {
 		assert.strictEqual(service.name, 'Text Cleanup');
 	});

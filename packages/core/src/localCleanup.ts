@@ -356,8 +356,11 @@ export class LocalCleanupService {
 		const res = await this.transport.post('/api/chat', this.request(messages), signal);
 		this.checkStatus(res);
 		let content: unknown;
+		let doneReason: unknown;
 		try {
-			content = (JSON.parse(res.body) as { message?: { content?: unknown } }).message?.content;
+			const answer = JSON.parse(res.body) as { message?: { content?: unknown }; done_reason?: unknown };
+			content = answer.message?.content;
+			doneReason = answer.done_reason;
 		} catch {
 			throw new Error('Local cleanup failed: Ollama sent an unreadable answer.');
 		}
@@ -365,6 +368,10 @@ export class LocalCleanupService {
 		console.log(`[Verba] local cleanup (${this.model}, ${text.length} chars)`);
 
 		const hasSelection = !!context?.selectedText;
+		// The answer replaces the selection: a cut one would lose its rest (VERBA-89).
+		if (hasSelection && doneReason === 'length') {
+			throw new Error('Local cleanup was cut off: the answer is too long. Your selection was not modified.');
+		}
 		if (!text) {
 			if (hasSelection) {
 				throw new Error('Local cleanup returned an empty response. Your selection was not modified.');

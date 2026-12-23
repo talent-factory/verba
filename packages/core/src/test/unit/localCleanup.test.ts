@@ -157,6 +157,13 @@ suite('LocalCleanupService', () => {
 		assert.strictEqual(await service.process('Timeout einbauen', { templatePrompt: 'Agent' }), long.trim());
 	});
 
+	test('an answer cut by the context limit is an error only with a selection (VERBA-89)', async () => {
+		const cut = { status: 200, body: JSON.stringify({ message: { role: 'assistant', content: 'Halber Satz' }, done_reason: 'length' }) };
+		const service = new LocalCleanupService(new FakeTransport(() => cut));
+		await assert.rejects(() => service.process('kürzen', { selectedText: 'Ein ganzer Satz.' }), /cut off.*selection was not modified/);
+		assert.strictEqual(await service.process('Ein halber Satz'), 'Halber Satz');
+	});
+
 	test('an empty answer is rejected (raw transcript), and never touches a selection', async () => {
 		const service = new LocalCleanupService(new FakeTransport(() => chat('  ')));
 		await assert.rejects(() => service.process('roh'), LocalCleanupRejectedError);

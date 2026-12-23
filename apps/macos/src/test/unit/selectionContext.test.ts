@@ -5,7 +5,7 @@ import { buildCleanupPrompt, cleanupContextFor, DEFAULT_TEMPLATES, ObjectConfigP
 
 import { loadConfig } from '../../config/verbaConfig';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
-import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
+import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, restoreOuterWhitespace, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
 import { selectTemplate, templateForCleanup } from '../../templateSelection';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { createDeps } from './controller.test';
@@ -118,6 +118,25 @@ suite('selectionContext: template rules', () => {
 
 	test('without a read selection (continuous dictation) nothing changes', () => {
 		assert.deepStrictEqual(apply(TRANSFORM), { selection: undefined });
+	});
+
+	test('Freitext does not send the selection, unless the own prompt names it; core still protects it', () => {
+		const context = { selectedText: 'Alt.', detectedLanguage: 'de' };
+		const meta: SelectionMeta = { selection: SELECTED, protectSelection: true };
+		const own = { name: 'Freitext', prompt: 'Apply it to <selection>.' };
+		assert.deepStrictEqual(withSelectionRules(context, template('Freitext'), meta), { detectedLanguage: 'de', mayReplaceSelection: true });
+		for (const t of [TRANSFORM, template('JavaDoc'), own]) {
+			assert.deepStrictEqual(withSelectionRules(context, t, meta), { ...context, mayReplaceSelection: true }, t.name);
+		}
+		assert.deepStrictEqual(withSelectionRules({ detectedLanguage: 'de' }, TRANSFORM, undefined), { detectedLanguage: 'de' });
+	});
+
+	test('a transformed selection keeps its outer whitespace', () => {
+		const marked: SelectionCapture = { kind: 'text', text: '\t Ein Satz.\n' };
+		assert.strictEqual(restoreOuterWhitespace('A sentence.', TRANSFORM, marked), '\t A sentence.\n');
+		assert.strictEqual(restoreOuterWhitespace('  A sentence.\n\n', TRANSFORM, marked), '  A sentence.\n\n', 'the model kept its own');
+		assert.strictEqual(restoreOuterWhitespace('/** x */', template('JavaDoc'), marked), '/** x */');
+		assert.strictEqual(restoreOuterWhitespace('Text', TRANSFORM, undefined), 'Text');
 	});
 
 	test('Transform Selection wins over mail and file type, but not in an agent pane', () => {

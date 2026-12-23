@@ -33,8 +33,11 @@ pub enum Selection {
     TooLong,
     /// Secure Input, a secure text field or a secret-looking file.
     Withheld,
-    /// Role or window title could not be read, so nothing was: text may be marked.
-    Unreadable,
+    /// Nothing could be read, so text may be marked; the reason is for the log.
+    Unreadable {
+        #[serde(skip)]
+        why: &'static str,
+    },
     /// A terminal is in front: not read, and nothing there could be replaced.
     Terminal,
     /// No Accessibility permission, so nothing can be pasted either.
@@ -44,8 +47,9 @@ pub enum Selection {
 fn from_ax(read: SelectedText) -> Selection {
     match read {
         SelectedText::Withheld(Withheld::Secure | Withheld::SecretFile) => Selection::Withheld,
-        SelectedText::Withheld(Withheld::Unlabeled) => Selection::Unreadable,
-        SelectedText::Unavailable => Selection::None,
+        SelectedText::Withheld(Withheld::Unlabeled) => Selection::Unreadable { why: "role or window title unreadable" },
+        // An app without a selection to report (Electron) looks like a timeout.
+        SelectedText::Unavailable => Selection::Unreadable { why: "the app reports no selection" },
         SelectedText::Text(text) if text.trim().is_empty() => Selection::None,
         SelectedText::Text(text) if text.chars().count() > MAX_SELECTION_CHARS => Selection::TooLong,
         SelectedText::Text(text) => Selection::Text { text },
@@ -93,7 +97,7 @@ pub async fn selected_text(terminal_apps: Vec<String>) -> Selection {
     let started = std::time::Instant::now();
     let selection = tauri::async_runtime::spawn_blocking(move || collect(&terminal_apps)).await.unwrap_or_else(|err| {
         eprintln!("[Verba] selected text task panicked: {err}");
-        Selection::Unreadable
+        Selection::Unreadable { why: "task panicked" }
     });
     let outcome = match &selection {
         // The length only: the text is the user's.
@@ -101,7 +105,7 @@ pub async fn selected_text(terminal_apps: Vec<String>) -> Selection {
         Selection::None => "none".into(),
         Selection::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
         Selection::Withheld => "withheld (secure input or secret-looking file)".into(),
-        Selection::Unreadable => "withheld (role or window title unreadable)".into(),
+        Selection::Unreadable { why } => format!("unreadable ({why})"),
         Selection::Terminal => "skipped (terminal)".into(),
         Selection::NoPermission => "skipped (no Accessibility permission)".into(),
     };
@@ -125,7 +129,7 @@ mod tests {
 
     #[test]
     fn nothing_selected_is_none() {
-        for read in [text(""), text(" \n\t"), SelectedText::Unavailable] {
+        for read in [text(""), text(" \n\t")] {
             assert_eq!(from_ax(read), Selection::None);
         }
     }
@@ -142,7 +146,9 @@ mod tests {
     fn secure_fields_and_secret_files_are_withheld() {
         assert_eq!(from_ax(SelectedText::Withheld(Withheld::Secure)), Selection::Withheld);
         assert_eq!(from_ax(SelectedText::Withheld(Withheld::SecretFile)), Selection::Withheld);
-        assert_eq!(from_ax(SelectedText::Withheld(Withheld::Unlabeled)), Selection::Unreadable);
+        assert!(matches!(from_ax(SelectedText::Withheld(Withheld::Unlabeled)), Selection::Unreadable { .. }));
+        // Not "nothing selected": the app may only not report it.
+        assert!(matches!(from_ax(SelectedText::Unavailable), Selection::Unreadable { .. }));
     }
 
     #[test]
@@ -174,7 +180,7 @@ mod tests {
         assert_eq!(json(Selection::None), r#"{"kind":"none"}"#);
         assert_eq!(json(Selection::TooLong), r#"{"kind":"too-long"}"#);
         assert_eq!(json(Selection::Withheld), r#"{"kind":"withheld"}"#);
-        assert_eq!(json(Selection::Unreadable), r#"{"kind":"unreadable"}"#);
+        assert_eq!(json(Selection::Unreadable { why: "x" }), r#"{"kind":"unreadable"}"#);
         assert_eq!(json(Selection::Terminal), r#"{"kind":"terminal"}"#);
         assert_eq!(json(Selection::NoPermission), r#"{"kind":"no-permission"}"#);
     }

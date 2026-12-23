@@ -1,4 +1,4 @@
-import type { ResolvedConfig, Template } from '@verba/core';
+import { PLAIN_CLEANUP_TEMPLATE_NAME, type PipelineContext, type ResolvedConfig, type Template } from '@verba/core';
 import { resolveOptIn } from './config/optIn';
 import { t } from './i18n';
 
@@ -93,4 +93,32 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 		off: 'error.selectionOff',
 	} as const;
 	throw new Error(t(reason[selection.kind], { template: template.name }));
+}
+
+/**
+ * The cleanup context for the chosen template. Freitext only replaces the
+ * selection, so its text is not sent (unless the user's own prompt names it);
+ * core still has to refuse an empty or partial answer wherever text may be marked.
+ */
+export function withSelectionRules(
+	context: PipelineContext | undefined, template: Pick<Template, 'name' | 'prompt'>, meta: SelectionMeta | undefined,
+): PipelineContext {
+	const { selectedText, ...rest } = context ?? {};
+	const unused = template.name === PLAIN_CLEANUP_TEMPLATE_NAME && !needsSelection(template);
+	return {
+		...rest,
+		...(selectedText !== undefined && !unused && { selectedText }),
+		...(meta?.protectSelection && { mayReplaceSelection: true }),
+	};
+}
+
+/**
+ * Gives a transformed selection its outer whitespace back: models drop it, and
+ * without a marked line break the next paragraph would join the result.
+ */
+export function restoreOuterWhitespace(answer: string, template: Pick<Template, 'prompt'>, selection: SelectionCapture | undefined): string {
+	if (selection?.kind !== 'text' || !needsSelection(template)) { return answer; }
+	const lead = /^\s/.test(answer) ? '' : /^\s*/.exec(selection.text)![0];
+	const trail = /\s$/.test(answer) ? '' : /\s*$/.exec(selection.text)![0];
+	return lead + answer + trail;
 }

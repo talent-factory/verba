@@ -710,6 +710,15 @@ pub(crate) mod ax {
         el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))).ok()
     }
 
+    /// The app did not answer in time, unlike an attribute it does not have.
+    fn timed_out(el: &AXUIElement, name: &'static str) -> bool {
+        const CANNOT_COMPLETE: i32 = -25204; // kAXErrorCannotComplete
+        matches!(
+            el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))),
+            Err(CANNOT_COMPLETE)
+        )
+    }
+
     fn string(el: &AXUIElement, name: &'static str) -> Option<String> {
         get(el, name)?.downcast::<CFString>().map(|s| s.to_string())
     }
@@ -799,7 +808,8 @@ pub(crate) mod ax {
             return SelectedText::Unavailable;
         };
         bounded(&focused);
-        let role = string(&focused, "AXRole");
+        // A subrole that timed out may be the secure one: treat the role as unread.
+        let role = string(&focused, "AXRole").filter(|_| !timed_out(&focused, "AXSubrole"));
         let (title, document) = labels(focused_window(&app).as_ref());
         if let Some(why) = withheld_selection(is_secure(&focused), role.as_deref(), title.as_deref(), document.as_deref()) {
             return SelectedText::Withheld(why);

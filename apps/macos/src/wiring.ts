@@ -14,7 +14,7 @@ import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { createKeytermReporter, transcribeWithNotice } from './keytermNotice';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
-import { createSelectionPort } from './selectionContext';
+import { createSelectionPort, restoreOuterWhitespace, withSelectionRules } from './selectionContext';
 import { selectTemplate, templateForCleanup, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
@@ -301,7 +301,9 @@ export async function createDictationController(): Promise<{
 			cleanup.lastUsage = undefined;
 			try {
 				// The switch records who cleans in `meta` (HUD, timeout message).
-				return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta, onProgress);
+				const cleanupContext = cleanupContextFor(cfg, { ...withSelectionRules(context, template, meta), contextSnippets }, template);
+				const answer = await cleanupSwitch.process(transcript, cleanupContext, signal, meta, onProgress);
+				return restoreOuterWhitespace(answer, template, meta?.selection);
 			} finally {
 				// (Read back after the await; TS would narrow it to the `undefined` set above.)
 				const usage = cleanup.lastUsage as CleanupService['lastUsage'];

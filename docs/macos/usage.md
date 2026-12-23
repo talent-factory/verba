@@ -137,7 +137,7 @@ For Sublime Text, VS Code, Cursor and similar apps Verba can copy the selected t
 - **Only for *Transform Selection*** (or an own template under **Vorlage** whose prompt contains `<selection>`), and only if the app reported no selection. No other dictation sends a ⌘C.
 - **When the recording stops**, once all modifier keys are released, and only while the window you started in is still in front. Stay there until the text has been pasted: if the selection starts or ends with a space or line break, Verba copies it once more right before it pastes, and without that second look the outer line break is missing. A recording discarded with Esc never touches the clipboard.
 - **Nothing selected:** many editors then copy the whole line. VS Code and Cursor say so, and Verba ignores the line. In other apps Verba refuses exactly one line with its line break and tells you; select the line without its line break instead. Not recognised: several cursors without a selection, and a last line that the editor copies without a line break. Check the result there. The terminal panel of other editors (JetBrains, Zed) is not recognised either: do not use this there.
-- **Your clipboard comes back whole**, with images and files, unless something else was copied in the meantime or the app takes more than 3 seconds to react. If Verba cannot save all of it (over 20 MB, unreadable) or a password manager put it there, it sends no ⌘C and says so.
+- **Your clipboard comes back whole**, with images and files, unless something else was copied in the meantime or the app was too busy to handle the ⌘C in time (then the copied text may stay on it). If Verba cannot save all of it (over 20 MB, unreadable) or a password manager put it there, it sends no ⌘C and says so.
 - **Why a switch of its own:** the app writes the selected text to the clipboard, so clipboard managers see it, and Universal Clipboard may offer it on your other Apple devices. Verba cannot prevent that.
 - Text from VS Code's integrated terminal is not used. The rules above on privacy, protected fields, secret-looking files, terminals and the 6,000 characters apply unchanged.
 
@@ -154,9 +154,10 @@ Accessibility reads need the real app and its permission, so check this on a bui
 7. Choose *Freitext*, select a sentence and dictate a new one: it replaces the sentence.
 8. Set the key to `false`: *Transform Selection* names the setting and pastes nothing.
 9. Set both keys to `true`. In VS Code and in Sublime Text, copy an image first (⌃⇧⌘4), select a sentence and dictate "Übersetze das ins Englische", once with push-to-talk and once with `Ctrl+Alt+D`. Only the sentence is replaced, and ⌘V in Preview or Notes still pastes the image.
-10. In both, dictate without a selection: nothing is pasted. In Sublime Text also with the cursor on the last line of a file that has no line break at its end.
+10. In both, dictate without a selection: nothing is pasted. Then try it in Sublime Text with the cursor on the last line of a file that has no line break at its end: if Sublime Text copies the line without one, the line is replaced (the known limit above).
 11. In VS Code, select text in the integrated terminal and dictate; then with a file `.env` in front: nothing is pasted.
 12. Copy a password in your password manager, then dictate over a selection in Sublime Text: nothing is copied, the message names the clipboard.
+13. Without any selection setting: copy a file in the Finder, dictate with *Freitext*, then paste in the Finder; the same with an image copied from a web page. Both are still there. If not, the log says why: `[Verba] only its text of the previous clipboard can be restored: …`.
 
 The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms`; a ⌘C adds `[Verba] selected text by ⌘C: 212 chars in 140 ms`.
 

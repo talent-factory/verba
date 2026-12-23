@@ -8,6 +8,14 @@ export type TranscriptionProvider = 'deepgram' | 'local';
 // Re-exported for backward compatibility; the canonical definition lives in '@verba/core'.
 export type { TranscriptionResult };
 
+/** The transcription settings are invalid; dictation works again once they are corrected. */
+export class TranscriptionSettingsError extends Error {
+	readonly name = 'TranscriptionSettingsError';
+}
+
+/** Internal: the user left Deepgram while its key prompt was open. */
+class ProviderChangedError extends Error {}
+
 /**
  * Orchestrates transcription across the cloud (Deepgram) and local (whisper.cpp)
  * backends. `setProvider()` selects the active one; `process()` delegates to it.
@@ -34,7 +42,7 @@ export class TranscriptionService {
 				// meanwhile. Throws before the recording is read or sent.
 				this.assertNotBlocked();
 				if (this._provider !== 'deepgram') {
-					throw new Error('The transcription provider was changed while the API key prompt was open. Nothing was sent to Deepgram; please dictate again.');
+					throw new ProviderChangedError('Transcription provider changed during the API key prompt');
 				}
 				return key;
 			},
@@ -62,7 +70,7 @@ export class TranscriptionService {
 	/** Throws the reason given to {@link block}, if any. Call before recording starts. */
 	assertNotBlocked(): void {
 		if (this._blockedReason !== undefined) {
-			throw new Error(this._blockedReason);
+			throw new TranscriptionSettingsError(this._blockedReason);
 		}
 	}
 
@@ -88,8 +96,18 @@ export class TranscriptionService {
 	 */
 	async process(input: string, glossary?: string[]): Promise<TranscriptionResult> {
 		this.assertNotBlocked();
-		const backend = this._provider === 'local' ? this.localProvider : this.deepgramProvider;
-		return backend.transcribe(input, glossary);
+		if (this._provider === 'local') {
+			return this.localProvider.transcribe(input, glossary);
+		}
+		try {
+			return await this.deepgramProvider.transcribe(input, glossary);
+		} catch (err: unknown) {
+			if (err instanceof ProviderChangedError) {
+				// Nothing was sent; use the provider that is selected now.
+				return this.process(input, glossary);
+			}
+			throw err;
+		}
 	}
 
 	/** Override point for tests. In production, shows vscode.window.showInputBox. */

@@ -23,6 +23,7 @@ import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 	cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
+	transcribeWithRetry,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -349,6 +350,40 @@ export function activate(context: vscode.ExtensionContext) {
 	// survives editor focus changes during recording).
 	let capturedSelectedText: string | undefined;
 
+	let transcriptionInFlight = false;
+
+	/**
+	 * Transcribes a finished recording. If the settings became invalid during the
+	 * recording, it is kept while the message is open. Another dictation may run
+	 * meanwhile, so a retry restores this one's template, selection and target.
+	 */
+	const transcribeRecording = (filePath: string): Promise<TranscriptionResult | undefined> => {
+		const own = { selectedTemplate, capturedSelectedText, preferTerminal };
+		return transcribeWithRetry(
+			async () => {
+				({ selectedTemplate, capturedSelectedText, preferTerminal } = own);
+				statusBar.setTranscribing();
+				transcriptionInFlight = true;
+				try {
+					return await transcriptionService.process(filePath, currentGlossary);
+				} finally {
+					transcriptionInFlight = false;
+				}
+			},
+			async (message) => {
+				if (!recorder.isRecording && !continuousRecorder?.isRecording) {
+					statusBar.setIdle(own.selectedTemplate?.name);
+				}
+				const choice = await vscode.window.showErrorMessage(
+					`Verba: ${message} Your recording is kept while this message is open.`, 'Retry',
+				);
+				return choice === 'Retry';
+			},
+			() => transcriptionInFlight || processingAbortController !== null
+				|| recorder.isRecording || !!continuousRecorder?.isRecording,
+		);
+	};
+
 	const handleDictation = async (forTerminal: boolean) => {
 		// Cancel ongoing processing if user triggers shortcut during streaming
 		if (processingAbortController) {
@@ -361,13 +396,13 @@ export function activate(context: vscode.ExtensionContext) {
 			let filePath: string | undefined;
 			try {
 				filePath = await recorder.stop();
-				statusBar.setTranscribing();
 
 				const fileStats = fs.statSync(filePath);
 				console.log(`[Verba] WAV file: ${filePath} (${fileStats.size} bytes)`);
 
 				// Step 1: Transcribe (uses cached glossary from applyGlossary)
-				const transcriptionResult = await transcriptionService.process(filePath, currentGlossary);
+				const transcriptionResult = await transcribeRecording(filePath);
+				if (!transcriptionResult) { return; } // Given up; the recording is deleted below
 				const rawTranscript = transcriptionResult.text;
 				console.log(`[Verba] Transcript (${rawTranscript.length} chars, lang=${transcriptionResult.detectedLanguage ?? 'unknown'}): ${rawTranscript.substring(0, 200)}`);
 

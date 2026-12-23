@@ -6,9 +6,10 @@ import * as os from 'os';
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
 	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile, resolveTranscriptionSetup,
+	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
+import { TranscriptionSettingsError } from '../../transcriptionService';
 
 suite('isTrustedDownloadHost', () => {
 	test('accepts huggingface.co', () => {
@@ -366,4 +367,49 @@ suite('resolveTranscriptionSetup', () => {
 			assert.ok(setup.message.includes('deepgram, local'), setup.message);
 		});
 	}
+});
+
+suite('transcribeWithRetry', () => {
+	const invalid = () => new TranscriptionSettingsError('Unknown model "smal"');
+
+	test('retries the same recording after the setting was corrected', async () => {
+		let valid = false;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (!valid) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); valid = asked.length === 2; return true; },
+			() => false,
+		);
+		assert.strictEqual(result, 'text');
+		assert.deepStrictEqual(asked, ['Unknown model "smal"', 'Unknown model "smal"']);
+	});
+
+	test('returns undefined when the user gives up', async () => {
+		let calls = 0;
+		const result = await transcribeWithRetry(
+			async () => { calls++; throw invalid(); }, async () => false, () => false,
+		);
+		assert.strictEqual(result, undefined);
+		assert.strictEqual(calls, 1);
+	});
+
+	test('does not transcribe while another dictation runs, but asks again', async () => {
+		let calls = 0;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (++calls === 1) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); return true; },
+			() => asked.length < 2,
+		);
+		assert.strictEqual(result, 'text');
+		assert.strictEqual(calls, 2);
+		assert.match(asked[1], /Another dictation is running/);
+	});
+
+	test('passes other errors on without asking', async () => {
+		await assert.rejects(
+			transcribeWithRetry(async () => { throw new Error('401'); }, async () => assert.fail('asked'), () => false),
+			/401/,
+		);
+	});
 });

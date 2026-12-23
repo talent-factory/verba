@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { TranscriptionSettingsError } from './transcriptionService';
 import { Expansion, mergeGlossary, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
@@ -153,4 +154,30 @@ export function resolveTranscriptionSetup(provider: unknown, localModel: unknown
 		};
 	}
 	return { kind: 'local', model };
+}
+
+/**
+ * Runs `transcribe`. If the transcription settings are invalid by then (they
+ * changed during the recording), the finished recording is not lost: `askRetry`
+ * shows the message and the user can retry after correcting the setting.
+ * Resolves `undefined` when the user gives up; other errors are passed on.
+ * While `isBusy` (another dictation), a retry only asks again.
+ */
+export async function transcribeWithRetry<T>(
+	transcribe: () => Promise<T>,
+	askRetry: (message: string) => Promise<boolean>,
+	isBusy: () => boolean,
+): Promise<T | undefined> {
+	for (;;) {
+		try {
+			return await transcribe();
+		} catch (err: unknown) {
+			if (!(err instanceof TranscriptionSettingsError)) { throw err; }
+			let message = err.message;
+			do {
+				if (!await askRetry(message)) { return undefined; }
+				message = 'Another dictation is running. Finish it first, then retry.';
+			} while (isBusy());
+		}
+	}
 }

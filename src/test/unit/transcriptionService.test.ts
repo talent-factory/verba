@@ -404,7 +404,7 @@ suite('TranscriptionService', () => {
 			assert.ok(readFile.notCalled);
 		});
 
-		test('switching to local while the key prompt is open stops the upload', async () => {
+		test('switching to local while the key prompt is open transcribes the same recording locally', async () => {
 			secretStorage.get.resolves(undefined);
 			promptApiKeyStub.callsFake(async () => {
 				service.setProvider('local');
@@ -412,7 +412,10 @@ suite('TranscriptionService', () => {
 			});
 			const readFile = sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
 
-			await assert.rejects(service.process('/tmp/test.wav'), /provider was changed/);
+			const local = sinon.stub((service as any).localProvider, 'transcribe').resolves({ text: 'lokal' });
+
+			assert.strictEqual((await service.process('/tmp/test.wav', ['Verba'])).text, 'lokal');
+			assert.ok(local.calledOnceWithExactly('/tmp/test.wav', ['Verba']));
 			assert.ok(fakeClient.listen.prerecorded.transcribeFile.notCalled);
 			assert.ok(readFile.notCalled);
 		});

@@ -10,6 +10,7 @@ mod context_hints;
 mod costs;
 mod deliver;
 mod detect;
+mod dictation_target;
 mod env;
 mod focus;
 mod fsutil;
@@ -185,10 +186,9 @@ pub fn run() {
             menu_shortcut::set_menu_shortcut,
             paste::has_accessibility_permission,
             paste::open_accessibility_settings,
-            paste::paste_text,
-            paste::press_enter,
-            detect::detect_surface,
-            detect::detect_target,
+            dictation_target::capture_target,
+            dictation_target::target_in_front,
+            dictation_target::paste_to_target,
             context_hints::context_hints,
             project_glossary::project_glossary,
             secret::secret_get,
@@ -200,7 +200,6 @@ pub fn run() {
             streaming::continuous_stop,
             streaming::continuous_cancel,
             streaming::continuous_hold_text,
-            streaming::continuous_frontmost_pid,
             transcribe::deepgram_transcribe,
             models::whisper_model_status,
             whisper_local::whisper_transcribe,

@@ -104,7 +104,7 @@ pub async fn costs_close(app: AppHandle) {
 }
 
 /// A few heartbeats so the hidden main WebView handles a request (or an IPC
-/// reply, `detect_target`) promptly.
+/// reply, `capture_target`) promptly.
 pub(crate) fn wake_main(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {

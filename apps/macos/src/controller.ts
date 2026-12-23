@@ -3,6 +3,7 @@ import { deliver, type DeliveryPorts, type Intent } from './delivery';
 import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
+import type { StartTarget } from './startTarget';
 import { t } from './i18n';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -164,8 +165,15 @@ export interface ControllerDeps {
 	 */
 	setDictationActive?: (active: boolean) => void;
 	/**
-	 * Local dictation history (VERBA-13). `captureTarget` reads the app the user
-	 * dictates into when recording stops (bounded; `null` on failure);
+	 * Reads the {@link StartTarget} (VERBA-97). Started next to `start_capture`
+	 * (never delays it), dropped by Esc and awaited after the transcription, at
+	 * most {@link historyTimeoutMs}; a failure or stall means `null`.
+	 */
+	captureTarget(): Promise<StartTarget | null>;
+	/**
+	 * Local dictation history (VERBA-13). `captureTarget` reads the app in front
+	 * when recording stops (bounded; `null` on failure), only for its Secure
+	 * Input state: the entry names the {@link StartTarget};
 	 * `record` stores the finished dictation after delivery, bounded by
 	 * {@link historyTimeoutMs} so a stalled write can never hang the flow. Never
 	 * called when Secure Input was on at stop or blocked the paste (often a
@@ -190,14 +198,12 @@ export interface ControllerDeps {
 	 */
 	contextHints?: { capture(): Promise<string[]> };
 	/**
-	 * The template for the app in front (VERBA-88): `preview` names it. Started
-	 * next to `start_capture` (never delays it) and only shown; the cleanup
-	 * chooses again for the app in front then, where the text goes, and reports
-	 * through {@link CleanupMeta.onTemplate}. A stall or rejection only means
-	 * no name on the HUD (the host itself turns a failed detection into the
-	 * fallback template). Optional (tests).
+	 * The template for the start target (VERBA-88): `preview` names it once the
+	 * target is read, only for display; the cleanup chooses again for the same
+	 * target (the config may have changed) and reports through {@link CleanupMeta.onTemplate}. A stall or rejection only means
+	 * no name on the HUD. Optional (tests).
 	 */
-	template?: { preview(): Promise<string> };
+	template?: { preview(target: StartTarget | null): Promise<string> };
 	/**
 	 * Project glossary (VERBA-87): `capture` resolves the global glossary merged
 	 * with the one of the repo the user dictates into, `null` without one. Same
@@ -246,6 +252,8 @@ export interface PttRelease {
 
 /** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
 export interface CleanupMeta {
+	/** Set by the caller: the target whose template and code context apply (VERBA-97). */
+	target?: StartTarget | null;
 	templateName?: string;
 	/** Called by the host once it has chosen the template (VERBA-88), before the cleanup runs. */
 	onTemplate?: (name: string) => void;
@@ -324,9 +332,9 @@ const HUD_MESSAGE_MS = 5000;
  *
  * **M3 (this milestone):** the transcript runs through `CleanupService`
  * (raw-transcript fallback when the key prompt is cancelled or the API
- * fails) and is delivered via `deliver()`: a focused herdr agent pane gets
- * the text typed in directly (with an optional submit Enter), everything
- * else falls back to a clipboard + `paste_text` paste, including the
+ * fails) and is delivered via `deliver()`: the target the recording
+ * started in (VERBA-97) gets it: a herdr agent pane directly (with an optional
+ * submit Enter), everything else by a clipboard + ⌘V paste, including the
  * secure-input handling for terminals that block the synthetic ⌘V. The
  * window only appears for the Accessibility onboarding or when delivery
  * fails.
@@ -373,6 +381,8 @@ export class DictationController {
 	private contextCapture: Promise<string[]> | null = null;
 	/** The running recording's project glossary (VERBA-87); never rejects. */
 	private glossaryCapture: Promise<string[] | null> | null = null;
+	/** The running recording's target (VERBA-97); never rejects. */
+	private targetCapture: Promise<StartTarget | null> | null = null;
 	/** The running recording's template preview (VERBA-88); identity guards against a late one. */
 	private templatePreview: Promise<void> | null = null;
 	/** Warn about a failed history write once per session, not per dictation. */
@@ -628,15 +638,18 @@ export class DictationController {
 	private async startRecording(source: RecordingSource): Promise<void> {
 		try {
 			this.recordingSource = source;
-			// Runs next to the capture start, so it never delays it (VERBA-68).
+			// Run next to the capture start, so they never delay it (VERBA-68).
+			const targetCapture = this.startSideCapture({ capture: () => this.deps.captureTarget() }, null, 'reading the start target');
 			const contextCapture = this.startSideCapture(this.deps.contextHints, [], 'context hints');
 			const glossaryCapture = this.startSideCapture(this.deps.projectGlossary, null, 'project glossary');
 			this.contextCapture = null;
 			this.glossaryCapture = null;
-			const templatePreview = this.startTemplatePreview();
+			this.targetCapture = null;
+			const templatePreview = this.startTemplatePreview(targetCapture);
 			await this.deps.invoke('start_capture');
 			this.contextCapture = contextCapture;
 			this.glossaryCapture = glossaryCapture;
+			this.targetCapture = targetCapture;
 			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
 			this.showTemplatePreview(templatePreview);
@@ -660,6 +673,7 @@ export class DictationController {
 		this.recordingSource = null;
 		this.contextCapture = null;
 		this.glossaryCapture = null;
+		this.targetCapture = null;
 		this.templatePreview = null;
 		this.deps.setDictationActive?.(true);
 		this.deps.ui.setPhase(t('phase.idle'));
@@ -698,6 +712,8 @@ export class DictationController {
 		this.contextCapture = null;
 		const glossaryCapture = this.glossaryCapture;
 		this.glossaryCapture = null;
+		const targetCapture = this.targetCapture;
+		this.targetCapture = null;
 		this.templatePreview = null;
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
@@ -727,17 +743,17 @@ export class DictationController {
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] could not capture the key-prompt target app: ${errText(err)}`);
 			});
-			// The app this dictation goes to, for its history entry, read at the
-			// same moment as above. Only *started* here and awaited after
+			// For the history: whether the user is in a password field now, read at
+			// the same moment as above. Only *started* here and awaited after
 			// `stop_capture`: a slow read must never keep the microphone running.
 			// Bounded and never rejecting.
-			const targetRead = this.captureHistoryTarget();
+			const stopRead = this.captureHistoryTarget();
 			const wavPath = await this.stopCaptureWithTimeout();
 			historyAudioPath = wavPath;
-			const target = await targetRead;
+			const atStop = await stopRead;
 			// A failed or stalled read leaves the Secure Input state unknown:
 			// privacy first (N5), no entry rather than a possible password.
-			historyTargetSecure = target === null || target.secureInput;
+			historyTargetSecure = atStop === null || atStop.secureInput;
 			// Outside the transcribe timeout: a Keychain access dialog or the key
 			// prompt waits on the user and must not count against the 30s bound —
 			// but it has its own, longer bound so an unanswered dialog can't freeze
@@ -751,8 +767,8 @@ export class DictationController {
 			}
 			// Together, so the two waits don't add up.
 			const [contextHints, glossary] = await Promise.all([
-				this.takeSideCapture(contextCapture, [], 'context hints'),
-				this.takeSideCapture(glossaryCapture, null, 'project glossary'),
+				this.takeSideCapture(contextCapture, [], 'context hints', this.contextHintsWaitMs),
+				this.takeSideCapture(glossaryCapture, null, 'project glossary', this.contextHintsWaitMs),
 			]);
 			let transcription: { text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean };
 			try {
@@ -764,6 +780,8 @@ export class DictationController {
 				this.trackDeepgramCost();
 			}
 			const { text: transcript, detectedLanguage } = transcription;
+			const target = await this.takeSideCapture(targetCapture, null, 'the start target', this.historyTimeoutMs);
+			cleanupMeta.target = target;
 			// Deepgram was offline, whisper stepped in (VERBA-17). Later outcomes
 			// (Secure Input, delivery failure) replace this hint.
 			if (transcription.offlineFallback) { this.pendingHudMessage = HUD_MESSAGES.offlineFallback; }
@@ -857,12 +875,12 @@ export class DictationController {
 			}
 
 			try {
-				const outcome = await deliver(text, this.intent, this.deps.delivery);
+				const outcome = await deliver(text, this.intent, target, this.deps.delivery);
 				// Secure Input often means a password field: never keep that text.
 				if (outcome !== 'secure-input') {
 					recordAs(
 						outcome === 'needs-accessibility' ? 'shown'
-							: outcome === 'focus-changed' || outcome === 'verba-frontmost' ? 'failed'
+							: outcome === 'focus-changed' || outcome === 'target-lost' ? 'failed'
 								// The history contract (`history_v1`) has no own value for it: it was pasted.
 								: outcome === 'pasted-no-submit' ? 'pasted'
 									: outcome
@@ -884,14 +902,12 @@ export class DictationController {
 					this.deps.notifier.warn(t('notify.secureInput'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'focus-changed') {
-					// A Verba menu was open when the text was ready; after it closed, another
-					// window was in front (e.g. one a menu entry opened). Not pasted blind.
+					// A Verba menu stayed open and would have received the ⌘V.
 					this.deps.notifier.warn(t('notify.focusChanged'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
-				} else if (outcome === 'verba-frontmost') {
-					// A Verba window (e.g. "Getting started" on first launch, VERBA-10) was in
-					// front: the ⌘V would have landed there. Text is on the clipboard.
-					this.deps.notifier.warn(t('notify.verbaFrontmost'));
+				} else if (outcome === 'target-lost') {
+					// VERBA-97: never pasted into whatever is in front instead.
+					this.deps.notifier.warn(t('notify.targetLost'));
 					this.pendingHudMessage = HUD_MESSAGES.secureInput;
 				} else if (outcome === 'not-submitted') {
 					// The text landed (herdr send-text, or paste) but the Enter/submit
@@ -1035,9 +1051,9 @@ export class DictationController {
 	}
 
 	/** Starts the template preview (VERBA-88); `null` = no name. Never rejects. */
-	private async startTemplatePreview(): Promise<string | null> {
+	private async startTemplatePreview(target: Promise<StartTarget | null> | null): Promise<string | null> {
 		try {
-			return await this.deps.template?.preview() ?? null;
+			return await this.deps.template?.preview(await target) ?? null;
 		} catch (err) {
 			console.warn(`[Verba] template preview failed: ${errText(err)}`);
 			return null;
@@ -1080,17 +1096,17 @@ export class DictationController {
 	}
 
 	/** The result of a {@link startSideCapture}, or `fallback` when it is not there within the wait. */
-	private async takeSideCapture<T>(capture: Promise<T> | null, fallback: T, what: string): Promise<T> {
+	private async takeSideCapture<T>(capture: Promise<T> | null, fallback: T, what: string, waitMs: number): Promise<T> {
 		if (!capture) { return fallback; }
 		try {
-			return await withTimeout(capture, this.contextHintsWaitMs, `collecting ${what}`);
+			return await withTimeout(capture, waitMs, `collecting ${what}`);
 		} catch (err) {
-			console.warn(`[Verba] ${errText(err)}; transcribing without`);
+			console.warn(`[Verba] ${errText(err)}; going on without`);
 			return fallback;
 		}
 	}
 
-	/** Reads the dictation's target app for the history; `null` on failure or stall. */
+	/** Reads the app in front at stop for the history; `null` on failure or stall. */
 	private async captureHistoryTarget(): Promise<TargetApp | null> {
 		const history = this.deps.history;
 		if (!history) { return null; }

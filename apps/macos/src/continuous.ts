@@ -1,5 +1,6 @@
 import { cleanupLanguageContext } from '@verba/core';
 import { deliver, type DeliveryPorts } from './delivery';
+import type { StartTarget } from './startTarget';
 import type { CleanupMeta, ControllerDeps, CostPort, InvokeFn } from './controller';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
@@ -81,8 +82,10 @@ export interface ContinuousDeps {
 	/** The same cleanup as a single dictation, so the provider choice applies here too. */
 	cleanup: ControllerDeps['cleanup'];
 	delivery: DeliveryPorts;
-	/** The frontmost app's pid; `null` if it is Verba or cannot be read. */
-	frontmostPid(): Promise<number | null>;
+	/** See {@link ControllerDeps.captureTarget}: read once, when the session starts. */
+	captureTarget(): Promise<StartTarget | null>;
+	/** Whether that target (app and window) is in front right now. */
+	targetInFront(id: number): Promise<boolean>;
 	history?: ControllerDeps['history'];
 	costs?: CostPort;
 	notifier: ControllerDeps['notifier'];
@@ -126,8 +129,9 @@ const DEFAULT_UTTERANCE_WAIT_MS = 2000;
  * - **Order:** utterances are processed one after another, in the order they
  *   arrive (cleanup, then delivery). Each cleanup is bounded; on a timeout or
  *   error the raw text is inserted, as for a single dictation.
- * - **Target app:** the app in front at start. When an utterance is ready and
- *   another app (or Verba) is in front, it is not inserted: the text (with all
+ * - **Target:** the app and window in front at start (VERBA-97). When an
+ *   utterance is ready and anything else is in front, Verba does not bring the
+ *   target back as a single dictation does (it would do so again and again): the text (with all
  *   other utterances held back since) goes to the clipboard and the HUD says so.
  * - **Stop** inserts everything said; **Esc** drops only the utterance still in
  *   progress (Rust), utterances already received are still inserted.
@@ -284,15 +288,15 @@ export class ContinuousSession {
 			await this.deps.keyPromptFocusLost?.().catch(() => false);
 			// Verba in front (`null`) has no app to insert into; a failed read is
 			// reported as such (catch below), not as "Verba in front".
-			const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app');
-			if (pid === null) {
+			const target = await withTimeout(this.deps.captureTarget(), this.ioTimeoutMs, 'reading the frontmost app');
+			if (target === null) {
 				this.deps.notifier.warn(t('notify.continuousNoTarget'));
 				this.abortStart();
 				return;
 			}
-			run.targetPid = pid;
+			run.target = target;
 			// Before any key prompt, while the target app is still in front.
-			const glossaryRead = this.readProjectGlossary(pid);
+			const glossaryRead = this.readProjectGlossary(target.pid);
 			// A key prompt below hands focus back to this app (VERBA-40/41).
 			await this.deps.captureKeyPromptTarget?.().catch((err: unknown) => {
 				console.warn(`[Verba] continuous: could not capture the key-prompt target app: ${errText(err)}`);
@@ -453,7 +457,7 @@ export class ContinuousSession {
 		const raw = e.text;
 		let text = raw;
 		let status: CleanupStatus = run.cleanupReady ? 'cleaned' : 'skipped';
-		const meta: CleanupMeta = {};
+		const meta: CleanupMeta = { target: run.target };
 		if (run.cleanupReady) {
 			try {
 				text = await withAbortTimeout(
@@ -472,13 +476,13 @@ export class ContinuousSession {
 			}
 		}
 		this.trackClaudeCost(meta);
-		const target = await this.readTarget();
+		const now = await this.readTarget();
 		const delivery = await this.place(run, text);
 		// The preview of this utterance has served (VERBA-71); a newer one stays.
 		run.placed = Math.max(run.placed, e.index + 1);
 		this.dropPreview(run, e.index);
 		// Secure Input (now or at the paste) often means a password field: no entry.
-		if (delivery !== null && target !== null && !target.secureInput) {
+		if (delivery !== null && now !== null && !now.secureInput) {
 			await this.record({
 				createdAt: Date.now(),
 				rawTranscript: raw,
@@ -487,8 +491,8 @@ export class ContinuousSession {
 				cleanupStatus: status,
 				delivery,
 				intent: 'insert',
-				targetBundleId: target.bundleId,
-				targetAppName: target.name,
+				targetBundleId: run.target?.bundleId ?? null,
+				targetAppName: run.target?.name ?? null,
 				detectedLanguage: e.detectedLanguage ?? null,
 			});
 		}
@@ -499,17 +503,18 @@ export class ContinuousSession {
 	 * the history outcome, `null` when Secure Input blocked the paste.
 	 */
 	private async place(run: Run, text: string): Promise<HistoryDelivery | null> {
-		const pid = await withTimeout(this.deps.frontmostPid(), this.ioTimeoutMs, 'reading the frontmost app').catch((err: unknown) => {
+		const target = run.target;
+		const inFront = target !== null && await withTimeout(this.deps.targetInFront(target.id), this.ioTimeoutMs, 'checking the target').catch((err: unknown) => {
 			console.warn(`[Verba] continuous: ${errText(err)} — holding the text`);
-			return null;
+			return false;
 		});
-		if (pid === null || pid !== run.targetPid) {
+		if (!inFront) {
 			await this.hold(run, text);
 			return 'failed';
 		}
 		const separated = run.inserted > 0 ? ` ${text}` : text;
 		try {
-			const outcome = await deliver(separated, 'insert', this.deps.delivery);
+			const outcome = await deliver(separated, 'insert', target, this.deps.delivery, false);
 			switch (outcome) {
 				case 'pasted':
 				case 'pasted-no-submit':
@@ -538,7 +543,7 @@ export class ContinuousSession {
 					}
 					return 'shown';
 				case 'focus-changed':
-				case 'verba-frontmost': // a Verba window was in front (VERBA-10): held like a focus change
+				case 'target-lost': // switched away right before the paste
 					await this.hold(run, text);
 					return 'failed';
 			}
@@ -634,7 +639,7 @@ export class ContinuousSession {
 /** State of one session. Queued work keeps a reference to its own run. */
 interface Run {
 	id: number | null;
-	targetPid: number | null;
+	target: StartTarget | null;
 	/** Global glossary merged with the target repo's (VERBA-87); `null` = global only. */
 	glossary: string[] | null;
 	cleanupReady: boolean;
@@ -657,7 +662,7 @@ interface Run {
 
 function newRun(): Run {
 	return {
-		id: null, targetPid: null, glossary: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
+		id: null, target: null, glossary: null, cleanupReady: true, cleanupWarned: false, accessibilityShown: false,
 		heldWarned: false, queue: Promise.resolve(), received: 0, inserted: 0, held: [], heldOnClipboard: false,
 		previewIndex: null, placed: 0,
 	};

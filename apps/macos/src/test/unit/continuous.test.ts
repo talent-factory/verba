@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import type { DetectedSurface } from '@verba/core';
+import type { StartTarget } from '../../startTarget';
 import { ContinuousSession, type ContinuousDeps, type PreviewEvent, type SessionSummary, type UtteranceEvent } from '../../continuous';
 import type { CleanupMeta } from '../../controller';
 import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
@@ -43,13 +43,12 @@ function createDeps() {
 			}),
 		},
 		delivery: {
-			detectSurface: sinon.stub().resolves({ class: 'generic' } as DetectedSurface),
 			herdrSend: sinon.stub().resolves('delivered'),
 			paste: sinon.stub().callsFake(async (text: string) => { pasted.push(text); return 'pasted'; }),
-			pressEnter: sinon.stub().resolves(),
 			hasAccessibility: sinon.stub().resolves(true),
 		},
-		frontmostPid: sinon.stub().resolves(TARGET_PID),
+		captureTarget: sinon.stub().resolves({ class: 'generic', id: 5, pid: TARGET_PID, bundleId: TEXTEDIT.bundleId, name: TEXTEDIT.name } as StartTarget | null),
+		targetInFront: sinon.stub().resolves(true),
 		history: {
 			captureTarget: sinon.stub().resolves(TEXTEDIT),
 			record: sinon.stub().resolves(),
@@ -99,7 +98,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 		await s.toggle();
 		sinon.assert.calledOnce(capture);
 		assert.ok(capture.calledBefore(deps.liveApiKey));
-		assert.strictEqual(capture.firstCall.args[0], await deps.frontmostPid(), 'only of the app the session inserts into');
+		assert.strictEqual(capture.firstCall.args[0], (await deps.captureTarget())?.pid, 'only of the app the session inserts into');
 		assert.deepStrictEqual(invoke.withArgs('continuous_start').firstCall.args[1].keyterms, ['Verba', 'repoTerm']);
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'zwei'));
@@ -154,7 +153,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('no start with Verba itself in front (no target app)', async () => {
 		const { deps, invoke } = createDeps();
-		deps.frontmostPid.resolves(null);
+		deps.captureTarget.resolves(null);
 		const s = session(deps);
 		await s.toggle();
 		assert.strictEqual(s.isActive(), false);
@@ -237,7 +236,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('another app in front: not pasted, every held utterance goes to the clipboard', async () => {
 		const { deps, invoke, s, pasted } = await started();
-		deps.frontmostPid.resolves(99);
+		deps.targetInFront.resolves(false);
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'zwei'));
 		await s.toggle();
@@ -251,11 +250,11 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('when the target app is back, pasting resumes and the held list starts over', async () => {
 		const { deps, invoke, s, pasted } = await started();
-		deps.frontmostPid.onCall(1).resolves(null); // first utterance: Verba in front
+		deps.targetInFront.onCall(0).resolves(false); // first utterance: Verba in front
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'zwei'));
 		s.handleUtterance(utterance(2, 'drei'));
-		deps.frontmostPid.onCall(3).resolves(99); // third: another app
+		deps.targetInFront.onCall(2).resolves(false); // third: another app
 		await s.toggle();
 		assert.deepStrictEqual(pasted, ['clean(zwei)']);
 		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
@@ -389,7 +388,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('a failed clipboard write never claims the text is on the clipboard', async () => {
 		const { deps, invoke, s } = await started();
-		deps.frontmostPid.resolves(99);
+		deps.targetInFront.resolves(false);
 		invoke.withArgs('continuous_hold_text').rejects(new Error('arboard'));
 		s.handleUtterance(utterance(0, 'eins'));
 		await s.toggle();
@@ -435,7 +434,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('a failing frontmost-app read is reported as such and nothing starts', async () => {
 		const made = createDeps();
-		made.deps.frontmostPid.rejects(new Error('ipc down'));
+		made.deps.captureTarget.rejects(new Error('ipc down'));
 		const s = session(made.deps);
 		await s.toggle();
 		sinon.assert.notCalled(made.deps.notifier.warn);
@@ -446,7 +445,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('a clipboard write that failed mid-session succeeds at the end and says so', async () => {
 		const { deps, invoke, s } = await started();
-		deps.frontmostPid.resolves(99);
+		deps.targetInFront.resolves(false);
 		invoke.withArgs('continuous_hold_text').onFirstCall().rejects(new Error('busy'));
 		s.handleUtterance(utterance(0, 'eins'));
 		await s.toggle();
@@ -458,7 +457,7 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('a Verba window that came to the front at paste time: the text is held, not lost (VERBA-10)', async () => {
 		const { deps, invoke, s } = await started();
-		deps.delivery.paste.onFirstCall().resolves('verba-frontmost');
+		deps.delivery.paste.onFirstCall().resolves('target-lost');
 		s.handleUtterance(utterance(0, 'eins'));
 		await s.toggle();
 		const held = invoke.getCalls().filter((c) => c.args[0] === 'continuous_hold_text').map((c) => c.args[1]);
@@ -468,9 +467,9 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('text blocked by Secure Input never joins the held text', async () => {
 		const { deps, invoke, s } = await started();
-		deps.frontmostPid.onCall(1).resolves(99); // first: another app → held
+		deps.targetInFront.onCall(0).resolves(false); // first: another app → held
 		deps.delivery.paste.onFirstCall().resolves('secure-input'); // second: password field
-		deps.frontmostPid.onCall(3).resolves(99); // third: another app again
+		deps.targetInFront.onCall(2).resolves(false); // third: another app again
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'geheim'));
 		s.handleUtterance(utterance(2, 'drei'));

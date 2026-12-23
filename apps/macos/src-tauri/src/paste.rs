@@ -1,5 +1,5 @@
 //! Accessibility permission check, System Settings deep-link, and the real
-//! paste mechanism (M3). `paste_text` pastes via clipboard + synthetic ⌘V:
+//! paste mechanism (M3). It pastes via clipboard + synthetic ⌘V:
 //! AX value insertion was evaluated and dropped (unproven FFI, two code
 //! paths, little benefit) — see
 //! docs/superpowers/specs/2026-07-03-macos-paste-cleanup-design.md.
@@ -51,11 +51,9 @@ pub(crate) fn secure_event_input_enabled() -> bool {
 
 /// The result of a paste attempt, so the frontend can distinguish the normal
 /// paste from the secure-input case where the transcript was left on the
-/// clipboard for the user to paste manually. Serializes to `"pasted"` /
-/// `"secure-input"` / `"focus-changed"`.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PasteOutcome {
+/// clipboard for the user to paste manually.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PasteOutcome {
     Pasted,
     SecureInput,
     /// A Verba menu was open at paste time and, once it closed, another app or
@@ -97,28 +95,6 @@ pub(crate) fn open_settings_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Pastes `text` into the frontmost app: saves the current clipboard text,
-/// writes `text`, synthesizes ⌘V, and restores the previous clipboard.
-///
-/// Non-text clipboard content (images, files) is not restored in v1 — a
-/// documented limitation. Requires the Accessibility permission; the caller
-/// gates on `has_accessibility_permission` first (without it the synthetic
-/// keystroke is silently dropped by the OS).
-///
-/// Async so the two sleeps (~350ms total) run on a blocking-pool thread and
-/// never stall Tauri's main thread.
-///
-/// Returns [`PasteOutcome::SecureInput`] (without pasting) when Secure Event
-/// Input is active: the synthetic ⌘V would be swallowed and the restore would
-/// then lose the transcript, so the text is left on the clipboard for the user
-/// to paste manually and the caller is told to surface that.
-#[tauri::command]
-pub async fn paste_text(text: String) -> Result<PasteOutcome, String> {
-    tauri::async_runtime::spawn_blocking(move || paste_text_blocking(&text))
-        .await
-        .map_err(|e| format!("Paste failed: {e}"))?
-}
-
 /// The slice of clipboard behavior the paste flow needs. Abstracted over
 /// `arboard::Clipboard` so the save/restore sequencing can be tested against an
 /// in-memory fake — the real system pasteboard is a single global resource and
@@ -137,6 +113,21 @@ impl TextClipboard for Clipboard {
     }
 }
 
+/// Pastes `text` into the frontmost app: saves the current clipboard text,
+/// writes `text`, synthesizes ⌘V, and restores the previous clipboard.
+///
+/// Non-text clipboard content (images, files) is not restored in v1 — a
+/// documented limitation. Requires the Accessibility permission; the caller
+/// gates on `has_accessibility_permission` first (without it the synthetic
+/// keystroke is silently dropped by the OS).
+///
+/// Blocks for ~350ms (two sleeps). "Paste last dictation" and the history's
+/// re-insert use it; a dictation goes to its start target (`dictation_target.rs`).
+///
+/// Returns [`PasteOutcome::SecureInput`] (without pasting) when Secure Event
+/// Input is active: the synthetic ⌘V would be swallowed and the restore would
+/// then lose the transcript, so the text is left on the clipboard for the user
+/// to paste manually and the caller is told to surface that.
 pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     // VERBA-46/59: while a Verba menu is open — opened by the shortcut or by a
     // click on the menu-bar icon — the synthetic ⌘V would go to the menu, not
@@ -163,6 +154,21 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     paste_via_clipboard(&mut clipboard, text, blocked, crate::menu_shortcut::menu_open_now, synthesize_cmd_v)
 }
 
+/// Pastes `text` unless `must_not_type` holds right before the ⌘V; then the text
+/// stays on the clipboard ([`PasteOutcome::FocusChanged`]).
+pub(crate) fn paste_checked(text: &str, must_not_type: impl FnOnce() -> bool) -> Result<PasteOutcome, String> {
+    let mut clipboard =
+        Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
+    paste_via_clipboard(&mut clipboard, text, None, must_not_type, synthesize_cmd_v)
+}
+
+/// Leaves `text` on the clipboard for the user to paste.
+pub(crate) fn copy_text(text: &str) -> Result<(), String> {
+    let mut clipboard =
+        Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
+    TextClipboard::set_text(&mut clipboard, text)
+}
+
 /// Clipboard save → write `text` → run `keystroke` (the synthetic ⌘V) → restore
 /// the previous clipboard. The restore runs on **every** normal path, so a
 /// failed keystroke never leaves the transcript stranded on the clipboard with
@@ -181,7 +187,7 @@ fn paste_via_clipboard(
     clipboard: &mut impl TextClipboard,
     text: &str,
     blocked: Option<PasteOutcome>,
-    menu_open_now: impl FnOnce() -> bool,
+    must_not_type: impl FnOnce() -> bool,
     keystroke: impl FnOnce() -> Result<(), String>,
 ) -> Result<PasteOutcome, String> {
     if let Some(outcome) = blocked {
@@ -200,10 +206,10 @@ fn paste_via_clipboard(
         .map_err(|e| format!("Paste failed: could not write clipboard: {e}"))?;
     thread::sleep(PASTEBOARD_PROPAGATION_DELAY);
 
-    // VERBA-59: a menu opened since the wait (e.g. a click on the icon right
+    // VERBA-59: e.g. a menu opened since the wait (e.g. a click on the icon right
     // after closing it) would receive the ⌘V. Leave the text on the clipboard
     // (no keystroke, no restore), as for any other `FocusChanged`.
-    if menu_open_now() {
+    if must_not_type() {
         return Ok(PasteOutcome::FocusChanged);
     }
 
@@ -237,23 +243,17 @@ fn synthesize_cmd_v() -> Result<(), String> {
     Ok(())
 }
 
-/// Synthesizes a single Return keystroke into the frontmost app. Used as the
-/// submit step of the paste-fallback delivery path (the herdr path submits
-/// itself via `herdr pane send-keys`).
-#[tauri::command]
-pub async fn press_enter() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
-            .map_err(|_| "press_enter: could not create event source".to_string())?;
-        for key_down in [true, false] {
-            let event = CGEvent::new_keyboard_event(source.clone(), KEY_RETURN, key_down)
-                .map_err(|_| "press_enter: could not create Return event".to_string())?;
-            event.post(CGEventTapLocation::HID);
-        }
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|e| format!("press_enter join failed: {e}"))?
+/// Synthesizes a single Return keystroke into the frontmost app: the submit
+/// step after a paste (the herdr path submits itself via `herdr pane send-keys`).
+pub(crate) fn press_enter() -> Result<(), String> {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .map_err(|_| "press_enter: could not create event source".to_string())?;
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), KEY_RETURN, key_down)
+            .map_err(|_| "press_enter: could not create Return event".to_string())?;
+        event.post(CGEventTapLocation::HID);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -274,28 +274,6 @@ mod tests {
         // Real permission state depends on the machine running the test; the
         // meaningful thing to assert is that the FFI call completes cleanly.
         let _: bool = has_accessibility_permission();
-    }
-
-    #[test]
-    fn paste_outcome_serializes_to_the_exact_wire_strings() {
-        // Locks the wire contract `wiring.ts`'s
-        // `invoke<'pasted' | 'secure-input'>('paste_text', ...)` depends on.
-        assert_eq!(
-            serde_json::to_string(&PasteOutcome::SecureInput).unwrap(),
-            "\"secure-input\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PasteOutcome::Pasted).unwrap(),
-            "\"pasted\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PasteOutcome::FocusChanged).unwrap(),
-            "\"focus-changed\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PasteOutcome::VerbaFrontmost).unwrap(),
-            "\"verba-frontmost\""
-        );
     }
 
     #[test]

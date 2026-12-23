@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, type ShortcutsConfig } from '@verba/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -21,7 +21,8 @@ import { CleanupKeyGate } from './cleanupKey';
 import { DictationController, type ControllerDeps } from './controller';
 import { ContinuousSession } from './continuous';
 import { ContinuousHud } from './visualization/continuousHud';
-import type { DeliveryPorts } from './delivery';
+import type { DeliveryPorts, PasteOutcome } from './delivery';
+import type { StartTarget } from './startTarget';
 import { loadConfig, applyConfig, cleanupContextFor, agentContextSnippets } from './config/verbaConfig';
 import { createVisualization } from './visualization/visualization';
 import { setLocalCleanupActive } from './visualization/statePresentation';
@@ -240,45 +241,32 @@ export async function createDictationController(): Promise<{
 		}
 	}
 
-	// Delivery routing: a focused herdr agent pane receives text natively (and an
-	// Enter on `submit`); every other surface falls back to the ⌘V paste path.
+	// What is in front when a recording starts (VERBA-97): the dictation's target
+	// for the template, the code context and the delivery.
+	const captureTarget = (): Promise<StartTarget | null> => {
+		const cfg = configState.current;
+		return invoke<StartTarget | null>('capture_target', {
+			agentMarkers: cfg.agentMarkers,
+			terminalApps: cfg.terminalApps,
+			editorApps: cfg.editorApps,
+		});
+	};
+	// Delivery routing: a herdr agent pane receives text natively (and an Enter
+	// on `submit`); every other target falls back to the ⌘V paste path.
 	const delivery: DeliveryPorts = {
-		detectSurface: () => {
-			const cfg = configState.current;
-			return invoke<DetectedSurface>('detect_surface', {
-				agentMarkers: cfg.agentMarkers,
-				terminalApps: cfg.terminalApps,
-				editorApps: cfg.editorApps,
-			});
-		},
 		herdrSend: (paneId, text, submit) => invoke<'delivered' | 'delivered-not-submitted'>('herdr_send', { paneId, text, submit }),
-		paste: (text) => invoke<'pasted' | 'secure-input'>('paste_text', { text }),
-		pressEnter: () => invoke<void>('press_enter'),
+		paste: (text, targetId, { submit, bringToFront }) =>
+			invoke<PasteOutcome>('paste_to_target', { text, targetId, submit, bringToFront }),
 		hasAccessibility: () => invoke<boolean>('has_accessibility_permission'),
 	};
 
 	// Read once: the controller arms push-to-talk holds with this value for the app's lifetime.
 	const holdThresholdMs = configState.current.activation.holdThresholdMs;
-	// The app in front as a template target. `detect_target` adds the app and an
-	// editor's file type (VERBA-88); `detect_surface` only tells agent panes.
-	const detectTarget = async (command: 'detect_target' | 'detect_surface'): Promise<DictationTarget> => {
-		const cfg = configState.current;
-		try {
-			return await invoke<DictationTarget>(command, {
-				agentMarkers: cfg.agentMarkers,
-				terminalApps: cfg.terminalApps,
-				editorApps: cfg.editorApps,
-			});
-		} catch (err) {
-			console.warn('[Verba] surface detection failed, using active template:', err);
-			return { class: 'generic' };
-		}
-	};
 	// Shared by the single dictation and the continuous one (VERBA-65), so both
-	// use the same key handling. The continuous one passes `detect_surface`: a
-	// template like E-Mail or JavaDoc wraps its text, which must not happen to
-	// every single utterance.
-	const cleanupPort = (command: 'detect_target' | 'detect_surface'): ControllerDeps['cleanup'] => ({
+	// use the same key handling. For the continuous one only the agent rule
+	// chooses a template (`agentRuleOnly`): one like E-Mail or JavaDoc wraps its
+	// text, which must not happen to every single utterance.
+	const cleanupPort = (agentRuleOnly: boolean): ControllerDeps['cleanup'] => ({
 		// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
 		// is never cut off mid-typing by the 30s cleanup bound.
 		// Claude's key only when Claude cleans; the local model needs none.
@@ -290,7 +278,8 @@ export async function createDictationController(): Promise<{
 		// controller's `withCleanupTimeout` still bounds the user-visible wait.
 		process: async (transcript, context, signal, meta, onProgress) => {
 			const cfg = configState.current;
-			const surface = await detectTarget(command);
+			const target: DictationTarget = meta?.target ?? { class: 'generic' };
+			const surface = agentRuleOnly ? { ...target, bundleId: undefined, fileExts: undefined } : target;
 			const template = selectTemplate(cfg, surface);
 			meta?.onTemplate?.(template.name);
 			// For the history entry (VERBA-13): the template this cleanup used.
@@ -333,12 +322,9 @@ export async function createDictationController(): Promise<{
 			timeoutMs: () => transcription.timeoutMs(),
 			kind: () => transcription.kind(),
 		},
-		cleanup: cleanupPort('detect_target'),
+		cleanup: cleanupPort(false),
 		template: {
-			preview: async () => {
-				const target = await detectTarget('detect_target');
-				return selectTemplate(configState.current, target).name;
-			},
+			preview: async (target) => selectTemplate(configState.current, target ?? { class: 'generic' }).name,
 		},
 		// Context hints (VERBA-68): identifiers from the focused editor/terminal
 		// window or herdr pane repo, collected while recording. Opt-in via
@@ -351,6 +337,7 @@ export async function createDictationController(): Promise<{
 			},
 		},
 		projectGlossary,
+		captureTarget,
 		notifier,
 		store,
 		costs,
@@ -404,9 +391,10 @@ export async function createDictationController(): Promise<{
 		projectGlossary,
 		keyterms: (sessionGlossary) => streamKeyterms(sessionGlossary, configState.current),
 		language: () => configState.current.transcriptionLanguage,
-		cleanup: cleanupPort('detect_surface'),
+		cleanup: cleanupPort(true),
 		delivery,
-		frontmostPid: () => invoke<number | null>('continuous_frontmost_pid'),
+		captureTarget,
+		targetInFront: (id) => invoke<boolean>('target_in_front', { id }),
 		history,
 		costs,
 		notifier,

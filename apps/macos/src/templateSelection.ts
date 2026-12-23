@@ -7,10 +7,10 @@ import { AGENT_INSTRUCTION_TEMPLATE_NAME, type DetectedSurface, type ResolvedCon
  */
 
 /**
- * The dictation's target, from `detect_target` (`detect.rs`): the surface plus
+ * The dictation's target, from `capture_target` (`detect.rs`, `dictation_target.rs`): the surface plus
  * the frontmost app and the file extensions in an editor's window title, the
- * open file's first. The title itself never leaves Rust. `detect_surface` (continuous
- * dictation) sends neither, so only the agent rule applies there.
+ * open file's first. The title itself never leaves Rust. A continuous
+ * dictation passes neither, so only the agent rule applies there.
  */
 export type DictationTarget = DetectedSurface & { bundleId?: string; fileExts?: string[] };
 

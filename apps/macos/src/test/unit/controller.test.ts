@@ -5,12 +5,20 @@ import type { DetectedSurface } from '@verba/core';
 import { NoSpeechError } from '@verba/core';
 
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
+import type { StartTarget } from '../../startTarget';
 import type { DeliveryPorts, Intent, PasteOutcome } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { KeyPromptCoordinator } from '../../keyPrompt';
 import { createFakePromptPorts } from './fakeKeyPromptPorts';
 import { useUiLanguage } from './uiLanguageHook';
 import { TranscriptionSwitch, OFFLINE_SENTINEL } from '../../transcriptionSwitch';
+
+/** A start target (VERBA-97) of this surface, in TextEdit. */
+export function startTarget(surface: DetectedSurface): StartTarget {
+	return { ...surface, id: 5, pid: 501, bundleId: 'com.apple.TextEdit', name: 'TextEdit' };
+}
+
+const AGENT_PANE = startTarget({ class: 'agent', agent: 'claude', paneId: 'pane-1' });
 
 /** All-stub dependency set; individual tests override behavior as needed. */
 export function createDeps() {
@@ -33,13 +41,13 @@ export function createDeps() {
 		store: { init: sinon.stub().resolves() },
 		invoke: invoke as unknown as ControllerDeps['invoke'],
 		setDictationActive: sinon.stub(),
+		// What is in front when a recording starts (VERBA-97).
+		captureTarget: sinon.stub().resolves(startTarget({ class: 'generic' })),
 		// Delivery routing (Task 5). Default surface is generic → the `paste` port
 		// is the delivery target, mirroring the old blind `paste_text` behavior.
 		delivery: {
-			detectSurface: sinon.stub().resolves({ class: 'generic' } as DetectedSurface),
 			herdrSend: sinon.stub().resolves('delivered'),
 			paste: sinon.stub().resolves('pasted'),
-			pressEnter: sinon.stub().resolves(),
 			hasAccessibility: sinon.stub().resolves(true),
 		},
 		ui: {
@@ -64,18 +72,16 @@ function makeController(overrides: Partial<ControllerDeps> = {}): DictationContr
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /**
- * {@link DeliveryPorts} that report a focused agent pane, so `deliver()` routes
+ * {@link DeliveryPorts} for the {@link AGENT_PANE} target, which `deliver()` routes
  * through `herdrSend`; `onSend` observes the delivered text and resolved intent.
  */
 function fakeAgentPorts(onSend: (text: string, intent: Intent) => void): DeliveryPorts {
 	return {
-		detectSurface: async (): Promise<DetectedSurface> => ({ class: 'agent', agent: 'claude', paneId: 'pane-1' }),
 		herdrSend: async (_paneId: string, text: string, submit: boolean): Promise<'delivered' | 'delivered-not-submitted'> => {
 			onSend(text, submit ? 'submit' : 'insert');
 			return 'delivered';
 		},
 		paste: async (): Promise<PasteOutcome> => 'pasted',
-		pressEnter: async (): Promise<void> => {},
 		hasAccessibility: async (): Promise<boolean> => false,
 	};
 }
@@ -781,7 +787,7 @@ suite('DictationController', () => {
 		// herdr CLI and needs no Accessibility permission — only the paste
 		// fallback does. A fresh install without Accessibility must still be
 		// able to use the agent-native path.
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		deps.delivery.hasAccessibility = sinon.stub().resolves(false);
 
@@ -899,6 +905,7 @@ suite('DictationController', () => {
 				armed = fn;
 				return () => {};
 			},
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -924,6 +931,7 @@ suite('DictationController', () => {
 				armed = fn;
 				return () => {};
 			},
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -938,7 +946,7 @@ suite('DictationController', () => {
 
 	test('herdr delivery + submit intent → "Verba: sent." (G2: herdr truly fires the submit Enter)', async () => {
 		const deps = createDeps();
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		let armed: (() => void) | null = null;
 		const controller = new DictationController({
@@ -957,7 +965,7 @@ suite('DictationController', () => {
 
 	test('herdr delivery + insert intent → "Verba: inserted." (not "sent")', async () => {
 		const deps = createDeps();
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		const controller = new DictationController(deps as unknown as ControllerDeps);
 
@@ -1061,6 +1069,7 @@ suite('DictationController', () => {
 		const c = makeController({
 			invoke: invoke as unknown as ControllerDeps['invoke'],
 			schedule: (fn) => { armFn = fn; return () => { armFn = null; }; },
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -1158,7 +1167,7 @@ suite('DictationController', () => {
 		// transcript window, no HUD message — the warn banner suffices.
 		const deps = createDeps();
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered-not-submitted');
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		const controller = new DictationController({
 			...deps,
 			schedule: (fn: () => void) => { void fn; return () => {}; },

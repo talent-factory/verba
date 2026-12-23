@@ -52,6 +52,31 @@ pub(crate) fn focused_herdr_agent_from_json(snapshot: &str) -> Option<HerdrAgent
     None
 }
 
+fn text_of(value: &serde_json::Value, key: &str) -> Option<String> {
+    value.get(key).and_then(|x| x.as_str()).map(str::to_string)
+}
+
+fn list_of<'a>(snapshot: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
+    snapshot.get(key).and_then(|x| x.as_array()).map_or(&[][..], Vec::as_slice)
+}
+
+/// herdr's focused pane; `None` whenever it is not certain.
+fn focused_pane_id(snapshot: &serde_json::Value) -> Option<String> {
+    if let Some(id) = text_of(snapshot, "focused_pane_id") {
+        return Some(id);
+    }
+    // `focused` alone may be set once per tab, so it must be unambiguous.
+    let mut ids: Vec<String> = list_of(snapshot, "panes")
+        .iter()
+        .chain(list_of(snapshot, "agents"))
+        .filter(|p| p.get("focused").and_then(|f| f.as_bool()).unwrap_or(false))
+        .map(|p| text_of(p, "pane_id"))
+        .collect::<Option<_>>()?;
+    ids.sort();
+    ids.dedup();
+    if ids.len() == 1 { ids.pop() } else { None }
+}
+
 /// The directory of herdr's focused pane, an agent or a plain shell pane (see
 /// [`pane_repo_root`] for the two directories). Shell panes are only
 /// in `panes`, not in `agents`; `query_herdr` leaves them out on purpose, since
@@ -62,32 +87,55 @@ pub(crate) fn focused_herdr_agent_from_json(snapshot: &str) -> Option<HerdrAgent
 pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(snapshot).ok()?;
     let snapshot = v.get("result")?.get("snapshot")?;
-    let text = |p: &serde_json::Value, key: &str| p.get(key).and_then(|x| x.as_str()).map(str::to_string);
-    let list = |key: &str| snapshot.get(key).and_then(|x| x.as_array()).map_or(&[][..], Vec::as_slice);
-    let panes = || list("panes").iter().chain(list("agents"));
-    let focused_id = match text(snapshot, "focused_pane_id") {
-        Some(id) => id,
-        // `focused` alone may be set once per tab, so it must be unambiguous.
-        None => {
-            let mut ids: Vec<String> = panes()
-                .filter(|p| p.get("focused").and_then(|f| f.as_bool()).unwrap_or(false))
-                .map(|p| text(p, "pane_id"))
-                .collect::<Option<_>>()?;
-            ids.sort();
-            ids.dedup();
-            if ids.len() != 1 {
-                return None;
-            }
-            ids.remove(0)
-        }
-    };
-    let is_focused = |p: &&serde_json::Value| text(p, "pane_id").as_ref() == Some(&focused_id);
-    let pane = panes().find(is_focused)?;
+    let focused_id = focused_pane_id(snapshot)?;
+    let is_focused = |p: &&serde_json::Value| text_of(p, "pane_id").as_ref() == Some(&focused_id);
+    let pane = list_of(snapshot, "panes").iter().chain(list_of(snapshot, "agents")).find(is_focused)?;
     // herdr may know that an agent runs without naming it (`agent: null`);
     // `foreground_cwd` is then just as unreliable as for a named one.
-    let is_agent = list("agents").iter().any(|a| is_focused(&a))
+    let is_agent = list_of(snapshot, "agents").iter().any(|a| is_focused(&a))
         || ["agent", "agent_session", "display_agent"].iter().any(|k| pane.get(*k).is_some_and(|x| !x.is_null()));
-    pane_repo_root(is_agent.then_some("agent"), text(pane, "cwd").as_deref(), text(pane, "foreground_cwd").as_deref())
+    pane_repo_root(is_agent.then_some("agent"), text_of(pane, "cwd").as_deref(), text_of(pane, "foreground_cwd").as_deref())
+}
+
+/// herdr's focused pane compared with the one a dictation started in (VERBA-97).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneNow {
+    /// The same pane, with an agent running in it (or no pane was known).
+    Same,
+    /// The same pane, a plain shell now.
+    SameWithoutAgent,
+    /// Another pane, or herdr gave no certain answer.
+    Other,
+}
+
+fn pane_now_from_json(snapshot: &str, pane: &str) -> PaneNow {
+    let v: serde_json::Value = serde_json::from_str(snapshot).unwrap_or_default();
+    let snapshot = &v["result"]["snapshot"];
+    if focused_pane_id(snapshot).as_deref() != Some(pane) {
+        return PaneNow::Other;
+    }
+    if has_agent(snapshot, pane) { PaneNow::Same } else { PaneNow::SameWithoutAgent }
+}
+
+fn has_agent(snapshot: &serde_json::Value, pane: &str) -> bool {
+    list_of(snapshot, "agents").iter().any(|a| text_of(a, "pane_id").as_deref() == Some(pane))
+}
+
+/// Compares `pane` with herdr's focused pane now. Blocking.
+pub(crate) fn pane_now(pane: &str) -> PaneNow {
+    herdr_snapshot("herdr".as_ref()).map_or(PaneNow::Other, |out| pane_now_from_json(&out.stdout, pane))
+}
+
+/// Whether herdr says for certain that no agent runs in `pane` any more (it
+/// quit, or the pane was closed). Text sent there would go to a shell.
+fn agent_gone_from_json(snapshot: &str, pane: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(snapshot).unwrap_or_default();
+    let snapshot = &v["result"]["snapshot"];
+    snapshot["agents"].is_array() && !has_agent(snapshot, pane)
+}
+
+pub(crate) fn agent_gone(pane: &str) -> bool {
+    herdr_snapshot("herdr".as_ref()).is_some_and(|out| agent_gone_from_json(&out.stdout, pane))
 }
 
 /// What herdr says about its focused pane.
@@ -175,8 +223,11 @@ fn find_herdr(path: &std::ffi::OsStr, home: Option<&std::path::Path>) -> Option<
 /// The focused agent of the running herdr, or `None` when herdr is not running
 /// / the call fails / times out / no agent pane is focused.
 pub(crate) fn query_herdr() -> Option<HerdrAgent> {
-    let stdout = herdr_snapshot("herdr".as_ref())?.stdout;
-    let parsed = focused_herdr_agent_from_json(&stdout);
+    agent_from_snapshot(&herdr_snapshot("herdr".as_ref())?.stdout)
+}
+
+fn agent_from_snapshot(stdout: &str) -> Option<HerdrAgent> {
+    let parsed = focused_herdr_agent_from_json(stdout);
     // JSON that parsed but yielded no focused agent when it *looks* like a
     // herdr envelope is a possible schema drift — surface it rather than
     // silently reporting "no agent".
@@ -381,39 +432,26 @@ pub(crate) fn classify(
     generic()
 }
 
-/// The Tauri command: runs the three tiers off the main thread and classifies.
-#[tauri::command]
-pub async fn detect_surface(
-    agent_markers: Vec<String>,
-    terminal_apps: Vec<String>,
-    editor_apps: Vec<String>,
-) -> Surface {
-    tauri::async_runtime::spawn_blocking(move || surface_of(frontmost_app(), &agent_markers, &terminal_apps, &editor_apps))
-        .await
-        .unwrap_or_else(|err| {
-            // A JoinError here means a tier panicked (e.g. an AX/objc2 nil). Degrade to
-            // generic — but log it, so a recurring panic isn't invisibly silent.
-            eprintln!("[Verba] detect_surface task panicked: {err}");
-            generic()
-        })
-}
-
-/// Runs the tiers for `front` and classifies. Blocking (herdr, AX).
-fn surface_of(front: Option<FrontApp>, agent_markers: &[String], terminal_apps: &[String], editor_apps: &[String]) -> Surface {
+/// Runs the tiers for `front` and classifies; also herdr's focused pane (agent
+/// or shell) of a terminal. Blocking (herdr, AX).
+fn surface_of(front: Option<FrontApp>, agent_markers: &[String], terminal_apps: &[String], editor_apps: &[String]) -> (Surface, Option<String>) {
     // The costly tiers (herdr shell-out, AX title lookup) only matter for a
     // focused terminal — the sole surface classify() can turn into "agent".
     // Skip them for editors and unknown apps, avoiding a per-dictation herdr
     // call and an unnecessary Accessibility touch. This reuses classify()'s
     // exact terminal predicate, so the shortcut can never change the outcome.
-    let is_terminal = front
-        .as_ref()
-        .is_some_and(|f| terminal_apps.iter().any(|t| t == &f.bundle_id));
-    let (herdr, title) = if is_terminal {
-        (query_herdr(), front.as_ref().and_then(|f| focused_window_title(f.pid)))
-    } else {
-        (None, None)
+    let terminal = front.as_ref().filter(|f| terminal_apps.iter().any(|t| t == &f.bundle_id));
+    let Some(terminal) = terminal else {
+        return (classify(front, None, None, agent_markers, terminal_apps, editor_apps), None);
     };
-    classify(front, herdr, title, agent_markers, terminal_apps, editor_apps)
+    let title = focused_window_title(terminal.pid);
+    let snapshot = herdr_snapshot("herdr".as_ref()).map(|out| out.stdout);
+    let pane = snapshot
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| focused_pane_id(&v["result"]["snapshot"]));
+    let herdr = snapshot.as_deref().and_then(agent_from_snapshot);
+    (classify(front, herdr, title, agent_markers, terminal_apps, editor_apps), pane)
 }
 
 // ---- Template target (VERBA-88) ----
@@ -486,40 +524,26 @@ fn warn_editor_window_unreadable_once() {
     });
 }
 
-/// The Tauri command behind the template choice. Under Secure Input no editor
-/// window is read (the app alone may still decide). `detect_surface` stays
-/// separate: delivery asks it too and needs no window title.
-#[tauri::command]
-pub async fn detect_target(
-    app: tauri::AppHandle,
-    agent_markers: Vec<String>,
-    terminal_apps: Vec<String>,
-    editor_apps: Vec<String>,
-) -> Target {
-    let target = tauri::async_runtime::spawn_blocking(move || {
-        let front = frontmost_app();
-        let surface = surface_of(front.clone(), &agent_markers, &terminal_apps, &editor_apps);
-        let file_exts = match &front {
-            Some(f) if surface == Surface::Editor && !crate::paste::secure_event_input_enabled() => {
-                let (title, document) = crate::context_hints::ax::window_labels(f.pid);
-                if title.is_none() && document.is_none() {
-                    warn_editor_window_unreadable_once();
-                }
-                file_extensions(title.as_deref(), document.as_deref(), title_is_project_first(&f.bundle_id))
+/// The template target of `front` and herdr's focused pane. Under Secure Input
+/// no editor window is read (the app alone may still decide). Blocking.
+pub(crate) fn target_of(
+    front: Option<FrontApp>,
+    agent_markers: &[String],
+    terminal_apps: &[String],
+    editor_apps: &[String],
+) -> (Target, Option<String>) {
+    let (surface, pane) = surface_of(front.clone(), agent_markers, terminal_apps, editor_apps);
+    let file_exts = match &front {
+        Some(f) if surface == Surface::Editor && !crate::paste::secure_event_input_enabled() => {
+            let (title, document) = crate::context_hints::ax::window_labels(f.pid);
+            if title.is_none() && document.is_none() {
+                warn_editor_window_unreadable_once();
             }
-            _ => Vec::new(),
-        };
-        Target { surface, bundle_id: front.map(|f| f.bundle_id), file_exts }
-    })
-    .await
-    .unwrap_or_else(|err| {
-        eprintln!("[Verba] detect_target task panicked: {err}");
-        Target { surface: generic(), bundle_id: None, file_exts: Vec::new() }
-    });
-    // While recording the heartbeat is off; without a wake-up the reply could
-    // wait in the hidden WebView until a key press (see heartbeat.rs).
-    crate::costs::wake_main(&app);
-    target
+            file_extensions(title.as_deref(), document.as_deref(), title_is_project_first(&f.bundle_id))
+        }
+        _ => Vec::new(),
+    };
+    (Target { surface, bundle_id: front.map(|f| f.bundle_id), file_exts }, pane)
 }
 
 #[cfg(test)]
@@ -718,6 +742,26 @@ mod tests {
         ]}}}"#;
         let a = focused_herdr_agent_from_json(json).expect("a focused agent");
         assert_eq!(a.repo_root.as_deref(), Some("/repo/verba"));
+    }
+
+    #[test]
+    fn the_start_pane_is_compared_with_the_focused_one() {
+        let snapshot = |focused: &str| format!(
+            r#"{{"result":{{"snapshot":{{"focused_pane_id":"{focused}","panes":[{{"pane_id":"p1"}},{{"pane_id":"p2"}}],"agents":[{{"pane_id":"p1","agent":"claude"}}]}}}}}}"#
+        );
+        assert_eq!(pane_now_from_json(&snapshot("p1"), "p1"), PaneNow::Same);
+        assert_eq!(pane_now_from_json(&snapshot("p2"), "p2"), PaneNow::SameWithoutAgent);
+        assert_eq!(pane_now_from_json(&snapshot("p2"), "p1"), PaneNow::Other);
+        assert_eq!(pane_now_from_json("", "p1"), PaneNow::Other, "no answer is no proof");
+    }
+
+    #[test]
+    fn an_agent_is_gone_only_if_herdr_says_so() {
+        let snapshot = r#"{"result":{"snapshot":{"agents":[{"pane_id":"p1","agent":"claude"}]}}}"#;
+        assert!(!agent_gone_from_json(snapshot, "p1"));
+        assert!(agent_gone_from_json(snapshot, "p2"));
+        assert!(!agent_gone_from_json("", "p2"));
+        assert!(!agent_gone_from_json(r#"{"error":{"code":"x"}}"#, "p2"));
     }
 
     #[test]

@@ -694,7 +694,7 @@ pub(crate) mod ax {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::string::CFString;
 
-    fn bounded(el: &AXUIElement) {
+    pub(crate) fn bounded(el: &AXUIElement) {
         unsafe {
             AXUIElementSetMessagingTimeout(el.as_concrete_TypeRef() as *const std::ffi::c_void, AX_MESSAGING_TIMEOUT_SECS);
         }
@@ -708,7 +708,7 @@ pub(crate) mod ax {
         get(el, name)?.downcast::<CFString>().map(|s| s.to_string())
     }
 
-    fn element(el: &AXUIElement, name: &'static str) -> Option<AXUIElement> {
+    pub(crate) fn element(el: &AXUIElement, name: &'static str) -> Option<AXUIElement> {
         get(el, name)?.downcast::<AXUIElement>()
     }
 

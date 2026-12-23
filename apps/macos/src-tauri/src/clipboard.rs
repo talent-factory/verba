@@ -96,6 +96,7 @@ impl Pasteboard {
         budget: Duration,
         items: impl FnOnce(&Self, usize) -> Result<Vec<Item>, &'static str> + Send + 'static,
     ) -> Saved {
+        let concealed = self.has_concealed();
         // The text first, so a slow image never costs it.
         let text = Arc::new(Mutex::new(None));
         let found = text.clone();
@@ -108,6 +109,10 @@ impl Pasteboard {
             Some(Ok(items)) => Saved::Everything(items),
             incomplete => {
                 let text = text.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let (true, Some(text)) = (concealed, &text) {
+                    // Never put a secret back without its mark, or clipboard managers keep it.
+                    return Saved::Everything(vec![vec![(TEXT.to_string(), text.clone().into_bytes()), (CONCEALED.to_string(), vec![])]]);
+                }
                 Saved::TextOnly(text, incomplete.and_then(Result::err).unwrap_or("an app did not deliver it in time"))
             }
         }
@@ -305,6 +310,12 @@ mod tests {
         assert!(Saved::Everything(vec![item(&[(TEXT, b"pw")])]).must_stay().is_none());
         let board = private();
         board.restore(&Saved::Everything(vec![item(&[(TEXT, b"pw"), (CONCEALED, b"")])])).unwrap();
+        assert!(board.has_concealed());
+        // Too large to be saved whole: the mark survives all the same.
+        let saved = board.save_within(1, READ_BUDGET, Pasteboard::items);
+        board.set_text("dictated").unwrap();
+        board.restore(&saved).unwrap();
+        assert_eq!(board.text().as_deref(), Some("pw"));
         assert!(board.has_concealed());
         board.set_text("x").unwrap();
         assert!(!board.has_concealed());

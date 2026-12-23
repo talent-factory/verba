@@ -171,12 +171,12 @@ impl Desktop for Mac<'_> {
         let before = self.board.change_count();
         crate::paste::synthesize_cmd_c().map_err(|_| "could not send ⌘C")?;
         let written = wait_for_write(before, || self.board.change_count(), || ax::answers(self.pid))?;
-        self.copied_at = self.board.change_count();
-        Ok(written)
+        self.copied_at = written.unwrap_or(before);
+        Ok(written.is_some())
     }
 
     fn read(&mut self) -> Option<Copied> {
-        self.board.read_within(READ_TIMEOUT, |board| {
+        let copied = self.board.read_within(READ_TIMEOUT, |board| {
             if board.has_concealed() {
                 return Copied { concealed: true, ..Default::default() };
             }
@@ -186,7 +186,9 @@ impl Desktop for Mac<'_> {
                 files: board.has_files(),
                 without_selection: board.copied_without_selection(),
             }
-        })
+        });
+        // Written again meanwhile: this may be something else than the selection.
+        copied.filter(|_| self.board.change_count() == self.copied_at)
     }
 
     fn restore(&mut self, saved: Saved) {
@@ -200,10 +202,10 @@ impl Desktop for Mac<'_> {
     }
 }
 
-/// Whether the clipboard was written after `before`, once the writes have
-/// ended. No write only counts as "nothing copied" when the app `answers`: a
+/// The change count of a write after `before`, once the writes have ended;
+/// `None` when there was none. No write only counts as "nothing copied" when the app `answers`: a
 /// busy one has the ⌘C still in its queue.
-fn wait_for_write(before: isize, change_count: impl Fn() -> isize, answers: impl Fn() -> bool) -> Result<bool, &'static str> {
+fn wait_for_write(before: isize, change_count: impl Fn() -> isize, answers: impl Fn() -> bool) -> Result<Option<isize>, &'static str> {
     let started = Instant::now();
     let (mut last, mut since) = (before, started);
     loop {
@@ -212,15 +214,15 @@ fn wait_for_write(before: isize, change_count: impl Fn() -> isize, answers: impl
             (last, since) = (now, Instant::now());
         }
         if last != before && since.elapsed() >= COPY_SETTLE {
-            return Ok(true);
+            return Ok(Some(last));
         }
         if started.elapsed() >= BUSY_TIMEOUT {
             // An app that keeps writing has written.
-            return if last != before { Ok(true) } else { Err("the app did not react to the ⌘C") };
+            return if last != before { Ok(Some(last)) } else { Err("the app did not react to the ⌘C") };
         }
         // Counted again afterwards: it may have written just before it answered.
         if last == before && started.elapsed() >= COPY_TIMEOUT && answers() && change_count() == before {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(POLL);
     }
@@ -387,7 +389,7 @@ mod tests {
 
     #[test]
     fn a_write_counts_once_it_has_ended() {
-        assert_eq!(wait_for_write(3, || 3, || true), Ok(false));
+        assert_eq!(wait_for_write(3, || 3, || true), Ok(None));
         // Cleared first, written 30 ms later.
         let started = Instant::now();
         let reads = Cell::new(0);
@@ -395,7 +397,7 @@ mod tests {
             reads.set(reads.get() + 1);
             if started.elapsed() < Duration::from_millis(30) { 4 } else { 5 }
         };
-        assert_eq!(wait_for_write(3, count, || true), Ok(true));
+        assert!(matches!(wait_for_write(3, count, || true), Ok(Some(_))));
         assert!(started.elapsed() >= Duration::from_millis(30) + COPY_SETTLE);
         assert!(reads.get() > 1);
     }
@@ -406,12 +408,12 @@ mod tests {
         // Writes only after the usual timeout, and does not answer until then.
         let late = COPY_TIMEOUT + Duration::from_millis(200);
         let count = || if started.elapsed() < late { 3 } else { 4 };
-        assert_eq!(wait_for_write(3, count, || started.elapsed() >= late), Ok(true));
+        assert_eq!(wait_for_write(3, count, || started.elapsed() >= late), Ok(Some(4)));
 
         let started = Instant::now();
         assert!(wait_for_write(3, || 3, || false).is_err());
         let endless = Cell::new(3);
-        assert_eq!(wait_for_write(3, || { endless.set(endless.get() + 1); endless.get() }, || true), Ok(true));
+        assert!(matches!(wait_for_write(3, || { endless.set(endless.get() + 1); endless.get() }, || true), Ok(Some(_))));
         assert!(started.elapsed() < BUSY_TIMEOUT * 2 + Duration::from_secs(1));
     }
 }

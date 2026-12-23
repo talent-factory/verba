@@ -309,6 +309,7 @@
   "error.selectionNone": "Die Vorlage „{template}“ braucht markierten Text; hier liess sich keiner lesen",
   "error.selectionTooLong": "Die Vorlage „{template}“ braucht markierten Text; die Markierung ist zu lang",
   "error.selectionWholeLine": "Die Vorlage „{template}“ braucht markierten Text; kopiert wurde genau eine ganze Zeile, wie ohne Markierung. Bitte ohne den Zeilenumbruch am Ende markieren",
+  "error.selectionNotCopied": "Die Vorlage „{template}“ braucht markierten Text; er liess sich nicht kopieren. Nach dem Diktat alle Tasten loslassen und kurz im Fenster bleiben",
   "error.selectionClipboardInUse": "Die Vorlage „{template}“ braucht markierten Text; er wurde nicht kopiert, weil sich der Inhalt der Zwischenablage nicht wiederherstellen liesse",
   "error.selectionWithheld": "Die Vorlage „{template}“ braucht markierten Text; aus geschützten Feldern und Dateien mit Zugangsdaten wird keiner gelesen",
   "error.selectionOff": "In config.json fehlt \"cleanup\": { \"selectionContext\": true } für die Vorlage „{template}“",

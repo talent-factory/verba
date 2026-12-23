@@ -113,7 +113,12 @@ trait PasteClipboard {
 impl PasteClipboard for Pasteboard {
     type Saved = Saved;
     fn save(&mut self) -> Saved {
-        Pasteboard::save(self)
+        let saved = Pasteboard::save(self);
+        if let Saved::TextOnly(text, why) = &saved {
+            let kept = if text.is_some() { "only its text" } else { "nothing" };
+            eprintln!("[Verba] {kept} of the previous clipboard can be restored: {why}");
+        }
+        saved
     }
     fn set_text(&mut self, text: &str) -> Result<(), String> {
         Pasteboard::set_text(self, text)
@@ -150,14 +155,17 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
         }
     }
     let _exclusive = clipboard::exclusive();
-    let blocked = if crate::focus::verba_is_frontmost() {
-        Some(PasteOutcome::VerbaFrontmost)
-    } else if secure_event_input_enabled() {
-        Some(PasteOutcome::SecureInput)
-    } else {
-        None
+    let blocked = || {
+        if crate::focus::verba_is_frontmost() {
+            Some(PasteOutcome::VerbaFrontmost)
+        } else {
+            secure_event_input_enabled().then_some(PasteOutcome::SecureInput)
+        }
     };
-    paste_via_clipboard(&mut Pasteboard::general(), text, blocked, || crate::menu_shortcut::menu_open_now().then_some(PasteOutcome::FocusChanged), synthesize_cmd_v)
+    paste_via_clipboard(&mut Pasteboard::general(), text, blocked(), || {
+        // Again: saving the clipboard can take a second.
+        crate::menu_shortcut::menu_open_now().then_some(PasteOutcome::FocusChanged).or_else(blocked)
+    }, synthesize_cmd_v)
 }
 
 /// Pastes `text` unless `must_not_type` gives a reason right before the ⌘V; then
@@ -205,9 +213,11 @@ fn paste_via_clipboard(
 
     let previous = clipboard.save();
 
-    clipboard
-        .set_text(text)
-        .map_err(|e| format!("Paste failed: could not write clipboard: {e}"))?;
+    if let Err(e) = clipboard.set_text(text) {
+        // It may be empty by now.
+        let _ = clipboard.restore(previous);
+        return Err(format!("Paste failed: could not write clipboard: {e}"));
+    }
     thread::sleep(PASTEBOARD_PROPAGATION_DELAY);
 
     // Something may have changed since the checks before: a menu opened
@@ -301,8 +311,10 @@ mod tests {
 
     /// In-memory `PasteClipboard` so the save/restore logic is tested without the
     /// real system pasteboard (a global resource that races across test threads).
+    #[derive(Default)]
     struct FakeClipboard {
         text: Option<String>,
+        write_fails: bool,
     }
 
     impl PasteClipboard for FakeClipboard {
@@ -315,14 +327,15 @@ mod tests {
             Ok(())
         }
         fn set_text(&mut self, text: &str) -> Result<(), String> {
-            self.text = Some(text.to_string());
-            Ok(())
+            // As the real one: cleared before the write.
+            self.text = (!self.write_fails).then(|| text.to_string());
+            if self.write_fails { Err("no".into()) } else { Ok(()) }
         }
     }
 
     #[test]
     fn restores_previous_clipboard_after_a_successful_keystroke() {
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
 
         // A no-op stands in for the synthetic ⌘V.
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", None, || None, || Ok(())).unwrap();
@@ -333,7 +346,7 @@ mod tests {
 
     #[test]
     fn restores_previous_clipboard_even_when_the_keystroke_fails() {
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
 
         // The bug this guards: an early `?` return skipping the restore, leaving
         // "dictated-text" on the clipboard and the user's "previous-value" lost.
@@ -344,8 +357,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_puts_the_previous_content_back() {
+        let mut clipboard = FakeClipboard { text: Some("previous-value".into()), write_fails: true };
+        let result = paste_via_clipboard(&mut clipboard, "dictated-text", None, || None, || panic!("nothing to paste"));
+        assert!(result.is_err());
+        assert_eq!(clipboard.text.as_deref(), Some("previous-value"));
+    }
+
+    #[test]
     fn an_empty_clipboard_is_empty_again_after_the_paste() {
-        let mut clipboard = FakeClipboard { text: None };
+        let mut clipboard = FakeClipboard::default();
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", None, || None, || Ok(())).unwrap();
 
@@ -360,7 +381,7 @@ mod tests {
         // then loses the dictation entirely. Under secure input we must instead
         // leave the transcript on the clipboard, NOT restore, and NOT fire the
         // keystroke (it would be swallowed anyway).
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
         let mut keystroke_fired = false;
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", Some(PasteOutcome::SecureInput), || None, || {
@@ -378,7 +399,7 @@ mod tests {
     fn verba_frontmost_leaves_transcript_and_never_restores_or_types() {
         // VERBA-10: the "Getting started" window opens focused on first launch.
         // A ⌘V would go into that window and the restore would lose the text.
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
         let mut keystroke_fired = false;
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", Some(PasteOutcome::VerbaFrontmost), || None, || {
@@ -395,7 +416,7 @@ mod tests {
     #[test]
     fn a_menu_opened_just_before_the_keystroke_gets_no_paste_and_keeps_the_text() {
         // VERBA-59: e.g. a click on the menu-bar icon right after closing the menu.
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
         let mut keystroke_fired = false;
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", None, || Some(PasteOutcome::FocusChanged), || {
@@ -411,7 +432,7 @@ mod tests {
 
     #[test]
     fn non_secure_input_pastes_and_reports_pasted() {
-        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()) };
+        let mut clipboard = FakeClipboard { text: Some("previous-value".to_string()), ..Default::default() };
         let mut keystroke_fired = false;
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", None, || None, || {

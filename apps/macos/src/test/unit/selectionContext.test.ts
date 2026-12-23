@@ -162,6 +162,7 @@ suite('selectionContext: template rules', () => {
 			[{ kind: 'too-long' }, /too long/],
 			[{ kind: 'whole-line' }, /one whole line/],
 			[{ kind: 'clipboard-in-use' }, /could not be put back/],
+			[{ kind: 'not-copied' }, /release all keys/],
 			[{ kind: 'withheld' }, /protected fields/],
 			[{ kind: 'off' }, /"selectionContext": true/],
 		];
@@ -412,9 +413,22 @@ suite('selectionContext: DictationController', () => {
 	});
 
 	test('the copy does not delay the transcription', async () => {
+		let settled = false;
+		const copy = sinon.stub().callsFake(() => new Promise<SelectionCapture>((resolve) => setTimeout(() => { settled = true; resolve(SELECTED); }, 30)));
+		const run = makeCopy(copy, { selectionCopyWaitMs: 1000 });
+		const transcribe = run.deps.deepgram.transcribe as sinon.SinonStub;
+		transcribe.callsFake(async () => {
+			assert.strictEqual(settled, false, 'started while the copy was still running');
+			return { text: 'raw transcript' };
+		});
+		await dictate(run.controller);
+		assert.strictEqual(transcribe.callCount, 1);
+		assert.deepStrictEqual(run.deps.delivery.paste.args.map((args: unknown[]) => args[0]), ['A sentence.']);
+	});
+
+	test('a copy that never ends is given up', async () => {
 		const run = makeCopy(sinon.stub().callsFake(() => never()));
 		await dictate(run.controller);
-		assert.strictEqual(run.deps.deepgram.transcribe.callCount, 1);
 		assertNotPasted(run);
 	});
 
@@ -439,7 +453,8 @@ suite('selectionContext: DictationController', () => {
 			copy.onFirstCall().resolves(marked);
 			const run = makeCopy(copy);
 			await dictate(run.controller);
-			assert.strictEqual(copy.callCount, 2);
+			const { id } = startTarget({ class: 'generic' });
+			assert.deepStrictEqual(copy.args, [[id], [id]]);
 			assert.strictEqual(run.deps.delivery.paste.firstCall.args[0], pasted);
 		}
 	});

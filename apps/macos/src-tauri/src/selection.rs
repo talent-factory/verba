@@ -37,6 +37,11 @@ pub enum Selection {
     WholeLine,
     /// By ⌘C only: the clipboard holds something that could not be put back.
     ClipboardInUse,
+    /// By ⌘C only: it was not sent or not answered; the reason is for the log.
+    NotCopied {
+        #[serde(skip)]
+        why: &'static str,
+    },
     /// Secure Input, a secure text field or a secret-looking file.
     Withheld,
     /// Nothing could be read, so text may be marked; the reason is for the log.
@@ -59,6 +64,7 @@ impl Selection {
             Self::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
             Self::WholeLine => "one whole line, not used".into(),
             Self::ClipboardInUse => "skipped (the clipboard could not be put back)".into(),
+            Self::NotCopied { why } => format!("not copied ({why})"),
             Self::Withheld => "withheld (secure input or secret-looking file)".into(),
             Self::Unreadable { why } => format!("unreadable ({why})"),
             Self::Terminal => "skipped (terminal)".into(),
@@ -216,6 +222,7 @@ mod tests {
         assert_eq!(json(Selection::TooLong), r#"{"kind":"too-long"}"#);
         assert_eq!(json(Selection::WholeLine), r#"{"kind":"whole-line"}"#);
         assert_eq!(json(Selection::ClipboardInUse), r#"{"kind":"clipboard-in-use"}"#);
+        assert_eq!(json(Selection::NotCopied { why: "x" }), r#"{"kind":"not-copied"}"#);
         assert_eq!(json(Selection::Withheld), r#"{"kind":"withheld"}"#);
         assert_eq!(json(Selection::Unreadable { why: "x" }), r#"{"kind":"unreadable"}"#);
         assert_eq!(json(Selection::Terminal), r#"{"kind":"terminal"}"#);

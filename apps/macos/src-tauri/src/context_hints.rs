@@ -723,10 +723,16 @@ pub(crate) mod ax {
     /// The subrole, read once: `Ok(None)` = the element has none, `Err` = it
     /// could not be read (a timeout, say), so it may be the secure one.
     fn subrole(el: &AXUIElement) -> Result<Option<String>, ()> {
-        const NO_SUBROLE: [i32; 2] = [-25205, -25212]; // kAXErrorAttributeUnsupported, kAXErrorNoValue
-        match el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string("AXSubrole"))) {
-            Ok(value) => value.downcast::<CFString>().map(|s| Some(s.to_string())).ok_or(()),
-            Err(code) if NO_SUBROLE.contains(&code) => Ok(None),
+        let Some(value) = present(el, "AXSubrole")? else { return Ok(None) };
+        value.downcast::<CFString>().map(|s| Some(s.to_string())).ok_or(())
+    }
+
+    /// `Ok(None)` = the app says there is none, `Err` = it could not be read.
+    fn present(el: &AXUIElement, name: &'static str) -> Result<Option<CFType>, ()> {
+        const NONE: [i32; 2] = [-25205, -25212]; // kAXErrorAttributeUnsupported, kAXErrorNoValue
+        match el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))) {
+            Ok(value) => Ok(Some(value)),
+            Err(code) if NONE.contains(&code) => Ok(None),
             Err(_) => Err(()),
         }
     }
@@ -840,6 +846,13 @@ pub(crate) mod ax {
         }
     }
 
+    /// Whether the app handles requests right now; a busy or hanging one times out.
+    pub fn answers(pid: i32) -> bool {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        present(&app, "AXRole").is_ok()
+    }
+
     /// Why no ⌘C may be sent to `pid` (VERBA-98). Unlike [`selected_text`] it
     /// works without a focused element (Electron) and with the window itself as
     /// one (Sublime Text); a password field there turns on Secure Input. The
@@ -848,7 +861,10 @@ pub(crate) mod ax {
     pub fn copy_withheld(pid: i32) -> Option<Withheld> {
         let app = AXUIElement::application(pid);
         bounded(&app);
-        if let Some(focused) = element(&app, "AXFocusedUIElement") {
+        // A timeout is not "no focused element": it may be a secure field.
+        let Ok(focused) = present(&app, "AXFocusedUIElement") else { return Some(Withheld::Unlabeled) };
+        if let Some(focused) = focused {
+            let Some(focused) = focused.downcast::<AXUIElement>() else { return Some(Withheld::Unlabeled) };
             bounded(&focused);
             let (role, subrole) = (string(&focused, "AXRole"), subrole(&focused));
             // Could be a secure field, as in `withheld_selection`.

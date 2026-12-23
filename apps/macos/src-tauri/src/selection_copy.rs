@@ -12,7 +12,7 @@
 //! - Only into the dictation's start target, still in front, and behind the
 //!   checks of `selection.rs`: no terminal, Secure Input, secure field or
 //!   secret-looking file; a window that cannot be checked gets no ⌘C.
-//! - Only when the clipboard can be put back whole ([`Saved::is_complete`]).
+//! - Only when the clipboard can be put back whole ([`Saved::must_stay`]).
 //! - Many editors copy the whole line when nothing is selected. VS Code says so
 //!   in its metadata; elsewhere exactly one line with its line break is refused.
 //!   Not recognised: several cursors without a selection, and a last line that
@@ -23,9 +23,13 @@ use crate::clipboard::{self, Pasteboard, Saved};
 use crate::context_hints::{ax, Withheld};
 use crate::selection::{self, Selection};
 
-/// How long the app may take to write the clipboard. A ⌘C handled even later
-/// is not noticed any more and stays on the clipboard.
+/// How long the app may take to write the clipboard.
 const COPY_TIMEOUT: Duration = Duration::from_millis(800);
+/// The same for an app that is busy: its ⌘C is still to come. One handled even
+/// later is not noticed any more and stays on the clipboard.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
+/// For reading what the app copied.
+const READ_TIMEOUT: Duration = Duration::from_millis(500);
 /// Quiet time after which a write counts as finished: apps clear the clipboard
 /// first, and may write twice.
 const COPY_SETTLE: Duration = Duration::from_millis(60);
@@ -46,6 +50,8 @@ const VSCODE_APPS: &[&str] = &[
 struct Copied {
     text: Option<String>,
     files: bool,
+    /// Marked as a secret by the app, e.g. a password manager; not read then.
+    concealed: bool,
     /// See [`Pasteboard::copied_without_selection`].
     without_selection: Option<bool>,
 }
@@ -59,14 +65,16 @@ trait Desktop {
     fn refused(&mut self) -> Option<Selection>;
     /// `None`: the clipboard could not be put back as it is.
     fn save(&mut self) -> Option<Self::Saved>;
-    /// Sends ⌘C; `None` when the app copied nothing.
-    fn copy(&mut self) -> Result<Option<Copied>, &'static str>;
+    /// Sends ⌘C; `false` when the app copied nothing.
+    fn copy(&mut self) -> Result<bool, &'static str>;
+    /// `None` when the app does not deliver what it copied.
+    fn read(&mut self) -> Option<Copied>;
     fn restore(&mut self, saved: Self::Saved);
 }
 
 fn copy_selection<D: Desktop>(desktop: &mut D, pid: i32, bundle_id: &str) -> Selection {
     if !desktop.modifiers_released() {
-        return Selection::Unreadable { why: "modifier keys still held" };
+        return Selection::NotCopied { why: "modifier keys still held" };
     }
     // Before the clipboard is read, and again right before the ⌘C: saving takes a moment.
     if let Some(refused) = desktop.refused() {
@@ -76,19 +84,26 @@ fn copy_selection<D: Desktop>(desktop: &mut D, pid: i32, bundle_id: &str) -> Sel
     if let Some(refused) = desktop.refused() {
         return refused;
     }
-    let copied = match desktop.copy() {
-        Ok(Some(copied)) => copied,
-        Ok(None) => return Selection::None,
-        Err(why) => return Selection::Unreadable { why },
-    };
+    match desktop.copy() {
+        Ok(true) => {}
+        Ok(false) => return Selection::None,
+        Err(why) => return Selection::NotCopied { why },
+    }
+    let copied = desktop.read();
     // The window may have switched to another file or field meanwhile.
     let refused = desktop.refused();
     desktop.restore(saved);
-    refused.unwrap_or_else(|| judge(copied, pid, bundle_id))
+    refused.unwrap_or_else(|| match copied {
+        Some(copied) => judge(copied, pid, bundle_id),
+        None => Selection::NotCopied { why: "the app did not deliver the copied text" },
+    })
 }
 
 fn judge(copied: Copied, pid: i32, bundle_id: &str) -> Selection {
-    let Copied { text: Some(text), files: false, without_selection } = copied else { return Selection::None };
+    if copied.concealed {
+        return Selection::Withheld;
+    }
+    let Copied { text: Some(text), files: false, without_selection, .. } = copied else { return Selection::None };
     match without_selection {
         Some(true) => Selection::None,
         None if VSCODE_APPS.contains(&bundle_id) => Selection::Unreadable { why: "not copied from an editor" },
@@ -108,6 +123,8 @@ struct Mac<'a> {
     bundle_id: &'a str,
     terminal_apps: &'a [String],
     board: Pasteboard,
+    /// The clipboard's change count after the app's copy.
+    copied_at: isize,
 }
 
 impl Desktop for Mac<'_> {
@@ -124,10 +141,10 @@ impl Desktop for Mac<'_> {
             return Some(skipped);
         }
         if crate::menu_shortcut::menu_open_now() {
-            return Some(Selection::Unreadable { why: "a Verba menu is open" });
+            return Some(Selection::NotCopied { why: "a Verba menu is open" });
         }
         if !crate::dictation_target::is_in_front(self.target_id) {
-            return Some(Selection::Unreadable { why: "the start target is not in front" });
+            return Some(Selection::NotCopied { why: "the start target is not in front" });
         }
         match ax::copy_withheld(self.pid) {
             Some(Withheld::Unlabeled) => return Some(Selection::Unreadable { why: "role or window title unreadable" }),
@@ -139,34 +156,54 @@ impl Desktop for Mac<'_> {
     }
 
     fn save(&mut self) -> Option<Saved> {
-        Some(self.board.save()).filter(|saved| saved.is_complete() && !saved.is_concealed())
+        let saved = self.board.save();
+        if let Some(why) = saved.must_stay() {
+            eprintln!("[Verba] no ⌘C, the clipboard could not be put back: {why}");
+            return None;
+        }
+        Some(saved)
     }
 
-    fn copy(&mut self) -> Result<Option<Copied>, &'static str> {
+    fn copy(&mut self) -> Result<bool, &'static str> {
         if crate::paste_last::modifiers_held_now() {
             return Err("modifier keys held again");
         }
         let before = self.board.change_count();
         crate::paste::synthesize_cmd_c().map_err(|_| "could not send ⌘C")?;
-        if !wait_for_write(before, || self.board.change_count()) {
-            return Ok(None);
-        }
-        Ok(Some(Copied {
-            text: self.board.text(),
-            files: self.board.has_files(),
-            without_selection: self.board.copied_without_selection(),
-        }))
+        let written = wait_for_write(before, || self.board.change_count(), || ax::answers(self.pid))?;
+        self.copied_at = self.board.change_count();
+        Ok(written)
+    }
+
+    fn read(&mut self) -> Option<Copied> {
+        self.board.read_within(READ_TIMEOUT, |board| {
+            if board.has_concealed() {
+                return Copied { concealed: true, ..Default::default() };
+            }
+            Copied {
+                concealed: false,
+                text: board.text(),
+                files: board.has_files(),
+                without_selection: board.copied_without_selection(),
+            }
+        })
     }
 
     fn restore(&mut self, saved: Saved) {
+        if self.board.change_count() != self.copied_at {
+            eprintln!("[Verba] the clipboard was written again after the ⌘C; left as it is");
+            return;
+        }
         if let Err(err) = self.board.restore(&saved) {
             eprintln!("[Verba] could not restore the clipboard after ⌘C: {err}");
         }
     }
 }
 
-/// Whether the clipboard was written after `before`, once the writes have ended.
-fn wait_for_write(before: isize, change_count: impl Fn() -> isize) -> bool {
+/// Whether the clipboard was written after `before`, once the writes have
+/// ended. No write only counts as "nothing copied" when the app `answers`: a
+/// busy one has the ⌘C still in its queue.
+fn wait_for_write(before: isize, change_count: impl Fn() -> isize, answers: impl Fn() -> bool) -> Result<bool, &'static str> {
     let started = Instant::now();
     let (mut last, mut since) = (before, started);
     loop {
@@ -175,19 +212,22 @@ fn wait_for_write(before: isize, change_count: impl Fn() -> isize) -> bool {
             (last, since) = (now, Instant::now());
         }
         if last != before && since.elapsed() >= COPY_SETTLE {
-            return true;
+            return Ok(true);
         }
-        // A write under way at the end still gets its quiet time, but not for ever.
-        let limit = if last == before { COPY_TIMEOUT } else { COPY_TIMEOUT * 2 };
-        if started.elapsed() >= limit {
-            return last != before;
+        if started.elapsed() >= BUSY_TIMEOUT {
+            // An app that keeps writing has written.
+            return if last != before { Ok(true) } else { Err("the app did not react to the ⌘C") };
+        }
+        // Counted again afterwards: it may have written just before it answered.
+        if last == before && started.elapsed() >= COPY_TIMEOUT && answers() && change_count() == before {
+            return Ok(false);
         }
         std::thread::sleep(POLL);
     }
 }
 
 /// Tauri command: the text selected in the start target `target_id`, by ⌘C.
-/// Never fails; blocks for at most about 5 s, normally well under 0.5 s.
+/// Never fails; blocks for at most about 7 s, normally well under 0.5 s.
 #[tauri::command]
 pub async fn copy_selected_text(terminal_apps: Vec<String>, target_id: u32) -> Selection {
     let started = Instant::now();
@@ -197,7 +237,7 @@ pub async fn copy_selected_text(terminal_apps: Vec<String>, target_id: u32) -> S
         };
         let _exclusive = clipboard::exclusive();
         let board = Pasteboard::general();
-        copy_selection(&mut Mac { target_id, pid, bundle_id: &bundle_id, terminal_apps: &terminal_apps, board }, pid, &bundle_id)
+        copy_selection(&mut Mac { target_id, pid, bundle_id: &bundle_id, terminal_apps: &terminal_apps, board, copied_at: 0 }, pid, &bundle_id)
     })
     .await
     .unwrap_or_else(|err| {
@@ -224,13 +264,14 @@ mod tests {
         /// Answers of `refused`, in order; then `None`.
         refused: VecDeque<Option<Selection>>,
         restorable: bool,
-        copied: Option<Result<Option<Copied>, &'static str>>,
+        copied: Result<bool, &'static str>,
+        content: Option<Copied>,
     }
 
     impl Default for Fake {
         fn default() -> Self {
-            let copied = Some(Ok(Some(Copied { text: Some("marked".into()), ..Default::default() })));
-            Self { steps: vec![], released: true, refused: VecDeque::new(), restorable: true, copied }
+            let content = Some(Copied { text: Some("marked".into()), ..Default::default() });
+            Self { steps: vec![], released: true, refused: VecDeque::new(), restorable: true, copied: Ok(true), content }
         }
     }
 
@@ -246,9 +287,12 @@ mod tests {
             self.steps.push("save");
             self.restorable.then_some(())
         }
-        fn copy(&mut self) -> Result<Option<Copied>, &'static str> {
+        fn copy(&mut self) -> Result<bool, &'static str> {
             self.steps.push("copy");
-            self.copied.take().expect("one ⌘C at most")
+            self.copied
+        }
+        fn read(&mut self) -> Option<Copied> {
+            self.content.take()
         }
         fn restore(&mut self, (): ()) {
             self.steps.push("restore");
@@ -261,7 +305,7 @@ mod tests {
     }
 
     fn judged(text: &str, without_selection: Option<bool>, app: &str) -> Selection {
-        judge(Copied { text: Some(text.into()), files: false, without_selection }, PID, app)
+        judge(Copied { text: Some(text.into()), without_selection, ..Default::default() }, PID, app)
     }
 
     fn text(text: &str) -> Selection {
@@ -276,7 +320,7 @@ mod tests {
     #[test]
     fn held_modifiers_and_a_refused_target_leave_the_clipboard_untouched() {
         let (selection, steps) = run(Fake { released: false, ..Default::default() });
-        assert!(matches!(selection, Selection::Unreadable { .. }) && steps.is_empty());
+        assert!(matches!(selection, Selection::NotCopied { .. }) && steps.is_empty());
         let refused = VecDeque::from([Some(Selection::Withheld)]);
         assert_eq!(run(Fake { refused, ..Default::default() }), (Selection::Withheld, vec![]));
     }
@@ -300,10 +344,17 @@ mod tests {
 
     #[test]
     fn nothing_copied_means_nothing_selected_and_nothing_to_restore() {
-        assert_eq!(run(Fake { copied: Some(Ok(None)), ..Default::default() }), (Selection::None, vec!["save", "copy"]));
-        let (selection, steps) = run(Fake { copied: Some(Err("no")), ..Default::default() });
-        assert!(matches!(selection, Selection::Unreadable { .. }));
+        assert_eq!(run(Fake { copied: Ok(false), ..Default::default() }), (Selection::None, vec!["save", "copy"]));
+        let (selection, steps) = run(Fake { copied: Err("no"), ..Default::default() });
+        assert!(matches!(selection, Selection::NotCopied { .. }));
         assert_eq!(steps, ["save", "copy"]);
+    }
+
+    #[test]
+    fn a_copy_the_app_does_not_deliver_is_undone_all_the_same() {
+        let (selection, steps) = run(Fake { content: None, ..Default::default() });
+        assert!(matches!(selection, Selection::NotCopied { .. }));
+        assert_eq!(steps, ["save", "copy", "restore"]);
     }
 
     #[test]
@@ -330,12 +381,13 @@ mod tests {
     fn copied_files_images_and_long_texts_are_no_selection() {
         assert_eq!(judge(Copied { text: Some("a.txt".into()), files: true, ..Default::default() }, PID, SUBLIME), Selection::None);
         assert_eq!(judge(Copied::default(), PID, SUBLIME), Selection::None);
+        assert_eq!(judge(Copied { text: Some("pw".into()), concealed: true, ..Default::default() }, PID, SUBLIME), Selection::Withheld);
         assert_eq!(judged(&"x".repeat(6_001), None, SUBLIME), Selection::TooLong);
     }
 
     #[test]
     fn a_write_counts_once_it_has_ended() {
-        assert!(!wait_for_write(3, || 3));
+        assert_eq!(wait_for_write(3, || 3, || true), Ok(false));
         // Cleared first, written 30 ms later.
         let started = Instant::now();
         let reads = Cell::new(0);
@@ -343,8 +395,23 @@ mod tests {
             reads.set(reads.get() + 1);
             if started.elapsed() < Duration::from_millis(30) { 4 } else { 5 }
         };
-        assert!(wait_for_write(3, count));
+        assert_eq!(wait_for_write(3, count, || true), Ok(true));
         assert!(started.elapsed() >= Duration::from_millis(30) + COPY_SETTLE);
         assert!(reads.get() > 1);
+    }
+
+    #[test]
+    fn a_busy_app_gets_more_time_but_not_for_ever() {
+        let started = Instant::now();
+        // Writes only after the usual timeout, and does not answer until then.
+        let late = COPY_TIMEOUT + Duration::from_millis(200);
+        let count = || if started.elapsed() < late { 3 } else { 4 };
+        assert_eq!(wait_for_write(3, count, || started.elapsed() >= late), Ok(true));
+
+        let started = Instant::now();
+        assert!(wait_for_write(3, || 3, || false).is_err());
+        let endless = Cell::new(3);
+        assert_eq!(wait_for_write(3, || { endless.set(endless.get() + 1); endless.get() }, || true), Ok(true));
+        assert!(started.elapsed() < BUSY_TIMEOUT * 2 + Duration::from_secs(1));
     }
 }

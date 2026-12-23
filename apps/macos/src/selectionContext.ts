@@ -17,8 +17,8 @@ import { t } from './i18n';
 export type SelectionCapture =
 	/** `pid`: the app the text is from. */
 	| { kind: 'text'; text: string; pid: number }
-	/** `whole-line` and `clipboard-in-use`: only by ⌘C, see {@link SelectionPort.copy}. */
-	| { kind: 'none' | 'too-long' | 'whole-line' | 'clipboard-in-use' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
+	/** `whole-line`, `clipboard-in-use` and `not-copied`: only by ⌘C, see {@link SelectionPort.copy}. */
+	| { kind: 'none' | 'too-long' | 'whole-line' | 'clipboard-in-use' | 'not-copied' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
 
 /** For a read that failed or stalled: text may be marked all the same. */
 export const UNREADABLE_SELECTION: SelectionCapture = { kind: 'unreadable' };
@@ -96,7 +96,7 @@ export interface SelectionMeta {
  */
 function protects(selection: SelectionCapture, needed: boolean): boolean {
 	if (selection.kind === 'no-permission') { return false; }
-	return needed || ['text', 'too-long', 'whole-line', 'clipboard-in-use', 'withheld', 'unreadable'].includes(selection.kind);
+	return needed || ['text', 'too-long', 'whole-line', 'clipboard-in-use', 'not-copied', 'withheld', 'unreadable'].includes(selection.kind);
 }
 
 /**
@@ -139,6 +139,7 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 		'too-long': 'error.selectionTooLong',
 		'whole-line': 'error.selectionWholeLine',
 		'clipboard-in-use': 'error.selectionClipboardInUse',
+		'not-copied': 'error.selectionNotCopied',
 		withheld: 'error.selectionWithheld',
 		'no-permission': 'error.selectionNoPermission',
 		off: 'error.selectionOff',

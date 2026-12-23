@@ -4,9 +4,14 @@
 //!
 //! What cannot be saved whole (over [`MAX_BYTES`], slower than [`READ_BUDGET`],
 //! a type whose data is not there, such as a file promise) is saved as its
-//! text only; [`Saved::is_complete`] tells. Contents never reach a log.
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+//! text only; [`Saved::TextOnly`] says why. Contents never reach a log.
+//!
+//! An app may put a type on the clipboard and produce its data only when it is
+//! read. If that app hangs, the read blocks for as long as it does (measured:
+//! over 45 s), while writing from another thread still works. So reads run on a
+//! thread of their own that is left behind when they take too long.
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
@@ -23,7 +28,6 @@ const WEB_CUSTOM_DATA: &str = "org.chromium.web-custom-data";
 const VSCODE_METADATA: &str = "vscode-editor-data";
 
 const MAX_BYTES: usize = 20 * 1024 * 1024;
-/// Checked between two types: an app may produce each of them only on request.
 const READ_BUDGET: Duration = Duration::from_secs(1);
 
 /// Held from saving the clipboard until it is put back, so a ⌘C still running
@@ -40,19 +44,20 @@ type Item = Vec<(String, Vec<u8>)>;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Saved {
     Everything(Vec<Item>),
-    /// Not everything could be saved; the text, if there is any.
-    TextOnly(Option<String>),
+    /// Not everything could be saved: the text, if there is any, and the reason.
+    TextOnly(Option<String>, &'static str),
 }
 
 impl Saved {
-    pub(crate) fn is_complete(&self) -> bool {
-        matches!(self, Self::Everything(_))
-    }
-
-    /// A password manager's entry. It clears the clipboard itself after a
-    /// while, unless something else was copied, and putting it back looks like that.
-    pub(crate) fn is_concealed(&self) -> bool {
-        matches!(self, Self::Everything(items) if items.iter().flatten().any(|(kind, _)| kind == CONCEALED))
+    /// Why the clipboard should rather be left alone when there is a choice (⌘C).
+    pub(crate) fn must_stay(&self) -> Option<&'static str> {
+        match self {
+            Self::TextOnly(_, why) => Some(why),
+            // The manager clears its entry after a while, unless something else
+            // was copied, and putting it back looks like that.
+            Self::Everything(items) if items.iter().flatten().any(|(kind, _)| kind == CONCEALED) => Some("a password manager's entry"),
+            Self::Everything(_) => None,
+        }
     }
 }
 
@@ -80,40 +85,70 @@ impl Pasteboard {
         })
     }
 
+    /// Takes at most [`READ_BUDGET`].
     pub(crate) fn save(&self) -> Saved {
-        self.save_within(MAX_BYTES, READ_BUDGET)
+        self.save_within(MAX_BYTES, READ_BUDGET, Self::items)
     }
 
-    fn save_within(&self, max_bytes: usize, budget: Duration) -> Saved {
-        // First, so running out of time never costs the text.
-        let text = self.text();
-        autoreleasepool(|_| self.items(max_bytes, budget)).map_or(Saved::TextOnly(text), Saved::Everything)
+    fn save_within(
+        &self,
+        max_bytes: usize,
+        budget: Duration,
+        items: impl FnOnce(&Self, usize) -> Result<Vec<Item>, &'static str> + Send + 'static,
+    ) -> Saved {
+        // The text first, so a slow image never costs it.
+        let text = Arc::new(Mutex::new(None));
+        let found = text.clone();
+        let all = self.read_within(budget, move |board| {
+            let own = board.text();
+            *found.lock().unwrap_or_else(|e| e.into_inner()) = own;
+            autoreleasepool(|_| items(board, max_bytes))
+        });
+        match all {
+            Some(Ok(items)) => Saved::Everything(items),
+            incomplete => {
+                let text = text.lock().unwrap_or_else(|e| e.into_inner()).take();
+                Saved::TextOnly(text, incomplete.and_then(Result::err).unwrap_or("an app did not deliver it in time"))
+            }
+        }
     }
 
-    fn items(&self, max_bytes: usize, budget: Duration) -> Option<Vec<Item>> {
-        let started = Instant::now();
+    /// Runs `read` on a thread of its own; `None` when it takes longer than `budget`.
+    pub(crate) fn read_within<T: Send + 'static>(&self, budget: Duration, read: impl FnOnce(&Self) -> T + Send + 'static) -> Option<T> {
+        // The object must not leave its thread; its name leads to the same clipboard.
+        let name = autoreleasepool(|_| self.0.name().to_string());
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let board = Self(NSPasteboard::pasteboardWithName(&NSString::from_str(&name)));
+            // Nobody listens any more after the budget.
+            let _ = done.send(read(&board));
+        });
+        result.recv_timeout(budget).ok()
+    }
+
+    fn items(&self, max_bytes: usize) -> Result<Vec<Item>, &'static str> {
         let mut bytes = 0;
         let mut items = Vec::new();
-        for item in self.0.pasteboardItems()?.iter() {
+        for item in self.0.pasteboardItems().ok_or("unreadable")?.iter() {
             let mut saved = Item::new();
             for kind in item.types().iter() {
-                let data = item.dataForType(&kind)?;
+                let data = item.dataForType(&kind).ok_or("a type without data")?;
                 bytes += data.len();
-                if bytes > max_bytes || started.elapsed() > budget {
-                    return None;
+                if bytes > max_bytes {
+                    return Err("too large");
                 }
                 saved.push((kind.to_string(), data.to_vec()));
             }
             items.push(saved);
         }
-        Some(items)
+        Ok(items)
     }
 
     /// Without any saved text ([`Saved::TextOnly`]) the clipboard stays as it is.
     pub(crate) fn restore(&self, saved: &Saved) -> Result<(), String> {
         let items = match saved {
-            Saved::TextOnly(None) => return Ok(()),
-            Saved::TextOnly(Some(text)) => return self.set_text(text),
+            Saved::TextOnly(None, _) => return Ok(()),
+            Saved::TextOnly(Some(text), _) => return self.set_text(text),
             Saved::Everything(items) => items,
         };
         autoreleasepool(|_| {
@@ -136,7 +171,16 @@ impl Pasteboard {
 
     /// Whether files were copied (their names are on the clipboard as text too).
     pub(crate) fn has_files(&self) -> bool {
-        autoreleasepool(|_| self.0.types().is_some_and(|types| types.iter().any(|t| t.to_string() == FILE_URL)))
+        self.has(FILE_URL)
+    }
+
+    /// Whether the app marked its copy as a secret (see [`CONCEALED`]).
+    pub(crate) fn has_concealed(&self) -> bool {
+        self.has(CONCEALED)
+    }
+
+    fn has(&self, kind: &str) -> bool {
+        autoreleasepool(|_| self.0.types().is_some_and(|types| types.iter().any(|t| t.to_string() == kind)))
     }
 
     /// Whether VS Code (or an editor built on it) copied without a selection,
@@ -231,8 +275,15 @@ mod tests {
     fn what_is_too_large_or_too_slow_keeps_its_text() {
         let board = private();
         board.restore(&Saved::Everything(vec![item(&[(TEXT, b"caption"), ("public.png", &[7; 100])])])).unwrap();
-        for saved in [board.save_within(50, READ_BUDGET), board.save_within(MAX_BYTES, Duration::ZERO)] {
-            assert!(!saved.is_complete());
+        let slow = |_: &Pasteboard, _| {
+            std::thread::sleep(Duration::from_secs(2));
+            Err("never seen")
+        };
+        let started = std::time::Instant::now();
+        let slow = board.save_within(MAX_BYTES, Duration::from_millis(200), slow);
+        assert!(started.elapsed() < Duration::from_secs(1), "a hanging app must not hold up the paste");
+        for saved in [board.save_within(50, READ_BUDGET, Pasteboard::items), slow] {
+            assert!(saved.must_stay().is_some());
             board.set_text("dictated").unwrap();
             board.restore(&saved).unwrap();
             assert_eq!(board.text().as_deref(), Some("caption"));
@@ -244,14 +295,19 @@ mod tests {
     fn an_unsaved_image_without_text_leaves_the_clipboard_alone() {
         let board = private();
         board.set_text("dictated").unwrap();
-        board.restore(&Saved::TextOnly(None)).unwrap();
+        board.restore(&Saved::TextOnly(None, "too large")).unwrap();
         assert_eq!(board.text().as_deref(), Some("dictated"));
     }
 
     #[test]
     fn a_password_managers_entry_is_recognised() {
-        assert!(Saved::Everything(vec![item(&[(TEXT, b"pw"), (CONCEALED, b"")])]).is_concealed());
-        assert!(!Saved::Everything(vec![item(&[(TEXT, b"pw")])]).is_concealed());
+        assert!(Saved::Everything(vec![item(&[(TEXT, b"pw"), (CONCEALED, b"")])]).must_stay().is_some());
+        assert!(Saved::Everything(vec![item(&[(TEXT, b"pw")])]).must_stay().is_none());
+        let board = private();
+        board.restore(&Saved::Everything(vec![item(&[(TEXT, b"pw"), (CONCEALED, b"")])])).unwrap();
+        assert!(board.has_concealed());
+        board.set_text("x").unwrap();
+        assert!(!board.has_concealed());
     }
 
     #[test]

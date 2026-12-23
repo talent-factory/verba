@@ -118,6 +118,9 @@ struct Stored {
     bundle_id: Option<String>,
     /// herdr's focused pane, if the app is a terminal and herdr answered.
     pane: Option<String>,
+    /// To recognise an agent by the window title again before Enter.
+    agent_markers: Vec<String>,
+    terminal_apps: Vec<String>,
 }
 
 static TARGETS: Mutex<VecDeque<Stored>> = Mutex::new(VecDeque::new());
@@ -198,7 +201,14 @@ fn capture(agent_markers: &[String], terminal_apps: &[String], editor_apps: &[St
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     remember(
         &mut TARGETS.lock().unwrap_or_else(|e| e.into_inner()),
-        Stored { id, place, bundle_id, pane },
+        Stored {
+            id,
+            place,
+            bundle_id,
+            pane,
+            agent_markers: agent_markers.to_vec(),
+            terminal_apps: terminal_apps.to_vec(),
+        },
     );
     Some(CapturedTarget { id, pid, name, target })
 }
@@ -264,7 +274,8 @@ trait Desktop {
     fn target_exists(&mut self) -> bool;
     /// `true` once the target is in front; bounded.
     fn bring_to_front(&mut self) -> bool;
-    /// herdr's focused pane compared with the one at the start.
+    /// herdr's focused pane compared with the one at the start; without a pane,
+    /// whether the window still shows an agent.
     fn pane(&mut self) -> PaneNow;
     fn paste(&mut self) -> Result<PasteOutcome, String>;
     fn press_enter(&mut self) -> Result<(), String>;
@@ -316,7 +327,8 @@ fn paste_in_front(desktop: &mut impl Desktop, submit: bool) -> Result<TargetOutc
     if !submit {
         return Ok(TargetOutcome::Pasted);
     }
-    // Where the agent has quit, Enter would run the text in the shell.
+    // Where the agent has quit (or cannot be confirmed), Enter could run the
+    // text in the shell.
     if pane == PaneNow::SameWithoutAgent || !desktop.target_in_front() {
         return Ok(TargetOutcome::NotSubmitted);
     }
@@ -334,6 +346,17 @@ struct Mac<'a> {
     target: Stored,
     text: &'a str,
     previous: Option<Place>,
+}
+
+impl Mac<'_> {
+    /// `false` when it cannot be verified, also if the start window is unknown.
+    fn shows_agent(&self) -> bool {
+        let Stored { place, bundle_id: Some(bundle_id), agent_markers, terminal_apps, .. } = &self.target else {
+            return false;
+        };
+        let front = detect::FrontApp { bundle_id: bundle_id.clone(), pid: place.pid };
+        place.window.is_some() && detect::title_names_agent(front, agent_markers, terminal_apps)
+    }
 }
 
 impl Desktop for Mac<'_> {
@@ -365,7 +388,8 @@ impl Desktop for Mac<'_> {
     fn pane(&mut self) -> PaneNow {
         match &self.target.pane {
             Some(pane) => detect::pane_now(pane),
-            None => PaneNow::Same,
+            None if self.shows_agent() => PaneNow::Same,
+            None => PaneNow::SameWithoutAgent,
         }
     }
 
@@ -559,7 +583,7 @@ mod tests {
     fn only_the_newest_targets_are_kept() {
         let mut targets = VecDeque::new();
         for id in 0..20 {
-            remember(&mut targets, Stored { id, place: Place { pid: 1, window: None }, bundle_id: None, pane: None });
+            remember(&mut targets, Stored { id, place: Place { pid: 1, window: None }, bundle_id: None, pane: None, agent_markers: vec![], terminal_apps: vec![] });
         }
         assert_eq!(targets.len(), MAX_TARGETS);
         assert_eq!(targets.back().map(|t| t.id), Some(19));

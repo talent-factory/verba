@@ -120,7 +120,7 @@ fn run_herdr(program: &str, argv: &[String], timeout: Duration) -> Result<(), St
 ///
 /// Returns `Ok(HerdrOutcome::Delivered)` or `Ok(HerdrOutcome::DeliveredNotSubmitted)`
 /// — never `Err` once the text has landed in the pane. Rejects with `Err` only
-/// when the pane's agent has quit or send-text itself failed (spawn error,
+/// when herdr confirms no agent in the pane or send-text itself failed (spawn error,
 /// non-zero exit, or timeout), i.e. nothing was delivered — the sole case where a caller may safely fall back
 /// to pasting without risking a double delivery.
 #[tauri::command]
@@ -128,8 +128,8 @@ pub async fn herdr_send(pane_id: String, text: String, submit: bool) -> Result<H
     tauri::async_runtime::spawn_blocking(move || {
         // The pane is the one the dictation started in (VERBA-97), so its agent
         // may have quit meanwhile.
-        if crate::detect::agent_gone(&pane_id) {
-            return Err(format!("no agent runs in herdr pane {pane_id} any more"));
+        if !crate::detect::agent_runs_in(&pane_id) {
+            return Err(format!("herdr confirms no agent in pane {pane_id}"));
         }
         let argvs = herdr_argvs(&pane_id, &text, submit);
 

@@ -100,9 +100,9 @@ pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
 /// herdr's focused pane compared with the one a dictation started in (VERBA-97).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaneNow {
-    /// The same pane, with an agent running in it (or no pane was known).
+    /// The same pane, with an agent running in it.
     Same,
-    /// The same pane, a plain shell now.
+    /// The same pane, but no agent confirmed in it.
     SameWithoutAgent,
     /// Another pane, or herdr gave no certain answer.
     Other,
@@ -126,16 +126,22 @@ pub(crate) fn pane_now(pane: &str) -> PaneNow {
     herdr_snapshot("herdr".as_ref()).map_or(PaneNow::Other, |out| pane_now_from_json(&out.stdout, pane))
 }
 
-/// Whether herdr says for certain that no agent runs in `pane` any more (it
-/// quit, or the pane was closed). Text sent there would go to a shell.
-fn agent_gone_from_json(snapshot: &str, pane: &str) -> bool {
+/// Whether herdr confirms an agent in `pane`. Without one (it quit, the pane was
+/// closed, no usable answer) text sent there could run in a shell.
+fn agent_runs_from_json(snapshot: &str, pane: &str) -> bool {
     let v: serde_json::Value = serde_json::from_str(snapshot).unwrap_or_default();
-    let snapshot = &v["result"]["snapshot"];
-    snapshot["agents"].is_array() && !has_agent(snapshot, pane)
+    has_agent(&v["result"]["snapshot"], pane)
 }
 
-pub(crate) fn agent_gone(pane: &str) -> bool {
-    herdr_snapshot("herdr".as_ref()).is_some_and(|out| agent_gone_from_json(&out.stdout, pane))
+pub(crate) fn agent_runs_in(pane: &str) -> bool {
+    herdr_snapshot("herdr".as_ref()).is_some_and(|out| agent_runs_from_json(&out.stdout, pane))
+}
+
+/// Whether the focused window's title names an agent, for a target recognised
+/// without a herdr pane. `false` when the title cannot be read.
+pub(crate) fn title_names_agent(front: FrontApp, markers: &[String], terminals: &[String]) -> bool {
+    let title = focused_window_title(front.pid);
+    matches!(classify(Some(front), None, title, markers, terminals, &[]), Surface::Agent { .. })
 }
 
 /// What herdr says about its focused pane.
@@ -758,10 +764,10 @@ mod tests {
     #[test]
     fn an_agent_is_gone_only_if_herdr_says_so() {
         let snapshot = r#"{"result":{"snapshot":{"agents":[{"pane_id":"p1","agent":"claude"}]}}}"#;
-        assert!(!agent_gone_from_json(snapshot, "p1"));
-        assert!(agent_gone_from_json(snapshot, "p2"));
-        assert!(!agent_gone_from_json("", "p2"));
-        assert!(!agent_gone_from_json(r#"{"error":{"code":"x"}}"#, "p2"));
+        assert!(agent_runs_from_json(snapshot, "p1"));
+        assert!(!agent_runs_from_json(snapshot, "p2"));
+        assert!(!agent_runs_from_json("", "p1"), "no answer is no confirmation");
+        assert!(!agent_runs_from_json(r#"{"error":{"code":"x"}}"#, "p2"));
     }
 
     #[test]

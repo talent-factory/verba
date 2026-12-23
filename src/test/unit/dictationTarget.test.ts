@@ -223,6 +223,16 @@ suite('DictationTarget', () => {
 			assert.deepStrictEqual(editor.edits, ['insert 2:3 \ntwo', 'insert 1:3 \ntwo']);
 		});
 
+		test('knows whether the start selection is still there, whatever is selected elsewhere', () => {
+			const host = fakeHost(fakeEditor(fakeDocument('a.ts'), sel([0, 0], [0, 4])));
+			const target = DictationTarget.capture(host, false);
+			const { document } = host.state.editor!;
+			assert.strictEqual(target.replacesSelection, true);
+			target.documentChanged(document, [change([0, 0], [0, 4], 'new text')]);
+			host.state.editor = b();
+			assert.strictEqual(target.replacesSelection, false, 'replaced by an earlier utterance');
+		});
+
 		test('inserts once where two cursors were merged by an edit', async () => {
 			const editor = fakeEditor(fakeDocument('a.ts'), sel([1, 1]), sel([1, 4]));
 			const target = DictationTarget.capture(fakeHost(editor), false);

@@ -34,6 +34,7 @@ mod paste_last;
 mod permissions;
 mod project_glossary;
 mod secret;
+mod selection;
 mod store;
 mod streaming;
 mod tap_liveness;
@@ -191,6 +192,7 @@ pub fn run() {
             dictation_target::paste_to_target,
             context_hints::context_hints,
             project_glossary::project_glossary,
+            selection::selected_text,
             secret::secret_get,
             secret::secret_set,
             secret::secret_delete,

@@ -1,0 +1,129 @@
+import { PLAIN_CLEANUP_TEMPLATE_NAME, type PipelineContext, type ResolvedConfig, type Template } from '@verba/core';
+import { resolveOptIn } from './config/optIn';
+import { t } from './i18n';
+
+/**
+ * Selected text as cleanup context (VERBA-89): the text marked when a
+ * dictation starts (`selection.rs`) goes to the cleanup as `<selection>`, and
+ * ⌘V then replaces it with the result. It never reaches the transcription,
+ * the history or a log.
+ */
+
+/** Outcome of reading the selection; mirrors `Selection` in `selection.rs`, plus `off` (not opted in). */
+export type SelectionCapture =
+	| { kind: 'text'; text: string }
+	| { kind: 'none' | 'too-long' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
+
+/** For a read that failed or stalled: text may be marked all the same. */
+export const UNREADABLE_SELECTION: SelectionCapture = { kind: 'unreadable' };
+
+/**
+ * `cleanup.selectionContext` (macOS only). Opt-in like the context hints
+ * (VERBA-73): text from any app would go to Anthropic with every dictation
+ * that happens to start over a selection.
+ */
+export function resolveSelectionContext(config: Record<string, unknown>): boolean {
+	return resolveOptIn(config, 'cleanup', 'selectionContext', 'selected text as context');
+}
+
+/** Whether a template works on the selection (as VS Code decides it): its prompt names `<selection>`. */
+export function needsSelection(template: Pick<Template, 'prompt'>): boolean {
+	return template.prompt.includes('<selection>');
+}
+
+/** The controller's `selection` port, for the app in front or the one with `pid`: reads nothing unless `cleanup.selectionContext` is on. */
+export function createSelectionPort(
+	invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+	config: () => Pick<ResolvedConfig, 'terminalApps' | 'activeTemplate'> & { selectionContext: boolean },
+): { capture(pid?: number): Promise<SelectionCapture>; required(): boolean } {
+	return {
+		capture: async (pid) => {
+			const { selectionContext, terminalApps } = config();
+			return selectionContext ? invoke<SelectionCapture>('selected_text', { terminalApps, ...(pid !== undefined && { pid }) }) : { kind: 'off' };
+		},
+		required: () => needsSelection(config().activeTemplate),
+	};
+}
+
+/** What the selection rules read and write of the controller's `CleanupMeta`. */
+export interface SelectionMeta {
+	/** This dictation's selection; unset where none is read (continuous dictation). */
+	selection?: SelectionCapture;
+	/** A failed cleanup must not deliver the raw transcript: it would replace the selection. */
+	protectSelection?: boolean;
+	/** The template transforms the selection: see {@link restoreOuterWhitespace}. */
+	transformsSelection?: boolean;
+}
+
+/**
+ * Whether the raw transcript of a failed cleanup must not be pasted: text is
+ * or may be marked, or the template needed some (an app may not expose its
+ * selection). Without the Accessibility permission nothing is pasted anyway,
+ * and the delivery then explains how to grant it.
+ */
+function protects(selection: SelectionCapture, needed: boolean): boolean {
+	if (selection.kind === 'no-permission') { return false; }
+	return needed || ['text', 'too-long', 'withheld', 'unreadable'].includes(selection.kind);
+}
+
+/**
+ * {@link protects} while the template is not chosen yet (the cleanup key is
+ * missing). A terminal may hold an agent pane, which gets its own template
+ * and where nothing can be overwritten; with the feature off that is unknown.
+ */
+export function protectsBeforeTemplate(selection: SelectionCapture, required: boolean): boolean {
+	return protects(selection, required && selection.kind !== 'terminal' && selection.kind !== 'off');
+}
+
+/**
+ * Applies the chosen template to a dictation's selection, before anything is
+ * sent. Throws when the template needs a selection and there is none.
+ */
+export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>, meta: SelectionMeta): void {
+	const { selection } = meta;
+	if (!selection) { return; }
+	const needed = needsSelection(template);
+	meta.protectSelection = protects(selection, needed);
+	if (needed && selection.kind === 'text') { meta.transformsSelection = true; }
+	if (!needed || selection.kind === 'text') { return; }
+	const reason = {
+		none: 'error.selectionNone',
+		unreadable: 'error.selectionNone',
+		terminal: 'error.selectionNone',
+		'too-long': 'error.selectionTooLong',
+		withheld: 'error.selectionWithheld',
+		'no-permission': 'error.selectionNoPermission',
+		off: 'error.selectionOff',
+	} as const;
+	throw new Error(t(reason[selection.kind], { template: template.name }));
+}
+
+/**
+ * The cleanup context for the chosen template. Freitext only replaces the
+ * selection, so its text is not sent (unless the user's own prompt names it);
+ * core still has to refuse an empty or partial answer wherever text may be marked.
+ */
+export function withSelectionRules(
+	context: PipelineContext | undefined, template: Pick<Template, 'name' | 'prompt'>, meta: SelectionMeta | undefined,
+): PipelineContext {
+	const { selectedText, ...rest } = context ?? {};
+	const unused = template.name === PLAIN_CLEANUP_TEMPLATE_NAME && !needsSelection(template);
+	return {
+		...rest,
+		...(selectedText !== undefined && !unused && { selectedText }),
+		...(meta?.protectSelection && { mayReplaceSelection: true }),
+	};
+}
+
+/**
+ * Gives a transformed selection its outer whitespace back: models drop it, and
+ * without a marked line break the next paragraph would join the result. Only
+ * when `now`, read right before the delivery, is still the same text: a line
+ * break pasted into a terminal could run a command.
+ */
+export function restoreOuterWhitespace(answer: string, selection: SelectionCapture, now: SelectionCapture): string {
+	if (selection.kind !== 'text' || now.kind !== 'text' || now.text !== selection.text) { return answer; }
+	const lead = /^\s/.test(answer) ? '' : /^\s*/.exec(selection.text)![0];
+	const trail = /\s$/.test(answer) ? '' : /\s*$/.exec(selection.text)![0];
+	return lead + answer + trail;
+}

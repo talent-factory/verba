@@ -103,6 +103,11 @@ export class DictationTarget<D extends TargetDocument, T extends TargetTerminal>
 		return this.place.kind === 'editor' ? this.place.document.languageId : undefined;
 	}
 
+	/** Whether the next {@link insert} replaces text that is still selected. */
+	get replacesSelection(): boolean {
+		return this.spans.some((span) => compare(span.start, span.end) !== 0);
+	}
+
 	/**
 	 * Keeps the positions valid while the document changes (`onDidChangeTextDocument`).
 	 * The target's own insertions arrive here too, which puts the next utterance

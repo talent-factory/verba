@@ -14,7 +14,8 @@ import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { createKeytermReporter, transcribeWithNotice } from './keytermNotice';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
-import { agentRuleOnly, selectTemplate, type DictationTarget } from './templateSelection';
+import { createSelectionPort, withSelectionRules } from './selectionContext';
+import { agentRuleOnly, selectTemplate, templateForCleanup, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -88,7 +89,15 @@ export async function createDictationController(): Promise<{
 	const notifyMalformedConfig = (): void =>
 		notifier.warn(t('notify.malformedConfig'));
 
-	const configState = { current: await loadConfig(undefined, notifyMalformedConfig) };
+	// Every tray change reloads the config: notify only when the number changed.
+	let skippedExpansions = 0;
+	const notifySkippedExpansions = (count: number): void => {
+		if (count > 0 && count !== skippedExpansions) {
+			notifier.warn(t('notify.skippedExpansions', { count: String(count) }));
+		}
+		skippedExpansions = count;
+	};
+	const configState = { current: await loadConfig(undefined, notifyMalformedConfig, undefined, notifySkippedExpansions) };
 
 	// `activation.insertKey`/`submitKey` are resolved and validated here, but
 	// `activation.rs` still hardcodes right-Command/right-Option regardless of
@@ -219,7 +228,7 @@ export async function createDictationController(): Promise<{
 		try {
 			// Reload is the most likely place to hit a malformed hand-edit, so
 			// notify here too (not just at the initial load).
-			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current);
+			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current, notifySkippedExpansions);
 			applyConfig(configState.current, {
 				setLanguage: (l) => { provider.setLanguage(l); whisper.setLanguage(l); },
 				setGlossary: (g) => { cleanup.setGlossary(g); localCleanup.setGlossary(g); },
@@ -278,10 +287,7 @@ export async function createDictationController(): Promise<{
 			const cfg = configState.current;
 			const target: DictationTarget = meta?.target ?? { class: 'generic' };
 			const surface = continuous ? agentRuleOnly(target) : target;
-			const template = selectTemplate(cfg, surface);
-			meta?.onTemplate?.(template.name);
-			// For the history entry (VERBA-13): the template this cleanup used.
-			if (meta) { meta.templateName = template.name; }
+			const template = templateForCleanup(cfg, surface, meta);
 			const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
 			// VERBA-51: hand this call's billed tokens to the controller and
 			// consume them, so a later failed call can't count them twice. If
@@ -290,7 +296,8 @@ export async function createDictationController(): Promise<{
 			cleanup.lastUsage = undefined;
 			try {
 				// The switch records who cleans in `meta` (HUD, timeout message).
-				return await cleanupSwitch.process(transcript, cleanupContextFor(cfg, { ...context, contextSnippets }, template), signal, meta, onProgress);
+				const cleanupContext = cleanupContextFor(cfg, { ...withSelectionRules(context, template, meta), contextSnippets }, template);
+				return await cleanupSwitch.process(transcript, cleanupContext, signal, meta, onProgress);
 			} finally {
 				// (Read back after the await; TS would narrow it to the `undefined` set above.)
 				const usage = cleanup.lastUsage as CleanupService['lastUsage'];
@@ -344,6 +351,8 @@ export async function createDictationController(): Promise<{
 		},
 		projectGlossary,
 		captureTarget,
+		// Selected text (VERBA-89): opt-in via `cleanup.selectionContext: true`.
+		selection: createSelectionPort(invoke, () => configState.current),
 		notifier,
 		store,
 		costs,

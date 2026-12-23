@@ -4,6 +4,7 @@ import {
 	resolveActiveTemplate,
 	cleanupContextFor,
 	ObjectConfigProvider,
+	parseExpansions,
 	DEFAULT_TEMPLATES,
 	type DetectedSurface,
 	type Expansion,
@@ -15,6 +16,7 @@ import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConf
 import { resolveContextHintsEnabled } from '../contextHints';
 import { resolveLivePreview } from '../visualization/livePreview';
 import { resolveAutoSelectTemplate } from '../templateSelection';
+import { resolveSelectionContext } from '../selectionContext';
 
 // ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
 // MCP server, VERBA-14); re-exported so existing imports keep working.
@@ -27,6 +29,8 @@ export type { ResolvedConfig, Template };
 export type MacConfig = ResolvedConfig & {
 	history: HistoryConfig;
 	contextHints: boolean;
+	/** `cleanup.selectionContext` (VERBA-89): the text selected at the start goes to the cleanup. */
+	selectionContext: boolean;
 	/** `continuous.livePreview` (VERBA-71): interim text of a continuous dictation in the HUD. */
 	livePreview: boolean;
 	/** `autoSelectTemplate` (VERBA-88): choose the template by target app / file type. */
@@ -47,6 +51,7 @@ export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
 	previous?: Pick<MacConfig, 'provider' | 'localModel'> & Partial<Pick<MacConfig, 'cleanupProvider' | 'cleanupLocalModel'>>,
+	onSkippedExpansions?: (count: number) => void,
 ): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
 	let malformed = false;
@@ -72,6 +77,8 @@ export async function loadConfig(
 		history.enabled = false;
 	}
 	const resolved = resolveConfig(provider);
+	// Always reported, also 0, so the caller can tell when the number changed (VERBA-94).
+	onSkippedExpansions?.(parseExpansions(provider.get<unknown>('expansions', undefined)).skipped);
 	// VERBA-17: the default provider is the cloud. Standing in for a file we
 	// could not read, it would send the audio of a user who chose `local` to
 	// Deepgram. Keep the last good choice instead; without one, no provider
@@ -90,6 +97,7 @@ export async function loadConfig(
 	const contextHints = !malformed && resolveContextHintsEnabled(obj);
 	return {
 		...resolved, history, contextHints,
+		selectionContext: !malformed && resolveSelectionContext(obj),
 		livePreview: resolveLivePreview(provider, obj, malformed),
 		autoSelectTemplate: resolveAutoSelectTemplate(obj, malformed),
 	};

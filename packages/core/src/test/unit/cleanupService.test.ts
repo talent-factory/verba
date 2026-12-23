@@ -140,6 +140,67 @@ suite('CleanupService', () => {
 		});
 	});
 
+	suite('answers with text selected (VERBA-89)', () => {
+		const selection: PipelineContext = { templatePrompt: 'Transform.', selectedText: 'private paragraph' };
+		const answer = (stop_reason: string) => ({ content: [{ type: 'text', text: 'private par' }], stop_reason });
+		const stream = (stop_reason: string) => ({
+			[Symbol.asyncIterator]: async function* () {
+				yield { type: 'content_block_delta', delta: { type: 'text_delta', text: 'private par' } };
+			},
+			abort: sinon.stub(),
+			finalMessage: sinon.stub().resolves({ stop_reason, usage: { input_tokens: 5, output_tokens: 4096 } }),
+		});
+		let log: sinon.SinonStub;
+		setup(() => {
+			secretStorage.get.resolves('sk-ant-test-key');
+			log = sinon.stub(console, 'log');
+		});
+		teardown(() => { log.restore(); });
+
+		test('an answer cut at max_tokens is an error, so it never replaces the selection', async () => {
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			await assert.rejects(() => service.process('kürzen', selection), /cut off.*selection was not modified/);
+			fakeClient.messages.stream.returns(stream('max_tokens'));
+			await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /cut off.*selection was not modified/);
+			assert.deepStrictEqual(service.lastUsage, { inputTokens: 5, outputTokens: 4096 }, 'billed all the same');
+		});
+
+		test('an answer that ended in any other way counts as incomplete', async () => {
+			fakeClient.messages.stream.returns(stream('refusal'));
+			await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /incomplete answer \(refusal\)/);
+			// The body closed cleanly without `message_stop`.
+			fakeClient.messages.stream.returns({ ...stream('end_turn'), finalMessage: sinon.stub().rejects(new Error('stream ended')) });
+			const error = sinon.stub(console, 'error');
+			try {
+				await assert.rejects(() => service.processStreaming('kürzen', selection, () => {}), /incomplete answer/);
+			} finally {
+				error.restore();
+			}
+		});
+
+		test('marked text whose content is not sent counts too (too long, unreadable)', async () => {
+			const marked = { mayReplaceSelection: true };
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			await assert.rejects(() => service.process('kürzen', marked), /cut off/);
+			fakeClient.messages.create.resolves({ ...answer('end_turn'), content: [{ type: 'text', text: '' }] });
+			await assert.rejects(() => service.process('kürzen', marked), /empty response.*not modified/);
+		});
+
+		test('without a selection a cut answer is still delivered', async () => {
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			assert.strictEqual(await service.process('kürzen'), 'private par');
+		});
+
+		test('the answer is logged only by length', async () => {
+			fakeClient.messages.create.resolves(answer('end_turn'));
+			fakeClient.messages.stream.returns(stream('end_turn'));
+			await service.process('kürzen', selection);
+			await service.processStreaming('kürzen', selection, () => {});
+			assert.ok(log.callCount >= 2);
+			assert.ok(!JSON.stringify(log.args).includes('private'), 'no selected text in the log');
+		});
+	});
+
 	test('has name "Text Cleanup"', () => {
 		assert.strictEqual(service.name, 'Text Cleanup');
 	});
@@ -1027,7 +1088,7 @@ suite('CleanupService', () => {
 				'raw newlines should not appear in quoted abbreviation');
 		});
 
-		test('sanitizes double quotes in expansion values to prevent prompt injection', async () => {
+		test('keeps double quotes in expansion values, JSON-escaped (VERBA-94)', async () => {
 			service.setExpansions([
 				{ abbreviation: 'test', expansion: 'say "hello" world' },
 			]);
@@ -1039,8 +1100,8 @@ suite('CleanupService', () => {
 			await service.process('test input');
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes("say 'hello' world"),
-				'double quotes in expansion should be replaced with single quotes');
+			assert.ok(callArgs.system.includes('"say \\"hello\\" world"'),
+				'double quotes in expansion should be escaped, not changed');
 			assert.ok(!callArgs.system.includes('say "hello"'),
 				'raw double quotes should not appear in expansion text');
 		});

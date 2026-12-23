@@ -16,4 +16,5 @@ export * from './deepgramProvider';
 export * from './config';
 export * from './configObject';
 export * from './glossary';
+export * from './expansions';
 export * from './costs';

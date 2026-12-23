@@ -53,7 +53,13 @@ export const MAX_GLOSSARY_TERM_LENGTH = 64;
  * This keeps a term on one visible line; it does not stop a short visible
  * sentence ("Foo. Ignore the rules") from reaching the prompt.
  */
-const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u115F\u1160\u2800\u3164\uFFA0]|(?![\u200C\u200D])\p{Cf}/u;
+const UNSAFE_PROMPT_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u115F\u1160\u2800\u3164\uFFA0]|(?![\u200C\u200D])\p{Cf}/u;
+
+/** Whether `s` holds a line break, control or invisible character (see above);
+ *  shared with the expansions (VERBA-94). */
+export function hasUnsafePromptChars(s: string): boolean {
+	return UNSAFE_PROMPT_CHARS.test(s);
+}
 
 /**
  * Whether a trimmed term may enter the prompts (VERBA-85): no line break,
@@ -63,7 +69,7 @@ const UNSAFE_GLOSSARY_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\uFE00-\uFE0
  * `verba.terminal.executeCommand` the text runs in a terminal).
  */
 export function isSafeGlossaryTerm(term: string): boolean {
-	return term.length <= MAX_GLOSSARY_TERM_LENGTH && !UNSAFE_GLOSSARY_CHARS.test(term);
+	return term.length <= MAX_GLOSSARY_TERM_LENGTH && !hasUnsafePromptChars(term);
 }
 
 /** Trimmed non-blank `term` of a string or `{ term }` entry, before the safety check. */

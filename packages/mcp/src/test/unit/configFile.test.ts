@@ -17,6 +17,13 @@ suite('configPath', () => {
 });
 
 suite('loadVerbaConfig', () => {
+	test('dropped expansions are a warning with their number, never their content (VERBA-94)', async () => {
+		const r = await loadVerbaConfig('/x/config.json', async () => JSON.stringify({ expansions: [{ abbreviation: 'agb', expansion: 'SECRET'.repeat(100) }] }));
+		assert.deepStrictEqual(r.config.expansions, []);
+		assert.match(r.warnings.join(), /^1 expansion\(s\) in config\.json/);
+		assert.ok(!r.warnings.join().includes('SECRET'));
+	});
+
 	test('a missing file means defaults without warnings, history off', async () => {
 		const r = await loadVerbaConfig('/none/config.json', enoent);
 		assert.deepStrictEqual(r.warnings, []);

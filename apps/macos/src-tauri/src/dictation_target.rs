@@ -144,7 +144,8 @@ fn front_pid() -> Option<i32> {
     autoreleasepool(|_| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()))
 }
 
-fn bundle_id_of(pid: i32) -> Option<Option<String>> {
+/// The app's bundle ID; the outer `None` if it does not run any more.
+pub(crate) fn bundle_id_of(pid: i32) -> Option<Option<String>> {
     autoreleasepool(|_| {
         NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .filter(|a| !a.isTerminated())

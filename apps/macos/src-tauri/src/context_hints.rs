@@ -387,6 +387,12 @@ pub(crate) fn withheld(secure_focus: bool, title: Option<&str>, document: Option
     labels.into_iter().any(looks_like_secret_file).then_some(Withheld::SecretFile)
 }
 
+/// [`withheld`] for the selected text (VERBA-89). An element whose role
+/// cannot be read could be a secure field, so it counts as unreadable too.
+pub(crate) fn withheld_selection(secure_focus: bool, role: Option<&str>, title: Option<&str>, document: Option<&str>) -> Option<Withheld> {
+    withheld(secure_focus, title, document).or_else(|| role.is_none().then_some(Withheld::Unlabeled))
+}
+
 /// Identifiers in free text (window content), most frequent first. Words
 /// that may carry a secret contribute nothing (see [`safe_words`]).
 pub(crate) fn extract_identifiers(text: &str, max: usize) -> Vec<String> {
@@ -704,6 +710,17 @@ pub(crate) mod ax {
         el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))).ok()
     }
 
+    /// The subrole, read once: `Ok(None)` = the element has none, `Err` = it
+    /// could not be read (a timeout, say), so it may be the secure one.
+    fn subrole(el: &AXUIElement) -> Result<Option<String>, ()> {
+        const NO_SUBROLE: [i32; 2] = [-25205, -25212]; // kAXErrorAttributeUnsupported, kAXErrorNoValue
+        match el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string("AXSubrole"))) {
+            Ok(value) => value.downcast::<CFString>().map(|s| Some(s.to_string())).ok_or(()),
+            Err(code) if NO_SUBROLE.contains(&code) => Ok(None),
+            Err(_) => Err(()),
+        }
+    }
+
     fn string(el: &AXUIElement, name: &'static str) -> Option<String> {
         get(el, name)?.downcast::<CFString>().map(|s| s.to_string())
     }
@@ -773,6 +790,35 @@ pub(crate) mod ax {
         let app = AXUIElement::application(pid);
         bounded(&app);
         labels(focused_window(&app).as_ref())
+    }
+
+    /// The selection of the focused element (VERBA-89).
+    pub enum SelectedText {
+        Text(String),
+        /// No focused element, or it does not expose a selection.
+        Unavailable,
+        /// Nothing was read.
+        Withheld(Withheld),
+    }
+
+    /// `AXSelectedText` of the focused element of `pid`, behind the same
+    /// fail-closed checks as [`window_text`] ([`withheld_selection`]).
+    pub fn selected_text(pid: i32) -> SelectedText {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        let Some(focused) = element(&app, "AXFocusedUIElement") else {
+            return SelectedText::Unavailable;
+        };
+        bounded(&focused);
+        // Each read once and decided from that; an unreadable subrole counts as an unread role.
+        let subrole = subrole(&focused);
+        let role = string(&focused, "AXRole").filter(|_| subrole.is_ok());
+        let secure = [role.as_deref(), subrole.as_ref().ok().and_then(|s| s.as_deref())].contains(&Some("AXSecureTextField"));
+        let (title, document) = labels(focused_window(&app).as_ref());
+        if let Some(why) = withheld_selection(secure, role.as_deref(), title.as_deref(), document.as_deref()) {
+            return SelectedText::Withheld(why);
+        }
+        string(&focused, "AXSelectedText").map_or(SelectedText::Unavailable, SelectedText::Text)
     }
 
     /// The text of the focused element and of the focused window of `pid`.
@@ -1018,6 +1064,19 @@ mod tests {
         assert_eq!(withheld(false, None, None), Some(Withheld::Unlabeled), "no title to check: fail-closed");
         assert_eq!(withheld(false, Some("  "), None), Some(Withheld::Unlabeled));
         assert_eq!(withheld(false, None, Some("file:///Users/me/proj/main.rs")), None);
+    }
+
+    #[test]
+    fn a_selection_is_read_only_from_a_known_harmless_element() {
+        let area = Some("AXTextArea");
+        let note = Some("Notes");
+        assert_eq!(withheld_selection(false, area, note, None), None);
+        assert_eq!(withheld_selection(true, area, note, None), Some(Withheld::Secure));
+        assert_eq!(withheld_selection(false, area, Some(".env"), None), Some(Withheld::SecretFile));
+        assert_eq!(withheld_selection(false, area, note, Some("file:///r/.env")), Some(Withheld::SecretFile));
+        // Fail-closed: an AX timeout leaves the role or the labels unread.
+        assert_eq!(withheld_selection(false, None, note, None), Some(Withheld::Unlabeled));
+        assert_eq!(withheld_selection(false, area, None, None), Some(Withheld::Unlabeled));
     }
 
     #[test]

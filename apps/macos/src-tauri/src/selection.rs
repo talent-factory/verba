@@ -70,24 +70,26 @@ fn read_guarded(secure_input: impl Fn() -> bool, read: impl FnOnce() -> Selected
 }
 
 /// Why nothing is read at all, before any Accessibility call. `front` is the
-/// frontmost app's bundle ID, `None` for Verba itself or no app.
-fn skipped(trusted: bool, front: Option<&str>, terminal_apps: &[String]) -> Option<Selection> {
+/// frontmost app's pid and bundle ID; `None` if there is none or it has no
+/// bundle ID (a program started from a terminal), where text may be marked.
+fn skipped(trusted: bool, front: Option<(i32, &str)>, own_pid: i32, terminal_apps: &[String]) -> Option<Selection> {
     match front {
         _ if !trusted => Some(Selection::NoPermission),
-        None => Some(Selection::None),
-        Some(app) if terminal_apps.iter().any(|t| t == app) => Some(Selection::Terminal),
+        None => Some(Selection::Unreadable { why: "no frontmost app with a bundle ID" }),
+        Some((pid, _)) if pid == own_pid => Some(Selection::None),
+        Some((_, app)) if terminal_apps.iter().any(|t| t == app) => Some(Selection::Terminal),
         Some(_) => None,
     }
 }
 
 fn collect(terminal_apps: &[String]) -> Selection {
-    let front = crate::detect::frontmost_app().filter(|f| f.pid != std::process::id() as i32);
+    let front = crate::detect::frontmost_app();
+    let front = front.as_ref().map(|f| (f.pid, f.bundle_id.as_str()));
     let trusted = crate::paste::has_accessibility_permission();
-    match (skipped(trusted, front.as_ref().map(|f| f.bundle_id.as_str()), terminal_apps), front) {
-        (Some(selection), _) => selection,
-        (None, Some(front)) => read_guarded(crate::paste::secure_event_input_enabled, || ax::selected_text(front.pid)),
-        (None, None) => Selection::None,
-    }
+    skipped(trusted, front, std::process::id() as i32, terminal_apps).unwrap_or_else(|| match front {
+        Some((pid, _)) => read_guarded(crate::paste::secure_event_input_enabled, || ax::selected_text(pid)),
+        None => Selection::Unreadable { why: "no frontmost app" },
+    })
 }
 
 /// Tauri command: the text selected in the frontmost app. Never fails; runs
@@ -154,10 +156,12 @@ mod tests {
     #[test]
     fn terminals_verba_itself_and_a_missing_permission_are_skipped() {
         let terminals = vec!["com.apple.Terminal".to_string()];
-        assert_eq!(skipped(true, Some("com.apple.TextEdit"), &terminals), None);
-        assert_eq!(skipped(true, Some("com.apple.Terminal"), &terminals), Some(Selection::Terminal));
-        assert_eq!(skipped(true, None, &terminals), Some(Selection::None));
-        assert_eq!(skipped(false, Some("com.apple.TextEdit"), &terminals), Some(Selection::NoPermission));
+        let skipped = |trusted, front| skipped(trusted, front, 1, &terminals);
+        assert_eq!(skipped(true, Some((2, "com.apple.TextEdit"))), None);
+        assert_eq!(skipped(true, Some((2, "com.apple.Terminal"))), Some(Selection::Terminal));
+        assert_eq!(skipped(true, Some((1, "ch.talent-factory.verba"))), Some(Selection::None));
+        assert!(matches!(skipped(true, None), Some(Selection::Unreadable { .. })), "text may be marked there");
+        assert_eq!(skipped(false, Some((2, "com.apple.TextEdit"))), Some(Selection::NoPermission));
     }
 
     #[test]

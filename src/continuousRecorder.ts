@@ -281,20 +281,24 @@ export class ContinuousRecorder extends EventEmitter {
 	}
 
 	/**
+	 * Sends no more audio to Deepgram, also while `stop()` is running; what it
+	 * already has is still transcribed. Not reversible for this recorder.
+	 */
+	discardRemainingAudio(): void { this.discardAudio = true; }
+
+	/**
 	 * Stops the continuous recording and flushes any pending transcript.
 	 *
 	 * Gracefully stops ffmpeg (sends 'q' to stdin, SIGKILL fallback after 3s),
 	 * flushes the last pending utterance, closes the Deepgram connection,
 	 * and emits the 'stopped' event.
 	 *
-	 * @param discardAudio - Send nothing more to Deepgram; only what it already has is transcribed.
 	 * @throws If no recording is in progress.
 	 */
-	async stop(discardAudio = false): Promise<void> {
+	async stop(): Promise<void> {
 		if (!this._isRecording) {
 			throw new Error('No continuous recording in progress');
 		}
-		this.discardAudio = discardAudio;
 
 		// Step 1: Stop ffmpeg (stop sending audio to Deepgram)
 		if (this.ffmpegProcess) {

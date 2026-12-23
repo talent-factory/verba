@@ -138,7 +138,7 @@ suite('Extension', () => {
 				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
 
 				await vscode.commands.executeCommand('dictation.startContinuous');
-				await deleteDeepgramKey();
+				await deleteKey('Deepgram');
 
 				assert.ok(inputBox.calledOnce, 'the key prompt did not open');
 				assert.strictEqual(showError.callCount, 1);
@@ -195,7 +195,7 @@ suite('Extension', () => {
 			});
 
 			teardown(async () => {
-				await deleteDeepgramKey();
+				await deleteKey('Deepgram');
 				(globalThis as any).WebSocket = realWebSocket;
 				await vscode.env.clipboard.writeText(clipboard);
 			});
@@ -244,13 +244,88 @@ suite('Extension', () => {
 				assert.strictEqual(other.getText(), '{}');
 				assert.strictEqual(dictated.getText(), '');
 			});
+
+			const say = (socket: FakeSocket, transcript: string) =>
+				socket.receive({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript }] } });
+			const startRunning = async (): Promise<FakeSocket> => {
+				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
+				const run = start();
+				await until('socket', () => FakeSocket.all.length > 0);
+				FakeSocket.all[0].open();
+				await run;
+				assert.ok(showError.notCalled, String(showError.firstCall?.args[0]));
+				return FakeSocket.all[0];
+			};
+			/** `CloseStream` goes out twice: at the end of the audio and, after the drain, to close. */
+			const ended = (socket: FakeSocket) => until('end of the session', () =>
+				socket.send.getCalls().filter(c => /CloseStream/.test(String(c.args[0]))).length >= 2);
+
+			test('the last words follow the dictation into another file', async () => {
+				const socket = await startRunning();
+				const second = await vscode.workspace.openTextDocument({ content: '' });
+				await vscode.window.showTextDocument(second, { preview: false });
+				say(socket, 'first');
+				socket.receive({ type: 'UtteranceEnd' });
+				await until('first segment', () => second.getText() === 'first');
+
+				say(socket, 'last words');
+				await set('provider', 'local');
+				await until('last segment', () => second.getText() !== 'first');
+				assert.strictEqual(second.getText().replace(/\r/g, ''), 'first\nlast words');
+				await ended(socket);
+			});
+
+			test('local during the user\'s own stop: ffmpeg\'s remaining audio is not sent', async () => {
+				const socket = await startRunning();
+				write.callsFake(() => true); // ffmpeg does not react yet
+				const stopped = start();
+				await until('stop', () => write.calledWith('q'));
+				await set('provider', 'local');
+				socket.send.resetHistory();
+				proc.stdout.emit('data', Buffer.from([1, 2]));
+				assert.ok(!socket.send.getCalls().some(c => typeof c.args[0] !== 'string'), 'audio sent after the change');
+				proc.emit('close', 0);
+				await stopped;
+			});
+
+			test('the shortcut ends a stuck cleanup and holds all remaining words', async () => {
+				(vscode.window.showInputBox as unknown as sinon.SinonStub).resolves('not-a-real-key');
+				const showInfo = sinon.stub(vscode.window, 'showInformationMessage').resolves(undefined);
+				const realFetch = globalThis.fetch;
+				const hanging = sinon.stub().callsFake((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+				}));
+				globalThis.fetch = hanging as any;
+				try {
+					const socket = await startRunning();
+					say(socket, 'one');
+					socket.receive({ type: 'UtteranceEnd' });
+					await until('cleanup request', () => hanging.called);
+					say(socket, 'two');
+					await set('provider', 'local');
+					await ended(socket);
+
+					await start();
+					await until('message', () => showInfo.calledWithMatch(sinon.match(/raw transcript is on the clipboard/)));
+					await new Promise((resolve) => setTimeout(resolve, 200));
+					assert.strictEqual(await vscode.env.clipboard.readText(), 'one\ntwo');
+					assert.strictEqual(vscode.window.activeTextEditor?.document.getText(), '');
+					assert.strictEqual(hanging.callCount, 1, 'the second segment was sent to Claude');
+					// The session is over: the shortcut is back to a normal start, which is refused.
+					await start();
+					assert.ok(showError.calledWithMatch(sinon.match(/streams audio to Deepgram/)));
+				} finally {
+					globalThis.fetch = realFetch;
+					await deleteKey('Anthropic');
+				}
+			});
 		});
 
 		/** The prompt stores the key it got; without it, the next run asks again. */
-		async function deleteDeepgramKey(): Promise<void> {
+		async function deleteKey(label: string): Promise<void> {
 			(vscode.window.showQuickPick as unknown as sinon.SinonStub).callsFake(async (items: any) => {
 				const list = await items;
-				return list.find((i: any) => i.action === 'delete' || i.keyLabel === 'Deepgram');
+				return list.find((i: any) => i.action === 'delete' || i.keyLabel === label);
 			});
 			await vscode.commands.executeCommand('dictation.manageApiKeys');
 		}

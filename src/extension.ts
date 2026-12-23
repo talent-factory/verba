@@ -145,12 +145,15 @@ export function activate(context: vscode.ExtensionContext) {
 	let continuousStopInProgress = false;
 	/** From the command until the session runs; `isRecording` is still false then. */
 	let continuousStarting = false;
+	/** The document of the last insertion, before that the one in front at the start. */
 	let continuousDocument: vscode.TextDocument | undefined;
 	/**
 	 * The settings ended the session (VERBA-95). They are probably in front, so
 	 * remaining segments are only inserted into `continuousDocument`.
 	 */
 	let continuousEndedBySettings = false;
+	/** The user gave up on the cleanup while the settings ended the session: hold the rest uncleaned. */
+	let continuousSkipCleanup = false;
 
 	function applyTranscriptionProvider(): void {
 		const config = vscode.workspace.getConfiguration('verba.transcription');
@@ -1333,7 +1336,7 @@ export function activate(context: vscode.ExtensionContext) {
 		continuousStopInProgress = true;
 		try {
 			console.log(`[Verba] Stopping continuous recording (${continuousSegmentsInserted} segments so far)`);
-			await active.stop(continuousEndedBySettings);
+			await active.stop();
 			console.log('[Verba] Recorder stopped, waiting for segment queue to drain...');
 			// Wait for all pending segment processing
 			await continuousSegmentQueue;
@@ -1366,6 +1369,8 @@ export function activate(context: vscode.ExtensionContext) {
 	function endContinuousIfRefused(): void {
 		if (transcriptionService.streamingRefusal() === undefined || !continuousRecorder) { return; }
 		continuousEndedBySettings = true;
+		// Also if the user is already stopping it: ffmpeg may deliver for seconds.
+		continuousRecorder.discardRemainingAudio();
 		switch (actionWhenStreamingRefused(continuousRecorder, continuousStopInProgress)) {
 			case 'stop':
 				vscode.window.showWarningMessage(
@@ -1381,8 +1386,13 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 
 	const startContinuousCommand = vscode.commands.registerCommand('dictation.startContinuous', async () => {
-		// Not the user's stop: don't let the shortcut discard the segment in progress.
+		// Not the user's stop: the shortcut may end a stuck cleanup, but not discard the words.
 		if (continuousStopInProgress && continuousEndedBySettings) {
+			if (continuousAbortController) {
+				continuousSkipCleanup = true;
+				continuousAbortController.abort();
+				return;
+			}
 			vscode.window.setStatusBarMessage('Verba: Continuous dictation is already stopping...', 3000);
 			return;
 		}
@@ -1421,6 +1431,7 @@ export function activate(context: vscode.ExtensionContext) {
 		// Template selection (same logic as handleDictation's else branch)
 		continuousStarting = true;
 		continuousEndedBySettings = false;
+		continuousSkipCleanup = false;
 		continuousDocument = vscode.window.activeTextEditor.document;
 		try {
 			// Streams to Deepgram without TranscriptionService, so it needs its own check.
@@ -1488,6 +1499,13 @@ export function activate(context: vscode.ExtensionContext) {
 			const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 			const preferTerminalForContinuous = false;
 
+			/** Keeps a segment that must not be inserted: on the clipboard, with all others held, and in the history. */
+			const holdSegment = async (rawTranscript: string, text: string): Promise<void> => {
+				continuousHeldSegments.push(text);
+				await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
+				addToHistory(rawTranscript, text, continuousTemplate.name, 'editor', continuousDocument?.languageId);
+			};
+
 			// Listen for transcripts (Deepgram already transcribed — no Whisper needed)
 			continuousRecorder.on('transcript', (event: TranscriptEvent) => {
 				continuousSegmentQueue = continuousSegmentQueue.then(async () => {
@@ -1495,6 +1513,10 @@ export function activate(context: vscode.ExtensionContext) {
 						statusBar.setRecordingContinuous(continuousSegmentsInserted, true);
 
 						const rawTranscript = event.text;
+						if (continuousSkipCleanup) {
+							await holdSegment(rawTranscript, rawTranscript);
+							return;
+						}
 
 						// Claude cleanup
 						const pipelineContext: PipelineContext = {
@@ -1521,6 +1543,12 @@ export function activate(context: vscode.ExtensionContext) {
 								|| err.message.includes('cancelled')
 								|| err.message.includes('canceled')
 							)) {
+								if (continuousSkipCleanup) {
+									await holdSegment(rawTranscript, rawTranscript);
+									vscode.window.showInformationMessage(
+										'Verba: Post-processing cancelled. The raw transcript is on the clipboard.'
+									);
+								}
 								return; // Cancelled by user
 							}
 							const message = err instanceof Error ? err.message : String(err);
@@ -1543,9 +1571,7 @@ export function activate(context: vscode.ExtensionContext) {
 								);
 							}
 							if (hold) {
-								continuousHeldSegments.push(rawTranscript);
-								await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
-								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', vscode.window.activeTextEditor?.document.languageId);
+								await holdSegment(rawTranscript, rawTranscript);
 								statusBar.setRecordingContinuous(continuousSegmentsInserted);
 								return;
 							}
@@ -1556,9 +1582,7 @@ export function activate(context: vscode.ExtensionContext) {
 						}
 
 						if (continuousTargetGone()) {
-							continuousHeldSegments.push(transcript);
-							await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
-							addToHistory(rawTranscript, transcript, continuousTemplate?.name, 'editor', continuousDocument?.languageId);
+							await holdSegment(rawTranscript, transcript);
 							vscode.window.showInformationMessage(
 								'Verba: The file you dictated into is no longer in front. The remaining text is on the clipboard.'
 							);
@@ -1570,13 +1594,15 @@ export function activate(context: vscode.ExtensionContext) {
 						const textToInsert = separator + transcript;
 
 						// Insert text (no undo tracking in continuous mode)
+						const editor = vscode.window.activeTextEditor;
 						const insertionResult = await insertText(
 							textToInsert,
-							vscode.window.activeTextEditor,
+							editor,
 							vscode.window.activeTerminal,
 							executeCommand,
 							preferTerminalForContinuous,
 						);
+						if (editor && insertionResult.target === 'editor') { continuousDocument = editor.document; }
 
 						// Record history (per segment)
 						try {
@@ -1631,6 +1657,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Start recording
 			const preferredDevice = resolvedVerbaConfig().audioDevice;
+			continuousDocument = vscode.window.activeTextEditor?.document ?? continuousDocument;
 			await continuousRecorder.start(preferredDevice);
 			statusBar.setRecordingContinuous();
 			selectedTemplate = continuousTemplate;

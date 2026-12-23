@@ -246,17 +246,19 @@ suite('ContinuousRecorder (Deepgram)', () => {
 			assert.ok(onError.notCalled);
 		});
 
-		test('stop(true) sends no more audio but keeps the pending words (VERBA-95)', async () => {
+		test('discardRemainingAudio() during a stop sends no more audio but keeps the pending words (VERBA-95)', async () => {
 			await startRecording();
 			const texts: string[] = [];
 			cr.on('transcript', (e: TranscriptEvent) => texts.push(e.text));
 			fakeConnection.emit(FakeLiveTranscriptionEvents.Transcript, {
 				is_final: true, channel: { alternatives: [{ transcript: 'already said' }] },
 			});
-			const stopped = cr.stop(true);
+			const stopped = cr.stop();
 			fakeProcess.stdout.emit('data', Buffer.from([1, 2]));
+			cr.discardRemainingAudio();
+			fakeProcess.stdout.emit('data', Buffer.from([3, 4]));
 			await completeStop(stopped);
-			assert.ok(fakeConnection.send.notCalled);
+			assert.ok(fakeConnection.send.calledOnce);
 			assert.deepStrictEqual(texts, ['already said']);
 		});
 

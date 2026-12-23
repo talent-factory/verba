@@ -120,7 +120,12 @@ export function startHttpServer(opts: HttpOptions): Promise<Server> {
 	const validateOrigin = localhostOriginValidation();
 
 	const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-		const url = new URL(req.url ?? '/', 'http://localhost');
+		// The request target is untrusted: `//` is no valid URL and would throw.
+		const url = URL.parse(req.url ?? '/', 'http://localhost');
+		if (!url) {
+			res.writeHead(400).end();
+			return;
+		}
 		if (url.pathname !== MCP_PATH) {
 			res.writeHead(404).end();
 			return;
@@ -150,7 +155,14 @@ export function startHttpServer(opts: HttpOptions): Promise<Server> {
 		}
 	};
 
-	const httpServer = createHttpServer((req, res) => void handler(req, res));
+	const httpServer = createHttpServer((req, res) => {
+		// An unhandled rejection would end the process (e.g. an unreadable token file).
+		handler(req, res).catch((err: unknown) => {
+			console.error('[verba-mcp] HTTP request failed:', err instanceof Error ? err.message : String(err));
+			if (!res.headersSent) { res.writeHead(500); }
+			res.end();
+		});
+	});
 	return new Promise((resolve, reject) => {
 		httpServer.once('error', reject);
 		httpServer.listen(opts.port, HTTP_HOST, () => {

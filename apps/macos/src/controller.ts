@@ -21,6 +21,8 @@ export interface ControllerUi {
 	 * on the HUD while the state is `processing`; `0` = back to the plain label.
 	 */
 	showCleanupProgress(chars: number): void;
+	/** The template chosen for the running dictation (VERBA-88), for HUD and tray. */
+	showTemplate(name: string): void;
 	showTranscript(text: string): Promise<void>;
 	showAccessibilityOnboarding(onOpenSettings: () => Promise<void>): Promise<void>;
 }
@@ -188,6 +190,15 @@ export interface ControllerDeps {
 	 */
 	contextHints?: { capture(): Promise<string[]> };
 	/**
+	 * The template for the app in front (VERBA-88): `preview` names it. Started
+	 * next to `start_capture` (never delays it) and only shown; the cleanup
+	 * chooses again for the app in front then, where the text goes, and reports
+	 * through {@link CleanupMeta.onTemplate}. A stall or rejection only means
+	 * no name on the HUD (the host itself turns a failed detection into the
+	 * fallback template). Optional (tests).
+	 */
+	template?: { preview(): Promise<string> };
+	/**
 	 * Project glossary (VERBA-87): `capture` resolves the global glossary merged
 	 * with the one of the repo the user dictates into, `null` without one. Same
 	 * lifecycle as {@link contextHints} and awaited together with them; the
@@ -236,6 +247,8 @@ export interface PttRelease {
 /** Filled in by the host's cleanup (see {@link ControllerDeps.cleanup}). */
 export interface CleanupMeta {
 	templateName?: string;
+	/** Called by the host once it has chosen the template (VERBA-88), before the cleanup runs. */
+	onTemplate?: (name: string) => void;
 	/** Tokens Claude billed for this cleanup (VERBA-51); unset if no call was billed. */
 	usage?: { inputTokens: number; outputTokens: number };
 	/**
@@ -360,6 +373,8 @@ export class DictationController {
 	private contextCapture: Promise<string[]> | null = null;
 	/** The running recording's project glossary (VERBA-87); never rejects. */
 	private glossaryCapture: Promise<string[] | null> | null = null;
+	/** The running recording's template preview (VERBA-88); identity guards against a late one. */
+	private templatePreview: Promise<void> | null = null;
 	/** Warn about a failed history write once per session, not per dictation. */
 	private historyFailureWarned = false;
 
@@ -618,11 +633,13 @@ export class DictationController {
 			const glossaryCapture = this.startSideCapture(this.deps.projectGlossary, null, 'project glossary');
 			this.contextCapture = null;
 			this.glossaryCapture = null;
+			const templatePreview = this.startTemplatePreview();
 			await this.deps.invoke('start_capture');
 			this.contextCapture = contextCapture;
 			this.glossaryCapture = glossaryCapture;
 			this.deps.ui.setPhase(t('phase.recording'));
 			this.setState('recording');
+			this.showTemplatePreview(templatePreview);
 			this.deps.notifier.info(t('notify.recording'));
 		} catch (err) {
 			// Stay idle: never entered the recording state, so the hotkey can retry.
@@ -643,6 +660,7 @@ export class DictationController {
 		this.recordingSource = null;
 		this.contextCapture = null;
 		this.glossaryCapture = null;
+		this.templatePreview = null;
 		this.deps.setDictationActive?.(true);
 		this.deps.ui.setPhase(t('phase.idle'));
 		this.surfaceHudMessage(HUD_MESSAGES.cancelled);
@@ -680,6 +698,7 @@ export class DictationController {
 		this.contextCapture = null;
 		const glossaryCapture = this.glossaryCapture;
 		this.glossaryCapture = null;
+		this.templatePreview = null;
 		// Set once there is text to keep; written in `finally`, so every
 		// delivery path (including the early return below) is covered.
 		let historyEntry: HistoryEntryInput | null = null;
@@ -688,7 +707,12 @@ export class DictationController {
 		/** This dictation's recording, handed to the history entry. */
 		let historyAudioPath: string | null = null;
 		/** Filled by the host's cleanup (template name, billed tokens). */
-		const cleanupMeta: CleanupMeta = {};
+		const cleanupMeta: CleanupMeta = {
+			onTemplate: (name) => {
+				// Not after the flow is over: a late choice must not mark the next dictation.
+				if (!cleanupMeta.settled && this.state === 'processing') { this.showTemplate(name); }
+			},
+		};
 		try {
 			// Drop a focus-lost flag left by an earlier flow that failed before
 			// delivery; only a prompt in *this* flow may block this flow's paste.
@@ -1007,6 +1031,32 @@ export class DictationController {
 			this.deps.costs?.trackClaude(usage.inputTokens, usage.outputTokens);
 		} catch (err) {
 			console.warn(`[Verba] could not record the Claude cost: ${errText(err)}`);
+		}
+	}
+
+	/** Starts the template preview (VERBA-88); `null` = no name. Never rejects. */
+	private async startTemplatePreview(): Promise<string | null> {
+		try {
+			return await this.deps.template?.preview() ?? null;
+		} catch (err) {
+			console.warn(`[Verba] template preview failed: ${errText(err)}`);
+			return null;
+		}
+	}
+
+	/** Shows the preview when it arrives, only while its own recording still runs. */
+	private showTemplatePreview(preview: Promise<string | null>): void {
+		const shown: Promise<void> = preview.then((name) => {
+			if (name !== null && this.templatePreview === shown && this.state === 'recording') { this.showTemplate(name); }
+		});
+		this.templatePreview = shown;
+	}
+
+	private showTemplate(name: string): void {
+		try {
+			this.deps.ui.showTemplate(name);
+		} catch (err) {
+			console.warn(`[Verba] showing the template failed (non-fatal): ${errText(err)}`);
 		}
 	}
 

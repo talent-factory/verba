@@ -6,7 +6,7 @@ Verba runs as a **menu-bar accessory app** — it has no Dock icon and no visibl
 
 1. Press **`Ctrl+Alt+D`** anywhere on the system to start recording (this is the default hotkey; it isn't yet user-configurable).
 2. Speak. The HUD near the bottom of the screen shows "Recording…".
-3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using your active template.
+3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using the template for the target app (see [Automatic template choice](#automatic-template-choice)).
 4. The cleaned text is pasted automatically into the app that is frontmost when the text is ready — normally the app you were in when you stopped recording (via clipboard + synthetic ⌘V — see [Permissions](permissions.md)). If Verba has to ask for an API key mid-dictation, it hands focus back to the app that was frontmost when you stopped recording before pasting; if that fails, the transcript is shown in Verba's window instead.
 
 A hotkey press while idle starts recording; a press while recording stops and processes it; presses while transcribing or processing are ignored so a stray double-press can't interrupt a run already in flight.
@@ -52,7 +52,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |
 | **Lokales Modell: …** | The whisper model for local transcription, each marked *geladen* / *nicht geladen*, plus **⬇ „…“ herunterladen** for the selected one; while it downloads the entry shows the progress (click to cancel) |
 | **Bereinigung** | Cleanup provider: *Claude* (default) or *Lokal – Ollama (vereinfacht)* (on this Mac — see [Local cleanup](#local-cleanup-ollama)); the info line below shows the local model. While the local cleanup is selected the entry reads **Bereinigung: lokal (vereinfacht)** |
-| **Vorlage** | Template picker — choose the active post-processing template |
+| **Vorlage** | Template picker — choose the post-processing template that applies when none is [chosen automatically](#automatic-template-choice) |
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
@@ -77,6 +77,23 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 Verba's own texts — tray menu and tooltip, HUD, notifications, the history and cost windows, the API key prompt and window titles — come in German or English. By default (`uiLanguage: "auto"`, tray: *Systemsprache* / *System Language*) Verba follows the macOS system language: German if the first language under System Settings → General → Language & Region is German, otherwise English. Pick *Deutsch* or *English* in **Sprache der Oberfläche** (**Interface Language**) to fix it; the menu, the tray tooltip and open windows switch at once, the HUD at the next dictation. The labels in the table above are the German ones (in English: *Transcription Language*, *Cleanup Language (Claude)*, *Template*, *Activation*, *Open History…*, *Cost Overview…*, *Open Configuration…*, *About Verba…*, *Quit Verba* — in German *Verba beenden* — and so on). The interface language does not change what you dictate: transcription and cleanup languages, templates and Claude's output are set separately. Log output (stderr) stays English.
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
+
+## Automatic template choice
+
+Verba picks the template by where you dictate; the one you chose under **Vorlage** is the fallback. The first rule that matches wins:
+
+| Target | Template |
+|--------|----------|
+| Agent pane (a terminal from `terminalApps` with herdr or an agent in the window title) | *Agent Instruction* |
+| Editor from `editorApps` (VS Code, Cursor, Zed by default) with a file open | the first template whose `fileTypes` contain the file's type: `.java`, `.kt` → *JavaDoc*, `.md` → *Markdown* |
+| Apple Mail, Outlook, Spark, Proton Mail | *E-Mail* |
+| Everything else, or the template is not in your `templates` | the one chosen under **Vorlage** |
+
+- **You see the choice:** while recording, the HUD names the template ("Aufnahme · E-Mail", or "E-Mail · Tippen stoppt" for a recording that runs on its own; long names are cut), and the tray tooltip shows the full name until the dictation is done. The checkmark under **Vorlage** stays on your own choice.
+- **Switching apps while recording:** the template is chosen again when the transcript is cleaned up, for the app in front then — the one the text goes to. The tray tooltip and the history show that final choice.
+- **File type:** Verba reads only the title and document path of the editor window, keeps only the file extension, and neither stores, logs nor sends the title. Under Secure Input the editor window is not read. An editor's built-in terminal or chat panel still counts as the open file. For another editor, add its bundle ID to `editorApps`.
+- **Continuous dictation** only uses the agent rule: *E-Mail* or *JavaDoc* would wrap every single sentence.
+- **Switch it off** with `"autoSelectTemplate": false` in `config.json`; then the template under **Vorlage** always applies, also in agent panes.
 
 ## Pasting the last dictation again
 
@@ -210,7 +227,7 @@ Verba records what each dictation costs with your own API keys: Deepgram by the 
 
 ## The HUD
 
-A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. A held push-to-talk recording shows "Aufnahme …"; a recording that runs on its own (toggle tap or `Ctrl+Alt+D`) shows "Aufnahme · Tippen stoppt", and the tray tooltip adds that Esc discards it. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
+A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. A held push-to-talk recording shows "Aufnahme …"; a recording that runs on its own (toggle tap or `Ctrl+Alt+D`) shows "Aufnahme · Tippen stoppt" (a moment later with the [template's name](#automatic-template-choice)), and the tray tooltip adds that Esc discards it. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
 
 ## Next Steps
 

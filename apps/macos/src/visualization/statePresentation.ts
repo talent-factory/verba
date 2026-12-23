@@ -61,12 +61,32 @@ function latchedRecording(): Presentation {
 	};
 }
 
+/** `name` cut to `max` characters, with a trailing "…". */
+function shorten(name: string, max: number): string {
+	const chars = [...name];
+	return chars.length <= max ? name : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
+/** Template-name budgets for the recording label: the pill fits about 28 characters. */
+const TEMPLATE_CHARS_HELD = 17;
+/** Shorter: the hint how to stop must stay readable behind the name. */
+const TEMPLATE_CHARS_LATCHED = 12;
+
 /**
  * Pure state → presentation mapping in the active interface language
- * (`i18n.ts`). `latched` only changes `'recording'`.
+ * (`i18n.ts`). `latched` only changes `'recording'`. `template` (VERBA-88):
+ * the chosen template, named in full in the tooltip of every busy state and
+ * shortened in the HUD while recording.
  */
-export function presentationFor(state: DictationState, latched = false): Presentation {
-	return state === 'recording' && latched ? latchedRecording() : table(state);
+export function presentationFor(state: DictationState, latched = false, template: string | null = null): Presentation {
+	const p = state === 'recording' && latched ? latchedRecording() : table(state);
+	if (template === null || state === 'idle') { return p; }
+	const trayTooltip = `${p.trayTooltip} · ${t('state.template.tooltip', { template })}`;
+	if (state !== 'recording') { return { ...p, trayTooltip }; }
+	const hudLabel = latched
+		? t('state.recordingLatched.hudTemplate', { template: shorten(template, TEMPLATE_CHARS_LATCHED) })
+		: t('state.recording.hudTemplate', { template: shorten(template, TEMPLATE_CHARS_HELD) });
+	return { ...p, trayTooltip, hudLabel };
 }
 
 /**

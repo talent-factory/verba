@@ -6,7 +6,6 @@ import {
 	resolveActiveTemplate,
 	DEFAULT_TEMPLATES,
 	cleanupContextFor,
-	templateForSurface,
 	agentContextSnippets,
 	ObjectConfigProvider,
 	PROVIDER_UNKNOWN,
@@ -69,7 +68,7 @@ suite('cleanupContextFor outputLanguage', () => {
 	});
 });
 
-suite('templateForSurface + override', () => {
+suite('cleanupContextFor override', () => {
 	const agent: Template = { name: 'Agent Instruction', prompt: 'AGENT' };
 	const active: Template = { name: 'Freitext', prompt: 'FREE' };
 	function cfg(): ResolvedConfig {
@@ -83,16 +82,6 @@ suite('templateForSurface + override', () => {
 		};
 	}
 
-	test('agent surface selects the Agent Instruction template', () => {
-		assert.strictEqual(templateForSurface(cfg(), 'agent').name, 'Agent Instruction');
-	});
-	test('non-agent surface keeps the active template', () => {
-		assert.strictEqual(templateForSurface(cfg(), 'generic').name, 'Freitext');
-	});
-	test('agent surface falls back to active when no Agent Instruction template exists', () => {
-		const c = cfg(); c.templates = [active];
-		assert.strictEqual(templateForSurface(c, 'agent').name, 'Freitext');
-	});
 	test('cleanupContextFor uses the override prompt', () => {
 		const ctx = cleanupContextFor(cfg(), undefined, agent);
 		assert.strictEqual(ctx.templatePrompt, 'AGENT');

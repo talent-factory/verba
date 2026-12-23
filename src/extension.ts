@@ -23,7 +23,7 @@ import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 	cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
-	transcribeWithRetry,
+	isSameInsertTarget, transcribeWithRetry,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -350,7 +350,9 @@ export function activate(context: vscode.ExtensionContext) {
 	// survives editor focus changes during recording).
 	let capturedSelectedText: string | undefined;
 
-	let transcriptionInFlight = false;
+	// Dictations between stop and insertion, without those waiting for a retry.
+	let dictationsInProgress = 0;
+	let dictationStarting = false;
 
 	// Recordings not deleted yet. One can wait for a retry for long, so closing
 	// VS Code must delete it.
@@ -359,34 +361,61 @@ export function activate(context: vscode.ExtensionContext) {
 
 	/**
 	 * Transcribes a finished recording. If the settings became invalid during the
-	 * recording, it is kept while the message is open. Another dictation may run
-	 * meanwhile, so a retry restores this one's template, selection and target.
+	 * recording, it is kept while the message is open (`onKept`).
 	 */
-	const transcribeRecording = (filePath: string): Promise<TranscriptionResult | undefined> => {
-		const own = { selectedTemplate, capturedSelectedText, preferTerminal };
+	const transcribeRecording = (
+		filePath: string, templateName: string | undefined, onKept: () => void,
+	): Promise<TranscriptionResult | undefined> => {
+		// Also keeps the message unique: VS Code closes a message when an identical
+		// one appears, which would count as giving up this recording.
+		const stoppedAt = new Date().toLocaleTimeString();
 		return transcribeWithRetry(
-			async () => {
-				({ selectedTemplate, capturedSelectedText, preferTerminal } = own);
+			() => {
 				statusBar.setTranscribing();
-				transcriptionInFlight = true;
-				try {
-					return await transcriptionService.process(filePath, currentGlossary);
-				} finally {
-					transcriptionInFlight = false;
-				}
+				return transcriptionService.process(filePath, currentGlossary);
 			},
 			async (message) => {
+				onKept();
 				if (!recorder.isRecording && !continuousRecorder?.isRecording) {
-					statusBar.setIdle(own.selectedTemplate?.name);
+					statusBar.setIdle(templateName);
 				}
-				const choice = await vscode.window.showErrorMessage(
-					`Verba: ${message} Your recording is kept while this message is open.`, 'Retry',
-				);
-				return choice === 'Retry';
+				dictationsInProgress--;
+				try {
+					const choice = await vscode.window.showErrorMessage(
+						`Verba: ${message.replace(/[.\s]+$/, '')}. Your recording from ${stoppedAt} is kept while this message is open.`, 'Retry',
+					);
+					return choice === 'Retry';
+				} finally {
+					dictationsInProgress++;
+				}
 			},
-			() => transcriptionInFlight || processingAbortController !== null
+			() => dictationsInProgress > 1 || dictationStarting
 				|| recorder.isRecording || !!continuousRecorder?.isRecording,
 		);
+	};
+
+	const currentInsertTarget = () => ({
+		document: vscode.window.activeTextEditor?.document,
+		terminal: vscode.window.activeTerminal,
+	});
+
+	const addToHistory = (
+		rawTranscript: string, cleanedText: string, templateName: string | undefined,
+		target: 'editor' | 'terminal', languageId: string | undefined,
+	): void => {
+		try {
+			historyManager.addRecord({
+				timestamp: Date.now(),
+				rawTranscript,
+				cleanedText,
+				templateName: templateName ?? 'Default Cleanup',
+				target,
+				languageId,
+				workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.name,
+			});
+		} catch (historyErr: unknown) {
+			console.warn('[Verba] Failed to record dictation in history:', historyErr);
+		}
 	};
 
 	const handleDictation = async (forTerminal: boolean) => {
@@ -399,6 +428,15 @@ export function activate(context: vscode.ExtensionContext) {
 
 		if (recorder.isRecording) {
 			let filePath: string | undefined;
+			// Own copies: another dictation may start while this one is processed
+			// or waits for a retry.
+			const template = selectedTemplate;
+			const selectedText = capturedSelectedText;
+			const toTerminal = preferTerminal;
+			const targetAtStop = currentInsertTarget();
+			let wasKept = false;
+			capturedSelectedText = undefined;
+			dictationsInProgress++;
 			try {
 				filePath = await recorder.stop();
 				pendingRecordings.add(filePath);
@@ -407,7 +445,7 @@ export function activate(context: vscode.ExtensionContext) {
 				console.log(`[Verba] WAV file: ${filePath} (${fileStats.size} bytes)`);
 
 				// Step 1: Transcribe (uses cached glossary from applyGlossary)
-				const transcriptionResult = await transcribeRecording(filePath);
+				const transcriptionResult = await transcribeRecording(filePath, template?.name, () => { wasKept = true; });
 				if (!transcriptionResult) { return; } // Given up; the recording is deleted below
 				const rawTranscript = transcriptionResult.text;
 				console.log(`[Verba] Transcript (${rawTranscript.length} chars, lang=${transcriptionResult.detectedLanguage ?? 'unknown'}): ${rawTranscript.substring(0, 200)}`);
@@ -425,7 +463,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// Step 2: Context retrieval (only for context-aware templates)
 				let contextSnippets: string[] | undefined;
-				if (selectedTemplate?.contextAware && contextProvider.isAvailable()) {
+				if (template?.contextAware && contextProvider.isAvailable()) {
 					const maxResults = vscode.workspace.getConfiguration('verba.contextSearch').get<number>('maxResults', 5);
 					try {
 						contextSnippets = await contextProvider.search(rawTranscript, maxResults);
@@ -443,10 +481,10 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// Step 3: Claude post-processing (pass captured selection as context only with a template)
 				const pipelineContext: PipelineContext = {
-					templatePrompt: selectedTemplate?.prompt,
-					outputLanguage: resolveTemplateOutputLanguage(selectedTemplate?.outputLanguage),
+					templatePrompt: template?.prompt,
+					outputLanguage: resolveTemplateOutputLanguage(template?.outputLanguage),
 					contextSnippets,
-					selectedText: capturedSelectedText,
+					selectedText,
 					detectedLanguage: resolveLanguage(cleanupLanguageContext(transcriptionResult).detectedLanguage),
 				};
 				statusBar.setProcessing();
@@ -470,8 +508,7 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				} catch (err: unknown) {
 					if (err instanceof Error && err.name === 'AbortError') {
-						capturedSelectedText = undefined;
-						statusBar.setIdle(selectedTemplate?.name);
+						statusBar.setIdle(template?.name);
 						vscode.window.showInformationMessage('Verba: Dictation cancelled.');
 						return;
 					}
@@ -483,10 +520,22 @@ export function activate(context: vscode.ExtensionContext) {
 
 				const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 
+				// While the recording was kept, the user probably opened the settings to
+				// correct them. Never insert the text there.
+				if (wasKept && !isSameInsertTarget(targetAtStop, currentInsertTarget(), toTerminal)) {
+					await vscode.env.clipboard.writeText(transcript);
+					addToHistory(rawTranscript, transcript, template?.name, toTerminal ? 'terminal' : 'editor', targetAtStop.document?.languageId);
+					statusBar.setIdle(template?.name);
+					vscode.window.showInformationMessage(
+						'Verba: The place you dictated into is no longer in front. The text is on the clipboard.'
+					);
+					return;
+				}
+
 				// Capture pre-edit state for undo tracking
 				const editorBeforeInsert = vscode.window.activeTextEditor;
 				let preEditSelections: PreEditSelection[] | undefined;
-				if (editorBeforeInsert && !preferTerminal) {
+				if (editorBeforeInsert && !toTerminal) {
 					preEditSelections = editorBeforeInsert.selections
 						.map(sel => ({
 							startLine: sel.start.line,
@@ -506,7 +555,7 @@ export function activate(context: vscode.ExtensionContext) {
 					vscode.window.activeTextEditor,
 					vscode.window.activeTerminal,
 					executeCommand,
-					preferTerminal,
+					toTerminal,
 				);
 
 				// Record dictation for undo
@@ -530,33 +579,19 @@ export function activate(context: vscode.ExtensionContext) {
 					clearLastDictation();
 				}
 
-				try {
-					historyManager.addRecord({
-						timestamp: Date.now(),
-						rawTranscript,
-						cleanedText: transcript,
-						templateName: selectedTemplate?.name ?? 'Default Cleanup',
-						target: insertionResult.target,
-						languageId: vscode.window.activeTextEditor?.document.languageId,
-						workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.name,
-					});
-				} catch (historyErr: unknown) {
-					console.warn('[Verba] Failed to record dictation in history:', historyErr);
-				}
+				addToHistory(rawTranscript, transcript, template?.name, insertionResult.target, vscode.window.activeTextEditor?.document.languageId);
 
-				capturedSelectedText = undefined;
-				statusBar.setIdle(selectedTemplate?.name);
+				statusBar.setIdle(template?.name);
 				vscode.window.setStatusBarMessage(
 					'$(check) Verba: transcription inserted', 5000
 				);
 			} catch (err: unknown) {
-				capturedSelectedText = undefined;
-				selectedTemplate = undefined;
 				statusBar.setIdle();
 				console.error('[Verba] Transcription failed:', err);
 				const message = err instanceof Error ? err.message : String(err);
 				vscode.window.showErrorMessage(`Verba: ${message}`);
 			} finally {
+				dictationsInProgress--;
 				if (filePath) {
 					cleanupFile(filePath);
 					pendingRecordings.delete(filePath);
@@ -569,6 +604,7 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
+			dictationStarting = true;
 			try {
 				transcriptionService.assertNotBlocked();
 				preferTerminal = forTerminal;
@@ -645,6 +681,7 @@ export function activate(context: vscode.ExtensionContext) {
 					`Verba: Recording started (${template.name})...`
 				);
 			} catch (err: unknown) {
+				dictationStarting = false; // The message below can stay open for long
 				capturedSelectedText = undefined;
 				statusBar.setIdle(selectedTemplate?.name);
 				console.error('[Verba] Start recording failed:', err);
@@ -666,6 +703,8 @@ export function activate(context: vscode.ExtensionContext) {
 				} else {
 					vscode.window.showErrorMessage(`Verba: ${message}`);
 				}
+			} finally {
+				dictationStarting = false;
 			}
 		}
 	};

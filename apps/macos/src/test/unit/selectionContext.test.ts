@@ -5,7 +5,7 @@ import { buildCleanupPrompt, cleanupContextFor, DEFAULT_TEMPLATES, ObjectConfigP
 
 import { loadConfig } from '../../config/verbaConfig';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
-import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, restoreOuterWhitespace, selectionForTarget, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
+import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, resolveSelectionCopyFallback, restoreOuterWhitespace, selectionForTarget, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
 import { selectTemplate, templateForCleanup } from '../../templateSelection';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { createDeps, startTarget } from './controller.test';
@@ -36,6 +36,18 @@ suite('selectionContext: cleanup.selectionContext', () => {
 		assert.strictEqual((await loadConfig(async () => '{}')).selectionContext, false);
 		assert.strictEqual((await loadConfig(async () => '{ not json')).selectionContext, false);
 		assert.strictEqual((await loadConfig(async () => '{"cleanup":{"selectionContext":true}}')).selectionContext, true);
+	});
+});
+
+suite('selectionContext: cleanup.selectionCopyFallback', () => {
+	test('an opt-in of its own, off by default', async () => {
+		assert.strictEqual(resolveSelectionCopyFallback({ cleanup: { selectionCopyFallback: true } }), true);
+		for (const config of [{}, { cleanup: { selectionContext: true } }, { cleanup: { selectionCopyFallback: 'true' } }, { 'cleanup.selectionCopyFallback': true }]) {
+			assert.strictEqual(resolveSelectionCopyFallback(config), false, JSON.stringify(config));
+		}
+		assert.strictEqual((await loadConfig(async () => '{"cleanup":{"selectionContext":true}}')).selectionCopyFallback, false);
+		assert.strictEqual((await loadConfig(async () => '{"cleanup":{"selectionCopyFallback":true}}')).selectionCopyFallback, true);
+		assert.strictEqual((await loadConfig(async () => '{ not json')).selectionCopyFallback, false);
 	});
 });
 
@@ -72,7 +84,7 @@ suite('selectionContext: template rules', () => {
 
 	test('the port reads nothing unless opted in', async () => {
 		const invoke = sinon.stub().resolves(SELECTED);
-		const config = { selectionContext: false, terminalApps: ['com.apple.Terminal'], activeTemplate: TRANSFORM };
+		const config = { selectionContext: false, selectionCopyFallback: false, terminalApps: ['com.apple.Terminal'], activeTemplate: TRANSFORM };
 		const port = createSelectionPort(invoke as never, () => config);
 
 		assert.deepStrictEqual(await port.capture(), { kind: 'off' });
@@ -88,6 +100,25 @@ suite('selectionContext: template rules', () => {
 		assert.strictEqual(port.required(), true);
 		config.activeTemplate = template('Freitext');
 		assert.strictEqual(port.required(), false);
+	});
+
+	test('⌘C needs both opt-ins, a template that needs a selection and an app that reported none', async () => {
+		const invoke = sinon.stub().resolves(SELECTED);
+		const on = { selectionContext: true, selectionCopyFallback: true, terminalApps: ['com.apple.Terminal'], activeTemplate: TRANSFORM };
+		const port = (config: typeof on) => createSelectionPort(invoke as never, () => config);
+
+		for (const kind of ['none', 'unreadable'] as const) {
+			assert.strictEqual(port(on).needsCopy({ kind }), true, kind);
+			for (const off of [{ selectionContext: false }, { selectionCopyFallback: false }, { activeTemplate: template('JavaDoc') }]) {
+				assert.strictEqual(port({ ...on, ...off }).needsCopy({ kind }), false, JSON.stringify(Object.keys(off)));
+			}
+		}
+		for (const selection of [SELECTED, ...(['too-long', 'withheld', 'terminal', 'no-permission', 'off'] as const).map((kind) => ({ kind }))]) {
+			assert.strictEqual(port(on).needsCopy(selection), false, selection.kind);
+		}
+
+		assert.deepStrictEqual(await port(on).copy(3), SELECTED);
+		assert.deepStrictEqual(invoke.args, [['copy_selected_text', { terminalApps: ['com.apple.Terminal'], targetId: 3 }]]);
 	});
 
 	test('templateForCleanup reports the template and refuses one without its selection', () => {
@@ -129,6 +160,8 @@ suite('selectionContext: template rules', () => {
 		const reasons: Array<[SelectionCapture, RegExp]> = [
 			[{ kind: 'none' }, /none could be read/],
 			[{ kind: 'too-long' }, /too long/],
+			[{ kind: 'whole-line' }, /one whole line/],
+			[{ kind: 'clipboard-in-use' }, /could not be put back/],
 			[{ kind: 'withheld' }, /protected fields/],
 			[{ kind: 'off' }, /"selectionContext": true/],
 		];
@@ -184,7 +217,7 @@ suite('selectionContext: DictationController', () => {
 		const controller = new DictationController({
 			...(deps as unknown as ControllerDeps),
 			history,
-			selection: { capture, required: () => required },
+			selection: { capture, required: () => required, needsCopy: () => false, copy: () => Promise.reject(new Error('no ⌘C expected')) },
 			contextHintsWaitMs: 20,
 			...extra,
 		});
@@ -344,5 +377,70 @@ suite('selectionContext: DictationController', () => {
 		await failed.controller.handleHotkey();
 		await dictate(failed.controller);
 		assert.strictEqual(failed.deps.cleanup.process.firstCall.args[1].selectedText, 'fresh');
+	});
+
+	/** An app that reports no selection, with *Transform Selection* active. */
+	function makeCopy(copy: sinon.SinonStub, extra: Partial<ControllerDeps> = {}) {
+		return make(async () => ({ kind: 'none' }), {
+			cleanup: cleanupWith(TRANSFORM, async () => 'A sentence.'),
+			selection: { capture: async () => ({ kind: 'none' }), required: () => true, needsCopy: ({ kind }) => kind === 'none', copy },
+			selectionCopyWaitMs: 20,
+			...extra,
+		});
+	}
+
+	test('an unreported selection is copied from the start target after the recording, and used', async () => {
+		const copy = sinon.stub().resolves(SELECTED);
+		const process = sinon.stub().resolves('A sentence.');
+		const run = makeCopy(copy, { cleanup: { process } });
+		await run.controller.handleHotkey();
+		assert.strictEqual(copy.called, false, 'not while recording: a push-to-talk key is held');
+		await run.controller.handleHotkey();
+
+		assert.deepStrictEqual(copy.args, [[startTarget({ class: 'generic' }).id]]);
+		sinon.assert.callOrder((run.deps.invoke as unknown as sinon.SinonStub).withArgs('stop_capture'), copy, process);
+		assert.strictEqual(process.firstCall.args[1].selectedText, SELECTED.text);
+		assert.ok(!JSON.stringify([run.deps.deepgram.transcribe.args, run.history.record.args]).includes('Server'));
+	});
+
+	test('a recording discarded with Esc sends no ⌘C', async () => {
+		const copy = sinon.stub().resolves(SELECTED);
+		const run = makeCopy(copy);
+		await run.controller.handleHotkey();
+		await run.controller.handleCancel();
+		assert.strictEqual(copy.called, false);
+	});
+
+	test('the copy does not delay the transcription', async () => {
+		const run = makeCopy(sinon.stub().callsFake(() => never()));
+		await dictate(run.controller);
+		assert.strictEqual(run.deps.deepgram.transcribe.callCount, 1);
+		assertNotPasted(run);
+	});
+
+	test('a failed or refused copy, or an unknown start target, pastes nothing', async () => {
+		for (const copy of [sinon.stub().rejects(new Error('broke')), sinon.stub().resolves({ kind: 'whole-line' }), sinon.stub().resolves({ kind: 'clipboard-in-use' })]) {
+			const run = makeCopy(copy);
+			await dictate(run.controller);
+			assertNotPasted(run);
+		}
+		const copy = sinon.stub().resolves(SELECTED);
+		const unknown = makeCopy(copy);
+		unknown.deps.captureTarget.resolves(null);
+		await dictate(unknown.controller);
+		assert.strictEqual(copy.called, false);
+		assertNotPasted(unknown);
+	});
+
+	test('a copied selection with a line break is copied once more before it is given back', async () => {
+		const marked: SelectionCapture = { kind: 'text', text: 'Ein Satz.\nNoch einer.\n', pid: 7 };
+		for (const [now, pasted] of [[marked, 'A sentence.\n'], [{ kind: 'none' }, 'A sentence.']] as Array<[SelectionCapture, string]>) {
+			const copy = sinon.stub().resolves(now);
+			copy.onFirstCall().resolves(marked);
+			const run = makeCopy(copy);
+			await dictate(run.controller);
+			assert.strictEqual(copy.callCount, 2);
+			assert.strictEqual(run.deps.delivery.paste.firstCall.args[0], pasted);
+		}
 	});
 });

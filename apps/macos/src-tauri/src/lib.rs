@@ -5,6 +5,7 @@ mod audio;
 #[cfg(test)]
 mod build_stamp;
 mod cancel;
+mod clipboard;
 mod config;
 mod context_hints;
 mod costs;
@@ -36,6 +37,7 @@ mod permissions;
 mod project_glossary;
 mod secret;
 mod selection;
+mod selection_copy;
 mod store;
 mod streaming;
 mod tap_liveness;
@@ -179,6 +181,7 @@ pub fn run() {
             context_hints::context_hints,
             project_glossary::project_glossary,
             selection::selected_text,
+            selection_copy::copy_selected_text,
             secret::secret_get,
             secret::secret_set,
             secret::secret_delete,

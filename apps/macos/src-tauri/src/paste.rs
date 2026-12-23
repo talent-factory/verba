@@ -6,9 +6,10 @@
 
 use std::{thread, time::Duration};
 
-use arboard::Clipboard;
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGKeyCode};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+use crate::clipboard::{self, Pasteboard, Saved};
 
 /// URL that opens System Settings directly on the Accessibility pane.
 pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
@@ -16,6 +17,9 @@ pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
 
 /// Virtual keycode for the `V` key (kVK_ANSI_V in Carbon's Events.h).
 const KEY_V: CGKeyCode = 9;
+
+/// Virtual keycode for the `C` key (kVK_ANSI_C).
+const KEY_C: CGKeyCode = 8;
 
 /// Virtual keycode `Return` (kVK_Return in Carbon's Events.h).
 const KEY_RETURN: CGKeyCode = 0x24;
@@ -95,28 +99,34 @@ pub(crate) fn open_settings_url(url: &str) -> Result<(), String> {
 }
 
 /// The slice of clipboard behavior the paste flow needs. Abstracted over
-/// `arboard::Clipboard` so the save/restore sequencing can be tested against an
+/// [`Pasteboard`] so the save/restore sequencing can be tested against an
 /// in-memory fake — the real system pasteboard is a single global resource and
 /// concurrent test access to it races.
-trait TextClipboard {
-    fn get_text(&mut self) -> Option<String>;
+trait PasteClipboard {
+    type Saved;
+    /// Everything on it, or only its text where that is not possible.
+    fn save(&mut self) -> Self::Saved;
     fn set_text(&mut self, text: &str) -> Result<(), String>;
+    fn restore(&mut self, saved: Self::Saved) -> Result<(), String>;
 }
 
-impl TextClipboard for Clipboard {
-    fn get_text(&mut self) -> Option<String> {
-        Clipboard::get_text(self).ok()
+impl PasteClipboard for Pasteboard {
+    type Saved = Saved;
+    fn save(&mut self) -> Saved {
+        Pasteboard::save(self)
     }
     fn set_text(&mut self, text: &str) -> Result<(), String> {
-        Clipboard::set_text(self, text).map_err(|e| e.to_string())
+        Pasteboard::set_text(self, text)
+    }
+    fn restore(&mut self, saved: Saved) -> Result<(), String> {
+        Pasteboard::restore(self, &saved)
     }
 }
 
-/// Pastes `text` into the frontmost app: saves the current clipboard text,
-/// writes `text`, synthesizes ⌘V, and restores the previous clipboard.
-///
-/// Non-text clipboard content (images, files) is not restored in v1 — a
-/// documented limitation. Requires the Accessibility permission; the caller
+/// Pastes `text` into the frontmost app: saves the current clipboard,
+/// writes `text`, synthesizes ⌘V, and restores the previous clipboard with
+/// its images and files; what cannot be saved whole only as its text
+/// (`clipboard.rs`, VERBA-98). Requires the Accessibility permission; the caller
 /// gates on `has_accessibility_permission` first (without it the synthetic
 /// keystroke is silently dropped by the OS).
 ///
@@ -135,14 +145,11 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     match wait_until_menu_closed(std::time::Duration::from_secs(60)) {
         MenuWait::NotOpen | MenuWait::Closed { focus_kept: true } => {}
         MenuWait::Closed { focus_kept: false } | MenuWait::StillOpen => {
-            let mut clipboard =
-                Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
-            TextClipboard::set_text(&mut clipboard, text)?;
+            copy_text(text)?;
             return Ok(PasteOutcome::FocusChanged);
         }
     }
-    let mut clipboard =
-        Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
+    let _exclusive = clipboard::exclusive();
     let blocked = if crate::focus::verba_is_frontmost() {
         Some(PasteOutcome::VerbaFrontmost)
     } else if secure_event_input_enabled() {
@@ -150,22 +157,20 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     } else {
         None
     };
-    paste_via_clipboard(&mut clipboard, text, blocked, || crate::menu_shortcut::menu_open_now().then_some(PasteOutcome::FocusChanged), synthesize_cmd_v)
+    paste_via_clipboard(&mut Pasteboard::general(), text, blocked, || crate::menu_shortcut::menu_open_now().then_some(PasteOutcome::FocusChanged), synthesize_cmd_v)
 }
 
 /// Pastes `text` unless `must_not_type` gives a reason right before the ⌘V; then
 /// the text stays on the clipboard and that reason is returned.
 pub(crate) fn paste_checked(text: &str, must_not_type: impl FnOnce() -> Option<PasteOutcome>) -> Result<PasteOutcome, String> {
-    let mut clipboard =
-        Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
-    paste_via_clipboard(&mut clipboard, text, None, must_not_type, synthesize_cmd_v)
+    let _exclusive = clipboard::exclusive();
+    paste_via_clipboard(&mut Pasteboard::general(), text, None, must_not_type, synthesize_cmd_v)
 }
 
 /// Leaves `text` on the clipboard for the user to paste.
 pub(crate) fn copy_text(text: &str) -> Result<(), String> {
-    let mut clipboard =
-        Clipboard::new().map_err(|e| format!("Paste failed: clipboard unavailable: {e}"))?;
-    TextClipboard::set_text(&mut clipboard, text)
+    let _exclusive = clipboard::exclusive();
+    Pasteboard::general().set_text(text).map_err(|e| format!("Paste failed: could not write clipboard: {e}"))
 }
 
 /// Clipboard save → write `text` → run `keystroke` (the synthetic ⌘V) → restore
@@ -183,7 +188,7 @@ pub(crate) fn copy_text(text: &str) -> Result<(), String> {
 /// transcript on the clipboard, skip the keystroke, skip the restore, and return
 /// that outcome so the caller can prompt the user to paste.
 fn paste_via_clipboard(
-    clipboard: &mut impl TextClipboard,
+    clipboard: &mut impl PasteClipboard,
     text: &str,
     blocked: Option<PasteOutcome>,
     must_not_type: impl FnOnce() -> Option<PasteOutcome>,
@@ -198,7 +203,7 @@ fn paste_via_clipboard(
         return Ok(outcome);
     }
 
-    let previous = clipboard.get_text();
+    let previous = clipboard.save();
 
     clipboard
         .set_text(text)
@@ -219,23 +224,30 @@ fn paste_via_clipboard(
         thread::sleep(CLIPBOARD_RESTORE_DELAY);
     }
 
-    if let Some(prev) = previous {
-        if let Err(e) = clipboard.set_text(&prev) {
-            // A failed restore is log-only — the paste (if any) already happened.
-            eprintln!("[Verba] Could not restore previous clipboard content: {e}");
-        }
+    if let Err(e) = clipboard.restore(previous) {
+        // A failed restore is log-only — the paste (if any) already happened.
+        eprintln!("[Verba] Could not restore previous clipboard content: {e}");
     }
     pasted.map(|()| PasteOutcome::Pasted)
 }
 
 /// Posts a synthetic ⌘V key-down/key-up pair to the HID event tap.
 fn synthesize_cmd_v() -> Result<(), String> {
+    synthesize_cmd(KEY_V)
+}
+
+/// ⌘C, to read the selection of apps that do not report it (`selection_copy.rs`).
+pub(crate) fn synthesize_cmd_c() -> Result<(), String> {
+    synthesize_cmd(KEY_C)
+}
+
+fn synthesize_cmd(key: CGKeyCode) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
         .map_err(|_| "Paste failed: could not create event source".to_string())?;
 
     for key_down in [true, false] {
-        let event = CGEvent::new_keyboard_event(source.clone(), KEY_V, key_down)
-            .map_err(|_| "Paste failed: could not create ⌘V event".to_string())?;
+        let event = CGEvent::new_keyboard_event(source.clone(), key, key_down)
+            .map_err(|_| "Paste failed: could not create the ⌘ key event".to_string())?;
         event.set_flags(CGEventFlags::CGEventFlagCommand);
         event.post(CGEventTapLocation::HID);
     }
@@ -258,7 +270,6 @@ pub(crate) fn press_enter() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arboard::Clipboard;
 
     #[test]
     fn accessibility_settings_url_targets_the_privacy_pane() {
@@ -276,9 +287,9 @@ mod tests {
     }
 
     #[test]
-    fn key_v_matches_the_ansi_virtual_keycode() {
-        // kVK_ANSI_V from Carbon's Events.h; ⌘V is synthesized with this code.
-        assert_eq!(KEY_V, 9);
+    fn keycodes_match_the_ansi_virtual_keycodes() {
+        // kVK_ANSI_V and kVK_ANSI_C from Carbon's Events.h.
+        assert_eq!((KEY_V, KEY_C), (9, 8));
     }
 
     #[test]
@@ -288,15 +299,20 @@ mod tests {
         assert!(CLIPBOARD_RESTORE_DELAY > PASTEBOARD_PROPAGATION_DELAY);
     }
 
-    /// In-memory `TextClipboard` so the save/restore logic is tested without the
+    /// In-memory `PasteClipboard` so the save/restore logic is tested without the
     /// real system pasteboard (a global resource that races across test threads).
     struct FakeClipboard {
         text: Option<String>,
     }
 
-    impl TextClipboard for FakeClipboard {
-        fn get_text(&mut self) -> Option<String> {
+    impl PasteClipboard for FakeClipboard {
+        type Saved = Option<String>;
+        fn save(&mut self) -> Option<String> {
             self.text.clone()
+        }
+        fn restore(&mut self, saved: Option<String>) -> Result<(), String> {
+            self.text = saved;
+            Ok(())
         }
         fn set_text(&mut self, text: &str) -> Result<(), String> {
             self.text = Some(text.to_string());
@@ -328,15 +344,13 @@ mod tests {
     }
 
     #[test]
-    fn leaves_the_transcript_when_there_was_no_previous_text() {
-        // Documents the v1 limitation: a non-text/empty clipboard has nothing to
-        // restore, so the transcript stays on the pasteboard.
+    fn an_empty_clipboard_is_empty_again_after_the_paste() {
         let mut clipboard = FakeClipboard { text: None };
 
         let outcome = paste_via_clipboard(&mut clipboard, "dictated-text", None, || None, || Ok(())).unwrap();
 
         assert!(matches!(outcome, PasteOutcome::Pasted));
-        assert_eq!(clipboard.text.as_deref(), Some("dictated-text"));
+        assert_eq!(clipboard.text, None);
     }
 
     #[test]
@@ -409,26 +423,5 @@ mod tests {
         assert!(keystroke_fired, "the ⌘V keystroke fires on the normal path");
         assert_eq!(clipboard.text.as_deref(), Some("previous-value"), "previous clipboard is restored");
         assert!(matches!(outcome, PasteOutcome::Pasted));
-    }
-
-    #[test]
-    fn clipboard_roundtrip_preserves_previous_text() {
-        // Touches the real macOS pasteboard. Skips (returns early) where no
-        // pasteboard is available (headless CI); restores whatever was there.
-        let mut clipboard = match Clipboard::new() {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        let original = clipboard.get_text().ok();
-
-        clipboard.set_text("verba-paste-test").unwrap();
-        assert_eq!(clipboard.get_text().unwrap(), "verba-paste-test");
-
-        match original {
-            Some(prev) => clipboard.set_text(prev).unwrap(),
-            None => {
-                let _ = clipboard.clear();
-            }
-        }
     }
 }

@@ -237,6 +237,16 @@ fn capture(agent_markers: &[String], terminal_apps: &[String], editor_apps: &[St
     Some(CapturedTarget { id, pid, name, target })
 }
 
+/// pid and bundle ID of a target.
+pub(crate) fn app_of(id: u32) -> Option<(i32, String)> {
+    stored(id).and_then(|t| Some((t.place.pid, t.bundle_id?)))
+}
+
+/// Whether the target (app and window) is in front; bounded.
+pub(crate) fn is_in_front(id: u32) -> bool {
+    stored(id).is_some_and(|t| t.place.is_front_for_sure())
+}
+
 /// Whether the target is in front right now (continuous dictation holds its
 /// text back otherwise).
 #[tauri::command]

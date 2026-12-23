@@ -840,6 +840,31 @@ pub(crate) mod ax {
         }
     }
 
+    /// Why no ⌘C may be sent to `pid` (VERBA-98). Unlike [`selected_text`] it
+    /// works without a focused element (Electron) and with the window itself as
+    /// one (Sublime Text); a password field there turns on Secure Input. The
+    /// title must be that of the window with the keyboard focus, never of
+    /// another one, or a harmless title would vouch for a secret file.
+    pub fn copy_withheld(pid: i32) -> Option<Withheld> {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        if let Some(focused) = element(&app, "AXFocusedUIElement") {
+            bounded(&focused);
+            let (role, subrole) = (string(&focused, "AXRole"), subrole(&focused));
+            // Could be a secure field, as in `withheld_selection`.
+            let (Some(role), Ok(subrole)) = (role, subrole) else { return Some(Withheld::Unlabeled) };
+            if role == "AXSecureTextField" || subrole.as_deref() == Some("AXSecureTextField") {
+                return Some(Withheld::Secure);
+            }
+        }
+        let window = element(&app, "AXFocusedWindow");
+        if let Some(window) = &window {
+            bounded(window);
+        }
+        let (title, document) = labels(window.as_ref());
+        withheld(false, title.as_deref(), document.as_deref())
+    }
+
     /// The text of the focused element and of the focused window of `pid`.
     /// Both checks (secure field, secret-looking file) come before any text
     /// is read.

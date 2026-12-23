@@ -5,7 +5,7 @@ import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentati
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import type { StartTarget } from './startTarget';
 import { t } from './i18n';
-import { protectsBeforeTemplate, restoreOuterWhitespace, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
+import { protectsBeforeTemplate, restoreOuterWhitespace, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta, type SelectionPort } from './selectionContext';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -219,11 +219,14 @@ export interface ControllerDeps {
 	 * user dictates into. Same lifecycle as {@link contextHints}; the text goes
 	 * to this dictation's cleanup only. `required`: the active template works
 	 * on the selection, so a cleanup that fails before the host has chosen the
-	 * template must not paste the raw transcript. Optional (tests).
+	 * template must not paste the raw transcript. `copy` (VERBA-98) runs next to
+	 * the transcription, only when `needsCopy`. Optional (tests).
 	 */
-	selection?: { capture(pid?: number): Promise<SelectionCapture>; required(): boolean };
+	selection?: SelectionPort;
 	/** Wait for hints, project glossary and selection after the recording stopped (default {@link DEFAULT_CONTEXT_HINTS_WAIT_MS}). */
 	contextHintsWaitMs?: number;
+	/** Wait for the selection copied by ⌘C (default {@link DEFAULT_SELECTION_COPY_WAIT_MS}). */
+	selectionCopyWaitMs?: number;
 	/**
 	 * API cost tracking (VERBA-51). `init` runs after `store.init()` (the
 	 * tracker reads the loaded store). The `track*` calls are synchronous and
@@ -295,6 +298,12 @@ const DEFAULT_HISTORY_TIMEOUT_MS = 2000;
  * They are collected during the recording; a slow collection is dropped.
  */
 export const DEFAULT_CONTEXT_HINTS_WAIT_MS = 300;
+
+/**
+ * Default wait for the selection copied by ⌘C (VERBA-98), above the native
+ * bounds (modifier keys 1.5 s, saving the clipboard 1 s, the copy 1.6 s).
+ */
+const DEFAULT_SELECTION_COPY_WAIT_MS = 5000;
 
 /**
  * Default cleanup timeout. The Claude cleanup call is normally a few seconds;
@@ -386,6 +395,7 @@ export class DictationController {
 	private hudMessageTimer: (() => void) | null = null;
 	private readonly historyTimeoutMs: number;
 	private readonly contextHintsWaitMs: number;
+	private readonly selectionCopyWaitMs: number;
 	/** The running recording's context-hint collection (VERBA-68); never rejects. */
 	private contextCapture: Promise<string[]> | null = null;
 	/** The running recording's project glossary (VERBA-87); never rejects. */
@@ -406,6 +416,7 @@ export class DictationController {
 		this.keyPrepTimeoutMs = deps.keyPrepTimeoutMs ?? DEFAULT_KEY_PREP_TIMEOUT_MS;
 		this.historyTimeoutMs = deps.historyTimeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS;
 		this.contextHintsWaitMs = deps.contextHintsWaitMs ?? DEFAULT_CONTEXT_HINTS_WAIT_MS;
+		this.selectionCopyWaitMs = deps.selectionCopyWaitMs ?? DEFAULT_SELECTION_COPY_WAIT_MS;
 		this.holdThresholdMs = deps.holdThresholdMs ?? DEFAULT_ACTIVATION.holdThresholdMs;
 		this.schedule = deps.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	}
@@ -783,16 +794,20 @@ export class DictationController {
 				);
 			}
 			// Together, so the two waits don't add up.
-			const [contextHints, glossary, selection] = await Promise.all([
+			const [contextHints, glossary, reported] = await Promise.all([
 				this.takeSideCapture(contextCapture, [], 'context hints', this.contextHintsWaitMs),
 				this.takeSideCapture(glossaryCapture, null, 'project glossary', this.contextHintsWaitMs),
 				this.takeSideCapture(selectionCapture, UNREADABLE_SELECTION, 'selected text', this.contextHintsWaitMs),
 			]);
-			if (this.deps.selection) {
-				cleanupMeta.selection = selection;
-				const required = this.deps.selection.required();
-				// Until the host has chosen the template (`applySelectionRules`).
-				cleanupMeta.protectSelection = protectsBeforeTemplate(selection, required);
+			let selection = reported;
+			const selectionPort = this.deps.selection;
+			// Next to the transcription (VERBA-98), and only now: no modifier of a
+			// push-to-talk is held any more, and no key prompt is open.
+			const copying = selectionPort?.needsCopy(reported)
+				? this.startSideCapture({ capture: () => this.copySelection(selectionPort, targetCapture) }, UNREADABLE_SELECTION, 'copying the selected text')
+				: null;
+			if (selectionPort) {
+				const required = selectionPort.required();
 				// A template that needs the selection fails with this reason itself.
 				if (selection.kind === 'too-long' && !required) { this.deps.notifier.warn(t('notify.selectionTooLong')); }
 			}
@@ -808,6 +823,14 @@ export class DictationController {
 			const { text: transcript, detectedLanguage } = transcription;
 			const target = await this.takeSideCapture(targetCapture, null, 'the start target', this.historyTimeoutMs);
 			cleanupMeta.target = target;
+			if (copying) {
+				selection = await this.takeSideCapture(copying, UNREADABLE_SELECTION, 'the copied selection', this.selectionCopyWaitMs);
+			}
+			if (selectionPort) {
+				cleanupMeta.selection = selection;
+				// Until the host has chosen the template (`applySelectionRules`).
+				cleanupMeta.protectSelection = protectsBeforeTemplate(selection, selectionPort.required());
+			}
 			// Deepgram was offline, whisper stepped in (VERBA-17). Later outcomes
 			// (Secure Input, delivery failure) replace this hint.
 			if (transcription.offlineFallback) { this.pendingHudMessage = HUD_MESSAGES.offlineFallback; }
@@ -924,13 +947,15 @@ export class DictationController {
 			try {
 				// Read again only when there is whitespace to give back (VERBA-89), and
 				// in the start app: another one may be in front by now (VERBA-97).
-				const selectionPort = this.deps.selection;
 				const padded = cleanupStatus === 'cleaned' && cleanupMeta.transformsSelection
 					&& selection.kind === 'text' && selection.text !== selection.text.trim();
 				const now = padded && selectionPort && target
 					? await this.takeSideCapture(
-						this.startSideCapture({ capture: () => selectionPort.capture(target.pid) }, UNREADABLE_SELECTION, 'selected text'),
-						UNREADABLE_SELECTION, 'selected text', this.contextHintsWaitMs,
+						this.startSideCapture(
+							{ capture: () => copying ? selectionPort.copy(target.id) : selectionPort.capture(target.pid) },
+							UNREADABLE_SELECTION, 'selected text',
+						),
+						UNREADABLE_SELECTION, 'selected text', copying ? this.selectionCopyWaitMs : this.contextHintsWaitMs,
 					)
 					: UNREADABLE_SELECTION;
 				const outcome = await deliver(restoreOuterWhitespace(text, selection, now), this.intent, target, this.deps.delivery);
@@ -1151,6 +1176,11 @@ export class DictationController {
 			failed(err);
 			return null;
 		}
+	}
+
+	private async copySelection(port: SelectionPort, target: Promise<StartTarget | null> | null): Promise<SelectionCapture> {
+		const id = (await target)?.id;
+		return id === undefined ? UNREADABLE_SELECTION : port.copy(id);
 	}
 
 	/** The result of a {@link startSideCapture}, or `fallback` when it is not there within the wait. */

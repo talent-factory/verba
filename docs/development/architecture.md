@@ -166,6 +166,8 @@ Transcription on this host is a native Rust REST call rather than
 | `apps/macos/src-tauri/src/store.rs` | JSON-file key/value store backing the frontend `TauriKeyValueStore` |
 | `apps/macos/src-tauri/src/transcribe.rs` | Native Deepgram REST transcription call (Rust), replacing the SDK-based provider that cannot run in the WebView |
 | `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `paste_checked` / `paste_text_blocking`: clipboard write, synthetic ⌘V, previous-clipboard restore |
+| `apps/macos/src-tauri/src/clipboard.rs` | Saves and restores the whole clipboard (all items and types), detects VS Code's copy metadata |
+| `apps/macos/src-tauri/src/selection_copy.rs` | Opt-in ⌘C to read the selection of apps that do not report it |
 | `apps/macos/src-tauri/src/dictation_target.rs` | Start target (VERBA-97): `capture_target`, `target_in_front`, `paste_to_target` |
 | `apps/macos/src-tauri/src/audio.rs` | Native microphone capture via `cpal`, written to WAV on a dedicated capture thread |
 | `apps/macos/src-tauri/src/hud.rs` | Floating, non-activating HUD window (show/hide/position owned by Rust so it never steals focus) |

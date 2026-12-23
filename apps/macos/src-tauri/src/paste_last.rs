@@ -19,7 +19,7 @@
 //! restores the user's clipboard: the text is in the history anyway.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -51,7 +51,7 @@ pub enum PasteLastOutcome {
     VerbaFrontmost,
     /// The paste was blocked late (Secure Input came on, a menu was open and
     /// focus moved, a Verba window came to the front): nothing pasted, the
-    /// previous clipboard text restored — the text is in the history anyway.
+    /// previous clipboard restored — the text is in the history anyway.
     Blocked,
     /// The history could not be read or the paste failed.
     Failed,
@@ -68,7 +68,7 @@ pub(crate) trait PasteLastPorts {
     fn secure_input(&mut self) -> bool;
     fn verba_frontmost(&mut self) -> bool;
     /// The dictation paste; on any outcome but `Pasted` the previous
-    /// clipboard text is restored (unlike a dictation's, this text is not lost).
+    /// clipboard is restored (unlike a dictation's, this text is not lost).
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String>;
     fn notify(&mut self, body: &str);
 }
@@ -157,6 +157,15 @@ fn current_flags() -> u64 {
     unsafe { ffi::CGEventSourceFlagsState(ffi::HID_SYSTEM_STATE) }
 }
 
+pub(crate) fn modifiers_held_now() -> bool {
+    modifiers_held(current_flags())
+}
+
+/// Waits at most [`MODIFIER_RELEASE_TIMEOUT`]; `false` on timeout.
+pub(crate) fn wait_for_modifiers_released() -> bool {
+    crate::focus::wait_until(MODIFIER_RELEASE_TIMEOUT, MODIFIER_POLL, || !modifiers_held_now())
+}
+
 struct NativePasteLast<'a> {
     app: &'a AppHandle,
 }
@@ -169,14 +178,7 @@ impl PasteLastPorts for NativePasteLast<'_> {
         crate::paste::has_accessibility_permission()
     }
     fn wait_for_modifiers_released(&mut self) -> bool {
-        let deadline = Instant::now() + MODIFIER_RELEASE_TIMEOUT;
-        while modifiers_held(current_flags()) {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(MODIFIER_POLL);
-        }
-        true
+        wait_for_modifiers_released()
     }
     fn secure_input(&mut self) -> bool {
         crate::paste::secure_event_input_enabled()
@@ -185,15 +187,14 @@ impl PasteLastPorts for NativePasteLast<'_> {
         crate::focus::verba_is_frontmost()
     }
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String> {
-        let previous = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let clipboard = crate::clipboard::Pasteboard::general();
+        let previous = clipboard.save();
         let outcome = crate::paste::paste_text_blocking(text)?;
         if outcome != PasteOutcome::Pasted {
             // paste.rs leaves a fresh dictation on the clipboard when blocked;
             // this text is in the history, so the user's clipboard wins.
-            if let Some(prev) = previous {
-                if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(prev)) {
-                    eprintln!("[Verba] paste last: could not restore the clipboard: {e}");
-                }
+            if let Err(e) = clipboard.restore(&previous) {
+                eprintln!("[Verba] paste last: could not restore the clipboard: {e}");
             }
         }
         Ok(outcome)

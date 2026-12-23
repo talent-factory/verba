@@ -121,10 +121,25 @@ Then choose **Transform Selection** under **Vorlage**, select a paragraph, and d
 - **Read once, when the recording starts.** The result goes back to that window (see [Where the text goes](#where-the-text-goes)) and replaces what is selected there when it is ready, so leave the text selected; switching to another app meanwhile is fine. If you switch apps in the very moment the recording starts, so that the selected text and the target come from different apps, the selected text is not used; *Transform Selection* then pastes nothing.
 - **Your text is safe if the cleanup fails:** if Claude (or Ollama) fails, times out or cuts its answer off, Verba does not paste the spoken instruction over your selection. The transcript is shown in the Verba window instead, and the HUD says "Markierung unverändert" / "Selection unchanged". This holds for every template. *Transform Selection* also pastes nothing when Verba could not read a selection. In apps that do not report their selection, Verba cannot tell whether text is marked, so while this setting is on it shows the transcript there after a failed cleanup too.
 - **Limit:** 6,000 characters. A longer selection is not used at all (never cut), since the answer replaces the whole selection; Verba says so.
-- **Where it works:** in apps that report their selection through the Accessibility API. TextEdit is a good first test. Sublime Text reports no selection at all, and VS Code, Cursor and other Electron apps usually do not, unless their accessibility support is on; in VS Code use the Verba extension. Not in the terminals from `terminalApps`: pasting cannot replace a selection there.
+- **Where it works:** in apps that report their selection through the Accessibility API. TextEdit is a good first test. Sublime Text, VS Code, Cursor and other Electron apps usually report none; for them switch on [copying](#apps-that-do-not-report-their-selection), or use the Verba extension in VS Code. Not in the terminals from `terminalApps`: pasting cannot replace a selection there.
 - **Privacy:** the selected text goes only to the cleanup provider (Anthropic, or Ollama on your Mac), never to Deepgram, and it is neither logged nor stored. The [history](history-schema.md) keeps the transcript and the *result* as for every dictation, and a result may repeat parts of the selected text (a translation, for example). Nothing is read under Secure Input, from password fields, from a window whose title or document names a secret-looking file (`.env`, key files, `credentials`), or from a window without a readable title.
 - **Why it is off by default:** text from any app — a mail, a chat, a contract — would otherwise go to Anthropic whenever a dictation happens to start over a selection. Same rule as for the [context hints](#context-hints-identifiers-from-the-screen).
 - Continuous dictation does not use the selected text.
+
+### Apps that do not report their selection
+
+For Sublime Text, VS Code, Cursor and similar apps Verba can copy the selected text with ⌘C and then put your clipboard back. This needs a second switch, **off by default**:
+
+```json
+{ "cleanup": { "selectionContext": true, "selectionCopyFallback": true } }
+```
+
+- **Only for *Transform Selection*** (or an own template under **Vorlage** whose prompt contains `<selection>`), and only if the app reported no selection. No other dictation sends a ⌘C.
+- **When the recording stops**, once all modifier keys are released, and only while the window you started in is still in front. Stay there until the HUD shows the cleanup. A recording discarded with Esc never touches the clipboard.
+- **Nothing selected:** many editors then copy the whole line. VS Code and Cursor say so, and Verba ignores the line. In other apps Verba refuses exactly one line with its line break and tells you; select the line without its line break instead. Not recognised: several cursors without a selection, and a last line that the editor copies without a line break. Check the result there.
+- **Your clipboard comes back whole**, with images and files. If Verba cannot save all of it (over 20 MB, unreadable) or a password manager put it there, it sends no ⌘C and says so.
+- **Why a switch of its own:** the app writes the selected text to the clipboard, so clipboard managers see it, and Universal Clipboard may offer it on your other Apple devices. Verba cannot prevent that.
+- Text from VS Code's integrated terminal is not used. The rules above on privacy, protected fields, secret-looking files, terminals and the 6,000 characters apply unchanged.
 
 ### Manual test on a signed build
 
@@ -138,15 +153,19 @@ Accessibility reads need the real app and its permission, so check this on a bui
 6. Focus a password field, and open a file named `.env` in TextEdit with a line selected: the log says `selected text: withheld`.
 7. Choose *Freitext*, select a sentence and dictate a new one: it replaces the sentence.
 8. Set the key to `false`: *Transform Selection* names the setting and pastes nothing.
+9. Set both keys to `true`. In VS Code and in Sublime Text, copy an image first (⌃⇧⌘4), select a sentence and dictate "Übersetze das ins Englische", once with push-to-talk and once with `Ctrl+Alt+D`. Only the sentence is replaced, and ⌘V in Preview or Notes still pastes the image.
+10. In both, dictate without a selection: nothing is pasted. In Sublime Text also with the cursor on the last line of a file that has no line break at its end.
+11. In VS Code, select text in the integrated terminal and dictate; then with a file `.env` in front: nothing is pasted.
+12. Copy a password in your password manager, then dictate over a selection in Sublime Text: nothing is copied, the message names the clipboard.
 
-The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms`.
+The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms`; a ⌘C adds `[Verba] selected text by ⌘C: 212 chars in 140 ms`.
 
 ## Pasting the last dictation again
 
 Press **⌃ Control + ⌥ Option + V** (or pick **Letztes Diktat einfügen** in the tray menu) to paste your last dictation again into the frontmost app — the cleaned text of the newest history entry, through the same clipboard paste as a dictation (your previous clipboard content is restored afterwards).
 
 - **Nothing happens while a dictation runs** (recording, transcribing, cleaning, or a continuous dictation): the shortcut is ignored.
-- **A notice instead of a paste** when the history is switched off (`history.enabled: false`), the history is empty, Verba lacks the Accessibility permission, Secure Input is on (a password field, Terminal's *Secure Keyboard Entry*), or a Verba window (history, costs, …) is in front. The clipboard is not touched then; if the paste is blocked later (focus moved while a menu was open), your previous clipboard text is restored.
+- **A notice instead of a paste** when the history is switched off (`history.enabled: false`), the history is empty, Verba lacks the Accessibility permission, Secure Input is on (a password field, Terminal's *Secure Keyboard Entry*), or a Verba window (history, costs, …) is in front. The clipboard is not touched then; if the paste is blocked later (focus moved while a menu was open), your previous clipboard content is restored.
 - **Release the keys:** Verba waits up to 1.5 s for Control and Option to be released before it pastes, so the app never receives ⌃⌥⌘V. Keys still held after that → a notice, nothing pasted.
 - **Change or switch it off** with `shortcuts.pasteLast` in `~/.config/verba/config.json` — another classic shortcut (`"Ctrl+Shift+V"`, `"Cmd+Alt+V"`) or `null`. If the shortcut cannot be registered (already taken by another app), Verba shows a warning. See [Configuration](configuration.md).
 

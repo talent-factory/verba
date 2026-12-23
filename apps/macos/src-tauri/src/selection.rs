@@ -2,8 +2,8 @@
 //! user dictates into, read once when a dictation starts and handed to the
 //! cleanup (Claude or the local model) as `<selection>`.
 //!
-//! - Only `AXSelectedText` of the focused element. No synthetic ⌘C (it would
-//!   touch the clipboard) and no `AXManualAccessibility` (it would switch
+//! - Only `AXSelectedText` of the focused element. No synthetic ⌘C here (that
+//!   is `selection_copy.rs`, with an opt-in of its own) and no `AXManualAccessibility` (it would switch
 //!   VS Code into screen-reader mode), so apps that do not expose their
 //!   selection give nothing.
 //! - Not from terminals: ⌘V cannot replace a selection there, and it often
@@ -32,6 +32,11 @@ pub enum Selection {
     /// Nothing selected, or the app does not expose its selection.
     None,
     TooLong,
+    /// By ⌘C only: one line with its line break, which editors also copy when
+    /// nothing is selected.
+    WholeLine,
+    /// By ⌘C only: the clipboard holds something that could not be put back.
+    ClipboardInUse,
     /// Secure Input, a secure text field or a secret-looking file.
     Withheld,
     /// Nothing could be read, so text may be marked; the reason is for the log.
@@ -45,15 +50,40 @@ pub enum Selection {
     NoPermission,
 }
 
+impl Selection {
+    /// The length only: the text is the user's.
+    pub(crate) fn for_log(&self) -> String {
+        match self {
+            Self::Text { text, .. } => format!("{} chars", text.chars().count()),
+            Self::None => "none".into(),
+            Self::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
+            Self::WholeLine => "one whole line, not used".into(),
+            Self::ClipboardInUse => "skipped (the clipboard could not be put back)".into(),
+            Self::Withheld => "withheld (secure input or secret-looking file)".into(),
+            Self::Unreadable { why } => format!("unreadable ({why})"),
+            Self::Terminal => "skipped (terminal)".into(),
+            Self::NoPermission => "skipped (no Accessibility permission)".into(),
+        }
+    }
+}
+
+pub(crate) fn from_text(text: String, pid: i32) -> Selection {
+    if text.trim().is_empty() {
+        Selection::None
+    } else if text.chars().count() > MAX_SELECTION_CHARS {
+        Selection::TooLong
+    } else {
+        Selection::Text { text, pid }
+    }
+}
+
 fn from_ax(read: SelectedText, pid: i32) -> Selection {
     match read {
         SelectedText::Withheld(Withheld::Secure | Withheld::SecretFile) => Selection::Withheld,
         SelectedText::Withheld(Withheld::Unlabeled) => Selection::Unreadable { why: "role or window title unreadable" },
         // An app without a selection to report (Electron) looks like a timeout.
         SelectedText::Unavailable => Selection::Unreadable { why: "the app reports no selection" },
-        SelectedText::Text(text) if text.trim().is_empty() => Selection::None,
-        SelectedText::Text(text) if text.chars().count() > MAX_SELECTION_CHARS => Selection::TooLong,
-        SelectedText::Text(text) => Selection::Text { text, pid },
+        SelectedText::Text(text) => from_text(text, pid),
     }
 }
 
@@ -73,7 +103,7 @@ fn read_guarded(pid: i32, secure_input: impl Fn() -> bool, read: impl FnOnce() -
 /// Why nothing is read at all, before any Accessibility call. `front` is the
 /// frontmost app's pid and bundle ID; `None` if there is none or it has no
 /// bundle ID (a program started from a terminal), where text may be marked.
-fn skipped(trusted: bool, front: Option<(i32, &str)>, own_pid: i32, terminal_apps: &[String]) -> Option<Selection> {
+pub(crate) fn skipped(trusted: bool, front: Option<(i32, &str)>, own_pid: i32, terminal_apps: &[String]) -> Option<Selection> {
     match front {
         _ if !trusted => Some(Selection::NoPermission),
         None => Some(Selection::Unreadable { why: "no frontmost app with a bundle ID" }),
@@ -106,17 +136,7 @@ pub async fn selected_text(terminal_apps: Vec<String>, pid: Option<i32>) -> Sele
         eprintln!("[Verba] selected text task panicked: {err}");
         Selection::Unreadable { why: "task panicked" }
     });
-    let outcome = match &selection {
-        // The length only: the text is the user's.
-        Selection::Text { text, .. } => format!("{} chars", text.chars().count()),
-        Selection::None => "none".into(),
-        Selection::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
-        Selection::Withheld => "withheld (secure input or secret-looking file)".into(),
-        Selection::Unreadable { why } => format!("unreadable ({why})"),
-        Selection::Terminal => "skipped (terminal)".into(),
-        Selection::NoPermission => "skipped (no Accessibility permission)".into(),
-    };
-    eprintln!("[Verba] selected text: {outcome} in {} ms", started.elapsed().as_millis());
+    eprintln!("[Verba] selected text: {} in {} ms", selection.for_log(), started.elapsed().as_millis());
     selection
 }
 
@@ -194,6 +214,8 @@ mod tests {
         assert_eq!(json(Selection::Text { text: "a".into(), pid: PID }), r#"{"kind":"text","text":"a","pid":7}"#);
         assert_eq!(json(Selection::None), r#"{"kind":"none"}"#);
         assert_eq!(json(Selection::TooLong), r#"{"kind":"too-long"}"#);
+        assert_eq!(json(Selection::WholeLine), r#"{"kind":"whole-line"}"#);
+        assert_eq!(json(Selection::ClipboardInUse), r#"{"kind":"clipboard-in-use"}"#);
         assert_eq!(json(Selection::Withheld), r#"{"kind":"withheld"}"#);
         assert_eq!(json(Selection::Unreadable { why: "x" }), r#"{"kind":"unreadable"}"#);
         assert_eq!(json(Selection::Terminal), r#"{"kind":"terminal"}"#);

@@ -710,13 +710,15 @@ pub(crate) mod ax {
         el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))).ok()
     }
 
-    /// The app did not answer in time, unlike an attribute it does not have.
-    fn timed_out(el: &AXUIElement, name: &'static str) -> bool {
-        const CANNOT_COMPLETE: i32 = -25204; // kAXErrorCannotComplete
-        matches!(
-            el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string(name))),
-            Err(CANNOT_COMPLETE)
-        )
+    /// The subrole, read once: `Ok(None)` = the element has none, `Err` = it
+    /// could not be read (a timeout, say), so it may be the secure one.
+    fn subrole(el: &AXUIElement) -> Result<Option<String>, ()> {
+        const NO_SUBROLE: [i32; 2] = [-25205, -25212]; // kAXErrorAttributeUnsupported, kAXErrorNoValue
+        match el.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string("AXSubrole"))) {
+            Ok(value) => value.downcast::<CFString>().map(|s| Some(s.to_string())).ok_or(()),
+            Err(code) if NO_SUBROLE.contains(&code) => Ok(None),
+            Err(_) => Err(()),
+        }
     }
 
     fn string(el: &AXUIElement, name: &'static str) -> Option<String> {
@@ -808,10 +810,12 @@ pub(crate) mod ax {
             return SelectedText::Unavailable;
         };
         bounded(&focused);
-        // A subrole that timed out may be the secure one: treat the role as unread.
-        let role = string(&focused, "AXRole").filter(|_| !timed_out(&focused, "AXSubrole"));
+        // Each read once and decided from that; an unreadable subrole counts as an unread role.
+        let subrole = subrole(&focused);
+        let role = string(&focused, "AXRole").filter(|_| subrole.is_ok());
+        let secure = [role.as_deref(), subrole.as_ref().ok().and_then(|s| s.as_deref())].contains(&Some("AXSecureTextField"));
         let (title, document) = labels(focused_window(&app).as_ref());
-        if let Some(why) = withheld_selection(is_secure(&focused), role.as_deref(), title.as_deref(), document.as_deref()) {
+        if let Some(why) = withheld_selection(secure, role.as_deref(), title.as_deref(), document.as_deref()) {
             return SelectedText::Withheld(why);
         }
         string(&focused, "AXSelectedText").map_or(SelectedText::Unavailable, SelectedText::Text)

@@ -131,12 +131,13 @@ suite('selectionContext: template rules', () => {
 		assert.deepStrictEqual(withSelectionRules({ detectedLanguage: 'de' }, TRANSFORM, undefined), { detectedLanguage: 'de' });
 	});
 
-	test('a transformed selection keeps its outer whitespace', () => {
+	test('outer whitespace comes back only while the same text is still marked', () => {
 		const marked: SelectionCapture = { kind: 'text', text: '\t Ein Satz.\n' };
-		assert.strictEqual(restoreOuterWhitespace('A sentence.', TRANSFORM, marked), '\t A sentence.\n');
-		assert.strictEqual(restoreOuterWhitespace('  A sentence.\n\n', TRANSFORM, marked), '  A sentence.\n\n', 'the model kept its own');
-		assert.strictEqual(restoreOuterWhitespace('/** x */', template('JavaDoc'), marked), '/** x */');
-		assert.strictEqual(restoreOuterWhitespace('Text', TRANSFORM, undefined), 'Text');
+		assert.strictEqual(restoreOuterWhitespace('A sentence.', marked, marked), '\t A sentence.\n');
+		assert.strictEqual(restoreOuterWhitespace('  A sentence.\n\n', marked, marked), '  A sentence.\n\n', 'the model kept its own');
+		for (const now of [SELECTED, { kind: 'terminal' }, { kind: 'none' }, { kind: 'unreadable' }] as SelectionCapture[]) {
+			assert.strictEqual(restoreOuterWhitespace('A sentence.', marked, now), 'A sentence.', now.kind);
+		}
 	});
 
 	test('Transform Selection wins over mail and file type, but not in an agent pane', () => {
@@ -216,6 +217,17 @@ suite('selectionContext: DictationController', () => {
 			await dictate(controller);
 			assert.strictEqual('selectedText' in deps.cleanup.process.firstCall.args[1], false);
 			assert.deepStrictEqual(deps.delivery.paste.args, [['cleaned text']]);
+		}
+	});
+
+	test('a marked line break is pasted back, but never into a terminal the user switched to', async () => {
+		const marked: SelectionCapture = { kind: 'text', text: 'Ein Satz.\n' };
+		for (const [now, pasted] of [[marked, 'A sentence.\n'], [{ kind: 'terminal' }, 'A sentence.']] as Array<[SelectionCapture, string]>) {
+			const capture = sinon.stub().resolves(now);
+			capture.onFirstCall().resolves(marked);
+			const run = make(capture, { cleanup: cleanupWith(TRANSFORM, async () => 'A sentence.') });
+			await dictate(run.controller);
+			assert.deepStrictEqual(run.deps.delivery.paste.args, [[pasted]]);
 		}
 	});
 

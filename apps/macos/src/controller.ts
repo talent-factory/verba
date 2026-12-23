@@ -4,7 +4,7 @@ import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { t } from './i18n';
-import { protectsBeforeTemplate, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
+import { protectsBeforeTemplate, restoreOuterWhitespace, UNREADABLE_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -904,7 +904,13 @@ export class DictationController {
 			}
 
 			try {
-				const outcome = await deliver(text, this.intent, this.deps.delivery);
+				// Read again only when there is whitespace to give back (VERBA-89).
+				const padded = cleanupStatus === 'cleaned' && cleanupMeta.transformsSelection
+					&& selection.kind === 'text' && selection.text !== selection.text.trim();
+				const now = padded
+					? await this.takeSideCapture(this.startSideCapture(this.deps.selection, UNREADABLE_SELECTION, 'selected text'), UNREADABLE_SELECTION, 'selected text')
+					: UNREADABLE_SELECTION;
+				const outcome = await deliver(restoreOuterWhitespace(text, selection, now), this.intent, this.deps.delivery);
 				// Secure Input often means a password field: never keep that text.
 				if (outcome !== 'secure-input') {
 					recordAs(

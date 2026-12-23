@@ -51,6 +51,8 @@ export interface SelectionMeta {
 	selection?: SelectionCapture;
 	/** A failed cleanup must not deliver the raw transcript: it would replace the selection. */
 	protectSelection?: boolean;
+	/** The template transforms the selection: see {@link restoreOuterWhitespace}. */
+	transformsSelection?: boolean;
 }
 
 /**
@@ -82,6 +84,7 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 	if (!selection) { return; }
 	const needed = needsSelection(template);
 	meta.protectSelection = protects(selection, needed);
+	if (needed && selection.kind === 'text') { meta.transformsSelection = true; }
 	if (!needed || selection.kind === 'text') { return; }
 	const reason = {
 		none: 'error.selectionNone',
@@ -114,10 +117,12 @@ export function withSelectionRules(
 
 /**
  * Gives a transformed selection its outer whitespace back: models drop it, and
- * without a marked line break the next paragraph would join the result.
+ * without a marked line break the next paragraph would join the result. Only
+ * when `now`, read right before the delivery, is still the same text: a line
+ * break pasted into a terminal could run a command.
  */
-export function restoreOuterWhitespace(answer: string, template: Pick<Template, 'prompt'>, selection: SelectionCapture | undefined): string {
-	if (selection?.kind !== 'text' || !needsSelection(template)) { return answer; }
+export function restoreOuterWhitespace(answer: string, selection: SelectionCapture, now: SelectionCapture): string {
+	if (selection.kind !== 'text' || now.kind !== 'text' || now.text !== selection.text) { return answer; }
 	const lead = /^\s/.test(answer) ? '' : /^\s*/.exec(selection.text)![0];
 	const trail = /\s$/.test(answer) ? '' : /\s*$/.exec(selection.text)![0];
 	return lead + answer + trail;

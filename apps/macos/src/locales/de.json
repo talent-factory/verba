@@ -49,6 +49,7 @@
   "notify.cleanupTimeout": "Verba: Bereinigung nach {ms} ms abgebrochen — Claude ist eventuell nicht erreichbar; Rohtranskript wird verwendet.",
   "notify.cleanupTimeoutLocal": "Verba: Lokale Bereinigung nach {ms} ms abgebrochen — Ollama antwortet zu langsam (Modell wird evtl. noch geladen); Rohtranskript wird verwendet.",
   "notify.localCleanupNotReady": "Verba: Lokale Bereinigung nicht bereit — {error}",
+  "notify.glossaryTruncated": "Verba: Deepgram hat nur die ersten {sent} von {total} Glossar-Begriffen erhalten (Keyterm-Limit). Die wichtigsten nach vorne stellen oder mit \"important\": true markieren.",
   "notify.focusNotReturned": "Verba: Der Fokus liess sich nach der Key-Abfrage nicht an deine App zurückgeben — das Transkript steht im Verba-Fenster; kopiere es von dort.",
   "notify.secureInput": "Verba: Das Terminal hat das Einfügen blockiert (Secure Input) — das Transkript liegt in der Zwischenablage, ⌘V drücken.",
   "notify.focusChanged": "Verba: Der Fokus hat gewechselt, während das Menü offen war — das Transkript liegt in der Zwischenablage, ⌘V drücken.",

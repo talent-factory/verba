@@ -10,6 +10,7 @@ export * from './adapters';
 export * from './pipeline';
 export * from './cleanupService';
 export * from './localCleanup';
+export * from './keytermTruncation';
 export * from './transcription';
 export * from './deepgramProvider';
 export * from './config';

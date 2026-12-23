@@ -287,3 +287,31 @@ suite('McpCleanupService with ReadOnlySecretStore', () => {
 		assert.match(r.warnings.join(), /VERBA_ANTHROPIC_API_KEY/);
 	});
 });
+
+suite('transcribeAudio: keyterm truncation (VERBA-84)', () => {
+	const truncated = (): Transcriber => ({
+		...transcriber(),
+		async transcribe() { return { text: 'roh', detectedLanguage: 'de', keytermTruncation: { sent: 32, total: 204 } }; },
+	});
+	const NOTICE = /only the first 32 of 204 glossary terms.*other 172.*verba_get_glossary/;
+
+	test('every way to return a transcript carries the warning', async () => {
+		const base = () => ({ config: cfg(), glossary: ['Verba'], transcriber: truncated(), cleanup: cleanup() });
+		const results = [
+			await transcribeAudio({ file: '/a.wav' }, base()),
+			await transcribeAudio({ file: '/a.wav', cleanup: false }, base()),
+			await transcribeAudio({ file: '/a.wav' }, { ...base(), config: cfg({ cleanup: { provider: 'nope' } }) }),
+			await transcribeAudio({ file: '/a.wav' }, { ...base(), prepareKeys: async () => new Set(['deepgram'] as const) }),
+			await transcribeAudio({ file: '/a.wav' }, { ...base(), cleanup: cleanup(async () => { throw new Error('boom'); }) }),
+		];
+		assert.deepStrictEqual(results.map((r) => r.warnings.length), [1, 1, 2, 2, 2]);
+		for (const r of results) {
+			assert.match(r.warnings[0], NOTICE);
+		}
+	});
+
+	test('no warning when every term was sent', async () => {
+		const r = await transcribeAudio({ file: '/a.wav' }, { config: cfg(), glossary: ['Verba'], transcriber: transcriber(), cleanup: cleanup() });
+		assert.deepStrictEqual(r.warnings, []);
+	});
+});

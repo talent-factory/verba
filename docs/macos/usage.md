@@ -7,13 +7,23 @@ Verba runs as a **menu-bar accessory app** — it has no Dock icon and no visibl
 1. Press **`Ctrl+Alt+D`** anywhere on the system to start recording (this is the default hotkey; it isn't yet user-configurable).
 2. Speak. The HUD near the bottom of the screen shows "Recording…".
 3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using the template for the target app (see [Automatic template choice](#automatic-template-choice)).
-4. The cleaned text is pasted automatically into the app that is frontmost when the text is ready — normally the app you were in when you stopped recording (via clipboard + synthetic ⌘V — see [Permissions](permissions.md)). If Verba has to ask for an API key mid-dictation, it hands focus back to the app that was frontmost when you stopped recording before pasting; if that fails, the transcript is shown in Verba's window instead.
+4. The cleaned text is pasted into the window you were in when you **started** recording, whatever is in front by then (via clipboard + synthetic ⌘V — see [Permissions](permissions.md) and [Where the text goes](#where-the-text-goes)). If Verba has to ask for an API key mid-dictation, it hands focus back to the app that was frontmost when you stopped recording before pasting; if that fails, the transcript is shown in Verba's window instead.
 
 A hotkey press while idle starts recording; a press while recording stops and processes it; presses while transcribing or processing are ignored so a stray double-press can't interrupt a run already in flight.
 
 A successful dictation shows no macOS notification banner: the HUD is the feedback. Banners appear only when you have to do something, e.g. a blocked paste (press ⌘V), a missing Enter, skipped cleanup or an error.
 
 If Verba can't paste (e.g. Accessibility permission not yet granted, or the paste itself fails), the transcript is shown in Verba's window instead so you never lose it.
+
+### Where the text goes
+
+The target is fixed when the recording starts: the app, its focused window and, in herdr, the agent pane. You can switch to something else while you speak or while the text is being prepared.
+
+- **Still in front:** the text is pasted as usual.
+- **Another app or window in front:** Verba brings the start window to the front, pastes, and brings your current app back. This interrupts you for a moment; keys you press in it go to the start window.
+- **herdr agent pane:** the text goes straight into the pane, without switching apps or panes.
+- **Clipboard instead:** if the start window is closed or doesn't come to the front, or Verba itself was in front at the start, nothing is pasted. The text stays on the clipboard, with a notice, and is in the history. With Secure Input on it also stays on the clipboard, but without a history entry.
+- **Limits:** Verba knows the window, not the tab, text field or cursor position in it. If you switch the browser tab or click elsewhere in the same window, the text goes there. If an app doesn't report its window, only the app counts.
 
 ## Push-to-Talk and Toggle (right ⌘ / right ⌥)
 
@@ -29,14 +39,14 @@ Besides `Ctrl+Alt+D`, the **right Command** key (insert) and the **right Option*
 - **Only a clean tap toggles.** A press counts as a tap only if no other key, modifier, mouse button, drag or scroll is involved while it is down — so right-⌘ + C, right-⌘ + Tab, a ⌘-click or ⌘-scroll zoom never start or stop a recording, and neither does the right ⌥ you press as part of `Ctrl+Alt+D`. A tap is recognised on release, and only if the press began while Verba was idle (not while it was still transcribing or processing). Trackpad gestures such as pinch-zoom are not seen by Verba and do not count as a shortcut. Such a shortcut also never starts a push-to-talk recording, even if the key is held past the threshold before the other key is pressed; once a push-to-talk recording runs, a shortcut doesn't end it — releasing the key does.
 - **`Ctrl+Alt+D` works in every mode** and stops any recording. A recording started with it can also be stopped with a clean tap.
 - **Esc discards the running recording** in every mode (held, toggled or started with `Ctrl+Alt+D`): nothing is transcribed, cleaned, pasted or stored, and the HUD shows "Aufnahme verworfen". It has no effect while idle or once the recording has stopped (transcribing/processing). Verba only *listens* to the keyboard, so the Esc also reaches the app in front, which may close a dialog or leave a mode there.
-- **Switching apps while recording:** the text goes to the app that is in front when you **stop** the recording (as with push-to-talk and the hotkey). Switch apps with right-⌘ + Tab freely — that chord doesn't stop a toggle recording.
+- **Switching apps while recording:** the text still goes where you **started** (see [Where the text goes](#where-the-text-goes)). Switch apps with right-⌘ + Tab freely — that chord doesn't stop a toggle recording.
 - **Secure Input** (password fields, Terminal's *Secure Keyboard Entry*): macOS then hides keystrokes from Verba, so a chord can't be told from a tap. A tap therefore neither *starts* nor *stops* a toggle recording if Secure Input was on at any point while the key was down (otherwise right-⌘ + V in a password field or a terminal with Secure Keyboard Entry would end it); Esc may not reach Verba there — use `Ctrl+Alt+D` to stop instead, or tap once Secure Input is off. Push-to-talk holds work as usual.
 
 ## The Tray Menu
 
 Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Control + ⌥ Option + M**, which opens the same menu from the keyboard. Use the arrow keys and Return to pick an entry, Esc to close it.
 
-- **While recording** the menu opens as well; the recording keeps running. Esc that closes the menu — opened with the shortcut or by clicking the icon — only closes it and does not discard the recording (to discard it, press Esc again once the menu is closed). Text of a recording that finishes while the menu is open — opened with the shortcut or by clicking the icon — is pasted once you close it (Verba waits up to 60 seconds) — unless another window is in front then (e.g. one a menu entry opened): the text stays on the clipboard, press ⌘V.
+- **While recording** the menu opens as well; the recording keeps running. Esc that closes the menu — opened with the shortcut or by clicking the icon — only closes it and does not discard the recording (to discard it, press Esc again once the menu is closed). Text of a recording that finishes while the menu is open — opened with the shortcut or by clicking the icon — is pasted once you close it. If the menu stays open for more than 60 seconds, the text stays on the clipboard, press ⌘V.
 - **Push-to-talk first:** if you hold right ⌘ / right ⌥ *alone* longer than the push-to-talk threshold (`activation.holdThresholdMs`, 200 ms) and then press the shortcut, a push-to-talk recording may already run — the menu stays closed (its paste would otherwise land in the menu). Not in `toggle` mode, which never records on a hold.
 - **Pressing the shortcut again while the menu is open** (also one opened by clicking) does not open it a second time.
 - **If the shortcut cannot be registered** (for example because it is already taken), Verba shows a warning and the shortcut stays inactive; pick another one.
@@ -90,7 +100,7 @@ Verba picks the template by where you dictate; the one you chose under **Vorlage
 | Everything else, or the template is not in your `templates` | the one chosen under **Vorlage** |
 
 - **You see the choice:** while recording, the HUD names the template ("Aufnahme · E-Mail", or "E-Mail · Tippen stoppt" for a recording that runs on its own; long names are cut), and the tray tooltip shows the full name until the dictation is done. The checkmark under **Vorlage** stays on your own choice.
-- **Switching apps while recording:** the template is chosen again when the transcript is cleaned up, for the app in front then — the one the text goes to. The tray tooltip and the history show that final choice.
+- **Switching apps while recording** changes nothing: the template belongs to the window you started in, like the text.
 - **File type:** Verba reads only the title and document path of the editor window, keeps only the file extension, and neither stores, logs nor sends the title. Under Secure Input the editor window is not read. An editor's built-in terminal or chat panel still counts as the open file. For another editor, add its bundle ID to `editorApps`.
 - **Continuous dictation** only uses the agent rule: *E-Mail* or *JavaDoc* would wrap every single sentence.
 - **Switch it off** with `"autoSelectTemplate": false` in `config.json`; then the template under **Vorlage** always applies, also in agent panes.
@@ -166,7 +176,7 @@ For longer dictations Verba can keep listening and insert each sentence as you g
 - **Start and stop** with `Ctrl+Alt+Shift+D` or the tray entry **Durchgehendes Diktat starten (⌃⌥⇧D)** / **Start Continuous Dictation**. The HUD shows "Durchgehend · ⌃⌥⇧D beendet" while the session runs.
 - **Live preview:** while you speak, the HUD shows the utterance as Deepgram hears it so far — the last words that fit, behind "…", updated up to four times a second. Once the utterance has been cleaned up and inserted, the HUD returns to "Durchgehend · ⌃⌥⇧D beendet" (or already shows the next utterance). The preview is not shown while Secure Input is on (e.g. a password field), never covers a HUD message, and Esc or stop take it down. The preview is the raw transcript; what is inserted is the cleaned-up text. Switch it off with `"continuous": { "livePreview": false }` in `config.json`.
 - **Segmentation:** the microphone is streamed to Deepgram's live API (Nova-3); after a pause of about 1.5 s Deepgram ends the utterance. Each utterance is cleaned up with the active template (same template choice, glossary and expansions as a single dictation) and inserted, one after another, separated by a space. If the cleanup fails or takes longer than 30 s, the raw text is inserted.
-- **Target app:** the app in front when the session starts. If another app (or a Verba window) is in front when an utterance is ready, Verba does not paste it: the text goes to the clipboard (all utterances held back since the last insert, joined) and the HUD shows "In der Zwischenablage – andere App vorne". Pasting resumes once the target app is in front again.
+- **Target:** the app and window in front when the session starts. If anything else is in front when an utterance is ready, Verba does not switch as it does for a single dictation: the text goes to the clipboard (all utterances held back since the last insert, joined) and the HUD shows "In der Zwischenablage – Ziel nicht vorne". Pasting resumes once the target window is in front again.
 - **Esc** ends the session and drops only the utterance still being spoken; utterances already finished are still inserted. Stopping with `Ctrl+Alt+Shift+D` inserts everything said up to then.
 - While a session runs, push-to-talk and `Ctrl+Alt+D` are ignored (the session owns the microphone), and a session does not start while a single dictation is recording or being processed.
 - **Deepgram only:** continuous dictation needs a network connection. With *Lokal – whisper.cpp* as provider it does not start (whisper.cpp cannot stream). If the connection breaks mid-session, the session ends with a message; text already inserted stays, and what Deepgram had already recognized is still inserted. There is no switch to local transcription. The same happens when the microphone goes away mid-session (unplugged, AirPods disconnected): the session ends with a message instead of looking alive while nothing is transcribed.

@@ -11,7 +11,7 @@ Microphone → Record → Transcribe → Post-Process → Insert / Paste
 1. **Record** — audio is captured from the microphone while you speak.
 2. **Transcribe** — the recording is converted to raw text, by default via the **Deepgram Nova-3** cloud API, or via **whisper.cpp** locally and offline.
 3. **Post-process** — the raw transcript is cleaned up and shaped by **Claude**, using your active [template](templates.md), your [glossary and expansions](glossary.md), and shared instructions for [voice commands and course correction](voice-commands.md).
-4. **Insert / paste** — the finished text lands wherever you were about to type: the editor, the terminal, or the frontmost app on macOS.
+4. **Insert / paste** — the finished text lands where you started the recording: in the editor, the terminal, or the app window on macOS, even if you have switched elsewhere since.
 
 ## One shared core, two surfaces
 
@@ -24,7 +24,7 @@ What *does* differ between the two surfaces is narrow and mechanical — capture
 | Record | — | `ffmpeg` child process (WAV file, or raw PCM for continuous mode) | `cpal` audio capture in the Rust/Tauri backend |
 | Transcribe | `deepgramProvider.ts` — Deepgram Nova-3 request, glossary keyterm truncation | Also offers local `whisper.cpp` as an [offline alternative](../vscode/offline.md) | Deepgram only |
 | Post-process | `cleanupService.ts` — Claude call, course correction, voice commands, glossary/expansion instructions, active [template](templates.md) | API key read from `vscode.SecretStorage` | API key read from the macOS Keychain |
-| Insert / paste | — | Insert at cursor, into a selection, or into the integrated terminal | Paste into whichever app is currently frontmost |
+| Insert / paste | — | Insert at the cursor, into a selection, or into the integrated terminal, as they were when recording started | Paste into the window that was in front when recording started |
 
 The pipeline itself — feed the output of one stage into the next — is modeled by `DictationPipeline` / `ProcessingStage` in `packages/core/src/pipeline.ts`: a small pipes-and-filters orchestrator that both hosts instantiate, plugging their own recording and insertion adapters in at the two ends while the middle stays shared.
 

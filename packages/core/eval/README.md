@@ -5,7 +5,7 @@
 
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 35 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 40 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -55,6 +55,15 @@ Full run with them: `qwen3:4b-instruct` 31/35 (the same four failures), Claude
 34/35 (`tpl-commit`, length ratio 1.62 over the limit of 1.6; no glossary, so
 its prompt is unchanged). No case holds an instruction-like term, so the result
 shows that terms did not regress, not how well the delimiting protects.
+
+VERBA-94 (2026-12-23): the prompt lists the expansions as a JSON array marked as
+data. Five new expansion cases (40 in all): a whole sentence, quotes, a
+backslash, a multi-line signature, and abbreviations nobody dictated. Before the
+change (35 cases, two runs): Claude 34/35 and 35/35 (`mixed-freitext-tagged-de`
+flips between runs), `qwen3:4b-instruct` 31/35; of the expansion cases both
+failed only `en-expansion-quotes`, because quotes were turned into single
+quotes. After: Claude 40/40 (two runs), `qwen3:4b-instruct` 36/40 (the same four
+failures as before). No case holds an instruction-like expansion.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

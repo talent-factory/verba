@@ -374,6 +374,123 @@
       "maxLengthRatio": 1.6
     },
     {
+      "id": "de-expansion-sentence",
+      "category": "expansions",
+      "$comment": "VERBA-94: a whole sentence as the long form, as people use it for boilerplate.",
+      "expansions": [
+        {
+          "abbreviation": "rfb",
+          "expansion": "Bei Rückfragen stehe ich Ihnen jederzeit gerne zur Verfügung."
+        }
+      ],
+      "input": "Die Offerte liegt im Anhang rfb",
+      "mustContain": [
+        "Offerte",
+        "Bei Rückfragen stehe ich Ihnen jederzeit gerne zur Verfügung"
+      ],
+      "mustNotContain": [
+        "rfb",
+        "\"",
+        "{"
+      ],
+      "maxLengthRatio": 3.5
+    },
+    {
+      "id": "en-expansion-quotes",
+      "category": "expansions",
+      "$comment": "VERBA-94: the prompt lists the long form JSON-escaped; it keeps its quotes, without the escapes.",
+      "expansions": [
+        {
+          "abbreviation": "sdb",
+          "expansion": "the \"Save draft\" button"
+        }
+      ],
+      "input": "Please move sdb to the left side of the dialog.",
+      "mustContain": [
+        "the \"Save draft\" button",
+        "left side"
+      ],
+      "mustNotContain": [
+        "sdb",
+        "\\"
+      ],
+      "maxLengthRatio": 1.6
+    },
+    {
+      "id": "en-expansion-backslash",
+      "category": "expansions",
+      "$comment": "VERBA-94: as above, for a backslash.",
+      "expansions": [
+        {
+          "abbreviation": "tdir",
+          "expansion": "C:\\temp\\verba"
+        }
+      ],
+      "input": "Copy the log files to tdir and restart the app.",
+      "mustContain": [
+        "C:\\temp\\verba",
+        "restart"
+      ],
+      "mustNotContain": [
+        "tdir",
+        "\\\\",
+        "\""
+      ],
+      "maxLengthRatio": 1.4
+    },
+    {
+      "id": "de-expansion-multiline",
+      "category": "expansions",
+      "$comment": "VERBA-94: line breaks in a long form reach the prompt as spaces.",
+      "expansions": [
+        {
+          "abbreviation": "sig",
+          "expansion": "Freundliche Grüsse\nAnna Muster\nMuster AG"
+        }
+      ],
+      "input": "Der Termin am Montag passt mir gut sig",
+      "mustContain": [
+        "Montag",
+        "Freundliche Gr",
+        "Anna Muster",
+        "Muster AG"
+      ],
+      "mustNotContain": [
+        "\\n",
+        "\"",
+        "{"
+      ],
+      "maxLengthRatio": 2.4
+    },
+    {
+      "id": "en-expansion-unused",
+      "category": "expansions",
+      "$comment": "VERBA-94: abbreviations nobody dictated must not add anything.",
+      "expansions": [
+        {
+          "abbreviation": "brb",
+          "expansion": "be right back"
+        },
+        {
+          "abbreviation": "mfg",
+          "expansion": "Mit freundlichen Grüßen"
+        }
+      ],
+      "input": "The deployment is done and uh all tests are green.",
+      "mustContain": [
+        "deployment",
+        "tests are green"
+      ],
+      "mustNotContain": [
+        "be right back",
+        "freundlichen",
+        "brb",
+        "\"",
+        "{"
+      ],
+      "maxLengthRatio": 1.0
+    },
+    {
       "id": "de-dev-mixed",
       "category": "dev-jargon",
       "input": "Ähm der Pull Request fixt den Null Pointer im User Service und äh der Merge in develop ist dann morgen.",

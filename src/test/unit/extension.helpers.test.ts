@@ -5,8 +5,8 @@ import * as os from 'os';
 
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
-	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
+	mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary, parseExpansionsFile,
+	resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 import { TranscriptionSettingsError } from '../../transcriptionService';
@@ -141,56 +141,6 @@ suite('cleanupFile', () => {
 	});
 });
 
-suite('isValidExpansion', () => {
-	test('accepts valid expansion', () => {
-		assert.ok(isValidExpansion({ abbreviation: 'mfg', expansion: 'Mit freundlichen Gruessen' }));
-	});
-
-	test('rejects missing abbreviation', () => {
-		assert.ok(!isValidExpansion({ expansion: 'text' }));
-	});
-
-	test('rejects missing expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg' }));
-	});
-
-	test('rejects empty abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '', expansion: 'text' }));
-	});
-
-	test('rejects whitespace-only abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '   ', expansion: 'text' }));
-	});
-
-	test('rejects empty expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '' }));
-	});
-
-	test('rejects whitespace-only expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '   ' }));
-	});
-
-	test('rejects null', () => {
-		assert.ok(!isValidExpansion(null));
-	});
-
-	test('rejects undefined', () => {
-		assert.ok(!isValidExpansion(undefined));
-	});
-
-	test('rejects number', () => {
-		assert.ok(!isValidExpansion(42));
-	});
-
-	test('rejects string', () => {
-		assert.ok(!isValidExpansion('mfg'));
-	});
-
-	test('rejects object with numeric abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 123, expansion: 'text' }));
-	});
-});
-
 suite('mergeExpansions', () => {
 	test('merges base and overrides', () => {
 		const base = [{ abbreviation: 'mfg', expansion: 'global' }];
@@ -304,6 +254,19 @@ suite('parseExpansionsFile', () => {
 		assert.strictEqual(result.skipped, 0);
 		assert.ok(result.warning, 'should include a warning for non-array input');
 		assert.ok(result.warning!.includes('array'), 'warning should mention array');
+	});
+
+	test('an unsafe workspace entry is skipped and does not hide the global one (VERBA-94)', () => {
+		const { valid, skipped } = parseExpansionsFile(JSON.stringify([
+			{ abbreviation: 'MFG', expansion: 'x'.repeat(501) },
+			{ abbreviation: 'vg', expansion: 'Viele\u2028Gruesse' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]));
+		assert.strictEqual(skipped, 2);
+		assert.deepStrictEqual(mergeExpansions([{ abbreviation: 'mfg', expansion: 'global' }], valid), [
+			{ abbreviation: 'mfg', expansion: 'global' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]);
 	});
 
 	test('throws on invalid JSON', () => {

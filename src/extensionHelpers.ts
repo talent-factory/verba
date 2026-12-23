@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { TranscriptionSettingsError } from './transcriptionService';
-import { Expansion, mergeGlossary, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
+import { Expansion, mergeGlossary, parseExpansions, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -35,15 +35,9 @@ export function cleanupFile(filePath: string): void {
 	}
 }
 
-/** Validates that a value is a well-formed Expansion with non-empty strings. */
-export function isValidExpansion(e: unknown): e is Expansion {
-	return typeof (e as any)?.abbreviation === 'string' && (e as any).abbreviation.trim() !== ''
-		&& typeof (e as any)?.expansion === 'string' && (e as any).expansion.trim() !== '';
-}
-
 /**
  * Merges two expansion lists, with overrides taking precedence over base
- * for same abbreviation (case-insensitive).
+ * for same abbreviation (case-insensitive: the user may say "MFG", "mfg" or "Mfg").
  */
 export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expansion[] {
 	const merged = new Map<string, Expansion>();
@@ -102,15 +96,15 @@ export function mergeGeneratedTerms(
 
 /**
  * Parses and validates a JSON expansions file content.
- * Returns valid expansions, skip count, and an optional warning if the format was unexpected.
+ * Returns the usable expansions (core's `toSafeExpansion`: no invisible characters, limited
+ * length; VERBA-94), skip count, and an optional warning if the format was unexpected.
  */
 export function parseExpansionsFile(content: string): { valid: Expansion[]; skipped: number; warning?: string } {
 	const parsed = JSON.parse(content);
 	if (!Array.isArray(parsed)) {
 		return { valid: [], skipped: 0, warning: 'Expansions file must be a JSON array of {abbreviation, expansion} objects' };
 	}
-	const valid = parsed.filter(isValidExpansion);
-	return { valid, skipped: parsed.length - valid.length };
+	return parseExpansions(parsed);
 }
 
 export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [

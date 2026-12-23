@@ -84,7 +84,7 @@ Microphone --> ffmpeg (WAV) --> Deepgram API    --> Claude API --> Editor/Termin
 | `costTracker.ts` | API usage cost tracking with persistence via globalState |
 | `costOverviewPanel.ts` | WebView panel for cost overview (card layout, session/total toggle) |
 | `wavDuration.ts` | WAV file duration calculation from PCM header (for Deepgram cost tracking) |
-| `glossaryGenerator.ts` | Scans workspace for project-specific glossary terms (metadata, symbols, docs) |
+| `glossaryScanHost.ts` | File access of the glossary generator for a workspace folder; scan, ranking and limit live in `@verba/core` (`glossaryGenerator.ts`, shared with `verba-mcp`) |
 | `historyManager.ts` | Dictation history with globalState persistence and full-text search |
 | `historyCommands.ts` | Quick Pick UI for browsing, searching, and acting on history entries |
 | `continuousRecorder.ts` | Deepgram WebSocket streaming, ffmpeg audio capture, EventEmitter |

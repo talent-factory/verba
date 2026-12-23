@@ -27,7 +27,8 @@ const MAX_SELECTION_CHARS: usize = 6_000;
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Selection {
-    Text { text: String },
+    /// `pid`: the app it is from, so the cleanup never uses it for another one.
+    Text { text: String, pid: i32 },
     /// Nothing selected, or the app does not expose its selection.
     None,
     TooLong,
@@ -44,7 +45,7 @@ pub enum Selection {
     NoPermission,
 }
 
-fn from_ax(read: SelectedText) -> Selection {
+fn from_ax(read: SelectedText, pid: i32) -> Selection {
     match read {
         SelectedText::Withheld(Withheld::Secure | Withheld::SecretFile) => Selection::Withheld,
         SelectedText::Withheld(Withheld::Unlabeled) => Selection::Unreadable { why: "role or window title unreadable" },
@@ -52,17 +53,17 @@ fn from_ax(read: SelectedText) -> Selection {
         SelectedText::Unavailable => Selection::Unreadable { why: "the app reports no selection" },
         SelectedText::Text(text) if text.trim().is_empty() => Selection::None,
         SelectedText::Text(text) if text.chars().count() > MAX_SELECTION_CHARS => Selection::TooLong,
-        SelectedText::Text(text) => Selection::Text { text },
+        SelectedText::Text(text) => Selection::Text { text, pid },
     }
 }
 
 /// `secure_input` is asked before and after the read: a password field may
 /// have taken the focus in between.
-fn read_guarded(secure_input: impl Fn() -> bool, read: impl FnOnce() -> SelectedText) -> Selection {
+fn read_guarded(pid: i32, secure_input: impl Fn() -> bool, read: impl FnOnce() -> SelectedText) -> Selection {
     if secure_input() {
         return Selection::Withheld;
     }
-    let selection = from_ax(read());
+    let selection = from_ax(read(), pid);
     if secure_input() {
         return Selection::Withheld;
     }
@@ -90,7 +91,7 @@ fn collect(terminal_apps: &[String], pid: Option<i32>) -> Selection {
     let front = front.as_ref().map(|(pid, app)| (*pid, app.as_str()));
     let trusted = crate::paste::has_accessibility_permission();
     skipped(trusted, front, std::process::id() as i32, terminal_apps).unwrap_or_else(|| match front {
-        Some((pid, _)) => read_guarded(crate::paste::secure_event_input_enabled, || ax::selected_text(pid)),
+        Some((pid, _)) => read_guarded(pid, crate::paste::secure_event_input_enabled, || ax::selected_text(pid)),
         None => Selection::Unreadable { why: "no frontmost app" },
     })
 }
@@ -107,7 +108,7 @@ pub async fn selected_text(terminal_apps: Vec<String>, pid: Option<i32>) -> Sele
     });
     let outcome = match &selection {
         // The length only: the text is the user's.
-        Selection::Text { text } => format!("{} chars", text.chars().count()),
+        Selection::Text { text, .. } => format!("{} chars", text.chars().count()),
         Selection::None => "none".into(),
         Selection::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
         Selection::Withheld => "withheld (secure input or secret-looking file)".into(),
@@ -124,13 +125,19 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    const PID: i32 = 7;
+
+    fn from_ax(read: SelectedText) -> Selection {
+        super::from_ax(read, PID)
+    }
+
     fn text(s: &str) -> SelectedText {
         SelectedText::Text(s.into())
     }
 
     #[test]
     fn selected_text_is_passed_on_unchanged() {
-        assert_eq!(from_ax(text("  let x = 1;\n")), Selection::Text { text: "  let x = 1;\n".into() });
+        assert_eq!(from_ax(text("  let x = 1;\n")), Selection::Text { text: "  let x = 1;\n".into(), pid: PID });
     }
 
     #[test]
@@ -144,7 +151,7 @@ mod tests {
     fn a_long_selection_is_refused_not_cut() {
         // Characters, not bytes.
         let max = "ü".repeat(MAX_SELECTION_CHARS);
-        assert_eq!(from_ax(text(&max)), Selection::Text { text: max.clone() });
+        assert_eq!(from_ax(text(&max)), Selection::Text { text: max.clone(), pid: PID });
         assert_eq!(from_ax(text(&format!("{max}ü"))), Selection::TooLong);
     }
 
@@ -170,7 +177,7 @@ mod tests {
 
     #[test]
     fn secure_input_prevents_the_read_and_drops_a_late_one() {
-        let selection = read_guarded(|| true, || panic!("must not read under Secure Input"));
+        let selection = read_guarded(PID, || true, || panic!("must not read under Secure Input"));
         assert_eq!(selection, Selection::Withheld);
 
         let asked = Cell::new(0);
@@ -178,13 +185,13 @@ mod tests {
             asked.set(asked.get() + 1);
             asked.get() > 1
         };
-        assert_eq!(read_guarded(on_after_the_read, || text("password")), Selection::Withheld);
+        assert_eq!(read_guarded(PID, on_after_the_read, || text("password")), Selection::Withheld);
     }
 
     #[test]
     fn wire_format_matches_the_frontend() {
         let json = |s: Selection| serde_json::to_string(&s).unwrap();
-        assert_eq!(json(Selection::Text { text: "a".into() }), r#"{"kind":"text","text":"a"}"#);
+        assert_eq!(json(Selection::Text { text: "a".into(), pid: PID }), r#"{"kind":"text","text":"a","pid":7}"#);
         assert_eq!(json(Selection::None), r#"{"kind":"none"}"#);
         assert_eq!(json(Selection::TooLong), r#"{"kind":"too-long"}"#);
         assert_eq!(json(Selection::Withheld), r#"{"kind":"withheld"}"#);

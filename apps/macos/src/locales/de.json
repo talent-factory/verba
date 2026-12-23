@@ -172,6 +172,7 @@
   "menu.transcriptionLanguage": "Transkriptionssprache",
   "menu.cleanupLanguage": "Cleanup-Sprache (Claude)",
   "menu.provider": "Provider",
+  "menu.providerInvalid": "Provider: ⚠ ungültig in config.json (Diktat gesperrt)",
   "menu.activation": "Aktivierung",
   "menu.template": "Vorlage",
   "menu.uiLanguage": "Sprache der Oberfläche",

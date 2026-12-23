@@ -5,14 +5,14 @@ import { buildCleanupPrompt, cleanupContextFor, DEFAULT_TEMPLATES, ObjectConfigP
 
 import { loadConfig } from '../../config/verbaConfig';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
-import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, restoreOuterWhitespace, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
+import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, restoreOuterWhitespace, selectionForTarget, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
 import { selectTemplate, templateForCleanup } from '../../templateSelection';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { createDeps, startTarget } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
 
 const never = <T>(): Promise<T> => new Promise<T>(() => {});
-const SELECTED: SelectionCapture = { kind: 'text', text: 'Der Server startet nicht.' };
+const SELECTED = { kind: 'text' as const, text: 'Der Server startet nicht.', pid: 7 } satisfies SelectionCapture;
 const template = (name: string): Template => {
 	const found = DEFAULT_TEMPLATES.find((t) => t.name === name);
 	assert.ok(found, name);
@@ -94,11 +94,35 @@ suite('selectionContext: template rules', () => {
 		const config = { templates: DEFAULT_TEMPLATES, activeTemplate: TRANSFORM, autoSelectTemplate: true };
 		const onTemplate = sinon.stub();
 		const meta: CleanupMeta = { selection: SELECTED, onTemplate };
-		assert.strictEqual(templateForCleanup(config, { class: 'generic' }, meta), TRANSFORM);
+		assert.strictEqual(templateForCleanup(config, { class: 'generic', pid: 7 }, meta), TRANSFORM);
 		assert.strictEqual(meta.templateName, 'Transform Selection');
 		assert.strictEqual(meta.protectSelection, true);
 		assert.deepStrictEqual(onTemplate.args, [['Transform Selection']]);
 		assert.throws(() => templateForCleanup(config, { class: 'generic' }, { selection: { kind: 'none' } }), /none could be read/);
+	});
+
+	test('text marked in another app never reaches the prompt for the start target', () => {
+		const config = { templates: DEFAULT_TEMPLATES, activeTemplate: template('JavaDoc'), autoSelectTemplate: true };
+		const sent = (target: Parameters<typeof templateForCleanup>[1]) => {
+			const meta: CleanupMeta = { selection: SELECTED };
+			const chosen = templateForCleanup(config, target, meta);
+			const context = withSelectionRules({ selectedText: SELECTED.text }, chosen, meta);
+			return { template: chosen.name, selectedText: context.selectedText, protected: meta.protectSelection };
+		};
+		assert.deepStrictEqual(sent({ class: 'generic', pid: 7 }), { template: 'JavaDoc', selectedText: SELECTED.text, protected: true });
+		assert.deepStrictEqual(sent({ class: 'agent', agent: 'claude', pid: 8 }), { template: 'Agent Instruction', selectedText: undefined, protected: false });
+		// Something may be marked in the new app too; an unknown app (detection failed) counts as another one.
+		for (const target of [{ class: 'generic', pid: 8 }, { class: 'generic' }] as const) {
+			assert.deepStrictEqual(sent(target), { template: 'JavaDoc', selectedText: undefined, protected: true });
+		}
+		assert.throws(() => templateForCleanup({ ...config, activeTemplate: TRANSFORM }, { class: 'generic', pid: 8 }, { selection: SELECTED }), /none could be read/);
+	});
+
+	test('only marked text depends on the app', () => {
+		for (const kind of ['none', 'too-long', 'withheld', 'unreadable', 'terminal', 'no-permission', 'off'] as const) {
+			assert.deepStrictEqual(selectionForTarget({ kind }, { class: 'agent', pid: 8 }), { kind });
+		}
+		assert.strictEqual(selectionForTarget(undefined, { class: 'generic', pid: 8 }), undefined);
 	});
 
 	test('a template that needs a selection fails without one, says why, and still protects', () => {
@@ -135,7 +159,7 @@ suite('selectionContext: template rules', () => {
 	});
 
 	test('outer whitespace comes back only while the same text is still marked', () => {
-		const marked: SelectionCapture = { kind: 'text', text: '\t Ein Satz.\n' };
+		const marked: SelectionCapture = { kind: 'text', text: '\t Ein Satz.\n', pid: 7 };
 		assert.strictEqual(restoreOuterWhitespace('A sentence.', marked, marked), '\t A sentence.\n');
 		assert.strictEqual(restoreOuterWhitespace('  A sentence.\n\n', marked, marked), '  A sentence.\n\n', 'the model kept its own');
 		for (const now of [SELECTED, { kind: 'terminal' }, { kind: 'none' }, { kind: 'unreadable' }] as SelectionCapture[]) {
@@ -175,7 +199,7 @@ suite('selectionContext: DictationController', () => {
 	/** A cleanup with `t` active, choosing the template as `wiring.ts` does, then running `answer`. */
 	const cleanupWith = (t: Template, answer: () => Promise<string>): ControllerDeps['cleanup'] => ({
 		process: async (_transcript, _context, _signal, meta?: CleanupMeta) => {
-			templateForCleanup({ templates: DEFAULT_TEMPLATES, activeTemplate: t, autoSelectTemplate: true }, { class: 'generic' }, meta);
+			templateForCleanup({ templates: DEFAULT_TEMPLATES, activeTemplate: t, autoSelectTemplate: true }, { class: 'generic', pid: 7 }, meta);
 			return answer();
 		},
 	});
@@ -224,7 +248,7 @@ suite('selectionContext: DictationController', () => {
 	});
 
 	test('a marked line break is pasted back if the start app still has the same text marked', async () => {
-		const marked: SelectionCapture = { kind: 'text', text: 'Ein Satz.\n' };
+		const marked: SelectionCapture = { kind: 'text', text: 'Ein Satz.\n', pid: 7 };
 		for (const [now, pasted] of [[marked, 'A sentence.\n'], [{ kind: 'none' }, 'A sentence.']] as Array<[SelectionCapture, string]>) {
 			const capture = sinon.stub().resolves(now);
 			capture.onFirstCall().resolves(marked);
@@ -305,7 +329,7 @@ suite('selectionContext: DictationController', () => {
 	test('after Esc or a failed start the next dictation uses its own selection', async () => {
 		const batch = (): (() => Promise<SelectionCapture>) => {
 			const texts = ['stale', 'fresh'];
-			return async () => ({ kind: 'text', text: texts.shift() ?? '' });
+			return async () => ({ kind: 'text', text: texts.shift() ?? '', pid: 7 });
 		};
 		const cancelled = make(batch());
 		await cancelled.controller.handleHotkey();

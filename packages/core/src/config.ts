@@ -464,17 +464,18 @@ function resolveActivation(provider: ConfigProvider): ActivationConfig {
  * all-or-nothing (one invalid entry → the 10 bundled defaults).
  */
 /**
- * `cleanup.provider`: `claude` only when the key is absent. Any value that is
- * present stays as written (a non-string as its JSON text, a blank string as
- * `""`), so the host refuses it with `cleanupProviderKind` instead of sending
- * the transcript of a user who meant `local` to the cloud (VERBA-15).
+ * `cleanup.provider` / `transcription.provider`: the cloud default only when
+ * the key is absent. Any value that is present stays as written (a non-string
+ * as its JSON text, a blank string as `""`), so the host refuses it instead of
+ * sending the text or audio of a user who meant `local` to the cloud
+ * (VERBA-15, VERBA-96).
  */
-function resolveCleanupProvider(rawSection: unknown, raw: unknown): string {
+function resolveProvider(rawSection: unknown, raw: unknown, cloudDefault: string): string {
 	// `"cleanup": "local"` (flat form) or `"cleanup": null`: the section is
-	// present but no object, so `cleanup.provider` reads as absent — it must
-	// not become Claude either.
+	// present but no object, so its `provider` reads as absent — it must not
+	// become the cloud default either.
 	if (rawSection !== undefined && !isPlainObject(rawSection)) { return JSON.stringify(rawSection); }
-	if (raw === undefined) { return 'claude'; }
+	if (raw === undefined) { return cloudDefault; }
 	return typeof raw === 'string' ? raw.trim() : JSON.stringify(raw);
 }
 
@@ -495,7 +496,8 @@ function isPlainObject(v: unknown): boolean {
 export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 	const rawLanguage = provider.get<unknown>('language', 'auto');
 	const rawTranscriptionLanguage = provider.get<unknown>('transcription.language', 'multi');
-	const rawProvider = provider.get<unknown>('transcription.provider', 'deepgram');
+	const rawTranscription = provider.get<unknown>('transcription', undefined);
+	const rawProvider = provider.get<unknown>('transcription.provider', undefined);
 	const rawLocalModel = provider.get<unknown>('transcription.localModel', 'base');
 	const rawCleanup = provider.get<unknown>('cleanup', undefined);
 	const rawCleanupProvider = provider.get<unknown>('cleanup.provider', undefined);
@@ -516,9 +518,9 @@ export function resolveConfig(provider: ConfigProvider): ResolvedConfig {
 	return {
 		language: nonEmptyString(rawLanguage) ? rawLanguage : 'auto',
 		transcriptionLanguage: nonEmptyString(rawTranscriptionLanguage) ? rawTranscriptionLanguage : 'multi',
-		provider: nonEmptyString(rawProvider) ? rawProvider : 'deepgram',
+		provider: resolveProvider(rawTranscription, rawProvider, 'deepgram'),
 		localModel: nonEmptyString(rawLocalModel) ? rawLocalModel : 'base',
-		cleanupProvider: resolveCleanupProvider(rawCleanup, rawCleanupProvider),
+		cleanupProvider: resolveProvider(rawCleanup, rawCleanupProvider, 'claude'),
 		cleanupLocalModel: resolveCleanupLocalModel(rawCleanupLocalModel),
 		glossary: prioritizeGlossary(glossaryEntries),
 		glossaryEntries,

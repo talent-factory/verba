@@ -172,6 +172,7 @@
   "menu.transcriptionLanguage": "Transcription Language",
   "menu.cleanupLanguage": "Cleanup Language (Claude)",
   "menu.provider": "Provider",
+  "menu.providerInvalid": "Provider: ⚠ invalid in config.json (dictation blocked)",
   "menu.activation": "Activation",
   "menu.template": "Template",
   "menu.uiLanguage": "Interface Language",

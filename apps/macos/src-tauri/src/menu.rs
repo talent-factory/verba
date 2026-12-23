@@ -175,7 +175,7 @@ const DEFAULT_CLEANUP_LOCAL_MODEL: &str = "qwen3:4b-instruct";
 /// the model is chosen in config.json). While the local cleanup is selected
 /// the title itself says it is the simplified one — the persistent hint.
 fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
-    let current = cleanup_provider_shown(&read_config_setting(CLEANUP_PROVIDER_KEY));
+    let current = provider_shown(&read_config_setting(CLEANUP_PROVIDER_KEY), "claude");
     let items = check_items_for(app, CLEANUP_PROVIDER_KEY, &current, CLEANUP_PROVIDERS)?;
     let model = read_config_value(CLEANUP_LOCAL_MODEL_KEY, DEFAULT_CLEANUP_LOCAL_MODEL);
     let sep = PredefinedMenuItem::separator(app)?;
@@ -198,13 +198,13 @@ fn cleanup_provider_submenu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Erro
     Submenu::with_items(app, title, true, &refs)
 }
 
-/// The cleanup provider as the frontend resolves it (core `resolveConfig`):
-/// missing = `claude`, a string trimmed, anything else invalid (`""`, which
+/// A provider as the frontend resolves it (core `resolveConfig`): missing =
+/// the cloud default, a string trimmed, anything else invalid (`""`, which
 /// matches no entry). A malformed file reads as missing here, while the
 /// frontend keeps its last choice; the config warning entry covers that case.
-fn cleanup_provider_shown(setting: &StringSetting) -> String {
+fn provider_shown(setting: &StringSetting, cloud_default: &str) -> String {
     match setting {
-        StringSetting::Missing => "claude".to_string(),
+        StringSetting::Missing => cloud_default.to_string(),
         StringSetting::Str(s) => s.trim().to_string(),
         StringSetting::Invalid => String::new(),
     }
@@ -443,11 +443,15 @@ pub fn build_settings_menu(app: &AppHandle) -> Result<Menu<Wry>, tauri::Error> {
     }
     let t = check_items(app, "transcription.language", "multi", TRANSCRIPTION_LANGS)?;
     let c = check_items(app, "language", "auto", CLEANUP_LANGS)?;
-    let p = check_items(app, "transcription.provider", "deepgram", PROVIDERS)?;
+    let provider_now = provider_shown(&read_config_setting("transcription.provider"), "deepgram");
+    let p = check_items_for(app, "transcription.provider", &provider_now, PROVIDERS)?;
 
     let transcription = submenu(app, &tr("menu.transcriptionLanguage"), &t)?;
     let cleanup = submenu(app, &tr("menu.cleanupLanguage"), &c)?;
-    let provider = submenu(app, &tr("menu.provider"), &p)?;
+    // An unknown value is refused by the frontend: no checkmark, say why.
+    let provider_known = PROVIDERS.iter().any(|(_, v, _)| *v == provider_now);
+    let provider_title = if provider_known { tr("menu.provider") } else { tr("menu.providerInvalid") };
+    let provider = submenu(app, &provider_title, &p)?;
     let local_model = local_model_submenu(app)?;
     let cleanup_provider = cleanup_provider_submenu(app)?;
     let a = check_items(app, "activation.mode", "push-to-talk", ACTIVATION_MODES)?;
@@ -905,13 +909,17 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_shows_the_cleanup_provider_like_the_frontend_resolves_it() {
-        assert_eq!(cleanup_provider_shown(&StringSetting::Missing), "claude");
-        assert_eq!(cleanup_provider_shown(&StringSetting::Str(" local ".into())), "local");
-        assert_eq!(cleanup_provider_shown(&StringSetting::Str("lokal".into())), "lokal");
+    fn the_tray_shows_the_providers_like_the_frontend_resolves_them() {
+        assert_eq!(provider_shown(&StringSetting::Missing, "claude"), "claude");
+        assert_eq!(provider_shown(&StringSetting::Str(" local ".into()), "claude"), "local");
+        assert_eq!(provider_shown(&StringSetting::Str("lokal".into()), "claude"), "lokal");
         // Invalid matches no entry: no checkmark on Claude for a value the frontend refuses.
-        let shown = cleanup_provider_shown(&StringSetting::Invalid);
+        let shown = provider_shown(&StringSetting::Invalid, "claude");
         assert!(CLEANUP_PROVIDERS.iter().all(|(_, v, _)| *v != shown));
+        // The same for the transcription (VERBA-96).
+        assert_eq!(provider_shown(&StringSetting::Missing, "deepgram"), "deepgram");
+        let shown = provider_shown(&StringSetting::Invalid, "deepgram");
+        assert!(PROVIDERS.iter().all(|(_, v, _)| *v != shown));
     }
 
     #[test]

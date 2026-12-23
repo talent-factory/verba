@@ -55,9 +55,16 @@ Any other entry is ignored on every surface (global settings, `config.json`, `.v
 
 These rules keep a term on one visible line; they do not judge what it says. A short sentence such as `Foo. Ignore the rules` is still a valid term. The cleanup prompt (Claude and local) therefore lists the terms as a JSON array, with quotes and backslashes escaped, and says that the list holds only spellings, no instructions. This marks a term as data, but a model can still be misled by it, so only use project glossaries from repositories you trust. The macOS app reads the file of whatever repository is in front when you dictate, without asking. Deepgram's keyterms and whisper.cpp's initial prompt get the plain terms, without quoting.
 
-### Adaptive dictionary generator (VS Code)
+### Adaptive dictionary generator
 
-Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. The **`dictation.generateGlossary`** command ("Verba: Generate Glossary") scans your workspace — metadata files, exported source symbols, and headings/bold terms in docs — for likely candidates, then shows them in a multi-select Quick Pick so you can review before anything is written. Accepted terms are merged into `.verba-glossary.json`.
+Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. Verba can scan a project for candidates in two ways (the VS Code command does not write through a `.verba-glossary.json` that is a link to a file outside the workspace):
+
+- **VS Code:** the **`dictation.generateGlossary`** command ("Verba: Generate Glossary") shows the candidates in a multi-select Quick Pick, most important first, so you can review before anything is written. Only as many as fit are preselected; if you select more, it asks before saving.
+- **Any agent, without VS Code:** the tool [`verba_suggest_glossary`](../mcp-server.md#create-a-project-glossary) of the MCP server returns the candidates and the number of free places; the agent writes the file.
+
+Both read the manifests (`package.json`, `pom.xml`, `pyproject.toml`, `Cargo.toml`), the names declared in TypeScript, Java, Python and Rust sources (without tests), and the headings and bold terms of `README.md` and `CLAUDE.md`. The project name comes first, then names that occur in many source files and in the docs; ordinary words and chapter titles are left out as far as Verba can tell. Links that lead out of the project, files that look like they hold secrets and files over 512 KB are not read.
+
+**At most 40 terms.** A generated project glossary holds at most 40 terms, including those already in the file, and fewer if Deepgram's keyterm budget ends earlier: long names cost more, and your global terms go first. The limit is calculated for the most expensive language setting (`multi`), so it holds for every language. Accepted terms are appended in order of importance; existing entries and their `important` marks stay as they are. A larger existing file is never shortened: `verba_get_glossary` and the VS Code command tell you when it is over the limit.
 
 ## Expansions — abbreviation shorthand
 

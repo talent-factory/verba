@@ -67,6 +67,27 @@ suite('HTTP mode', () => {
 		assert.strictEqual((await httpPost(port, listTools, { authorization: `Bearer ${TOKEN}` }, '/other')).status, 404);
 	});
 
+	test('a path that is no URL is 400 and does not stop the server (VERBA-96)', async () => {
+		assert.strictEqual((await httpPost(port, listTools, {}, '//')).status, 400);
+		assert.strictEqual((await httpPost(port, listTools, { authorization: `Bearer ${TOKEN}` })).status, 200);
+	});
+
+	test('an unreadable token is 500 and does not stop the server (VERBA-96)', async () => {
+		const broken = await startHttpServer({
+			port: 0,
+			token: async () => { throw new Error('no token file'); },
+			createMcpServer: () => { throw new Error('unused'); },
+		});
+		try {
+			const at = (broken.address() as AddressInfo).port;
+			for (let i = 0; i < 2; i++) {
+				assert.strictEqual((await httpPost(at, listTools, { authorization: `Bearer ${TOKEN}` })).status, 500);
+			}
+		} finally {
+			await new Promise<void>((resolve) => broken.close(() => resolve()));
+		}
+	});
+
 	test('a busy port rejects with EADDRINUSE', async () => {
 		await assert.rejects(
 			startHttpServer({ port, token: TOKEN, createMcpServer: () => { throw new Error('unused'); } }),

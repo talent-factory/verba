@@ -312,6 +312,11 @@ suite('Rust support (VERBA-96)', () => {
 		assert.deepStrictEqual(m, { project: 'verba-macos', dependencies: ['tauri', 'serde', 'libc'] });
 	});
 
+	test('parseCargoToml reads dependencies with a table of their own', () => {
+		const m = parseCargoToml('[dependencies.tokio]\nversion = "1"\n[workspace.dependencies.serde]\nfeatures = ["derive"]\n[target.\'cfg(unix)\'.dependencies.libc]\nversion = "0.2"');
+		assert.deepStrictEqual(m.dependencies, ['tokio', 'serde', 'libc']);
+	});
+
 	test('parseSymbols reads Rust declarations, not those of the inline tests', () => {
 		const rs = 'pub struct TapVerdict;\nenum Mode {}\npub(crate) fn frontmost_app() {}\n#[cfg(test)]\nmod tests {\n fn a_very_long_test_name() {}\n}';
 		assert.deepStrictEqual(parseSymbols(rs, 'rs'), ['TapVerdict', 'Mode', 'frontmost_app']);
@@ -407,6 +412,28 @@ suite('generateGlossaryCandidates (VERBA-96)', () => {
 		}), []);
 		assert.ok(candidates.includes('Ollama') && !candidates.includes('Install'), candidates.join());
 		assert.ok(candidates.indexOf('zod-lib') < candidates.indexOf('abc-lib'));
+	});
+
+	const scan = async (repoFiles: Record<string, string>) => (await generateGlossaryCandidates(repo(repoFiles), [])).candidates;
+
+	test('a chapter title is no name because the table of contents repeats it', async () => {
+		const readme = '- [Getting Started](#getting-started)\n- [API Reference](#api)\n## Getting Started\n## API Reference\n'
+			+ 'Use **Fleet Pilot** daily. Fleet Pilot plans the routes.';
+		assert.deepStrictEqual(await scan({ 'README.md': readme }), ['Fleet Pilot']);
+	});
+
+	test('German nouns are no names, unless the sources use them', async () => {
+		const readme = '## Architektur\nDie Architektur ist einfach und die Architektur bleibt.\n## Deepgram\nDeepgram ist der Dienst, und Deepgram kostet nicht viel.';
+		assert.deepStrictEqual(await scan({ 'README.md': readme, 'a.ts': '// sends audio to Deepgram' }), ['Deepgram']);
+		const english = '## Deepgram\nDeepgram is the service, and Deepgram is not free.';
+		assert.deepStrictEqual(await scan({ 'README.md': english }), ['Deepgram']);
+	});
+
+	test('packages named like everyday words are left out, other lower-case ones come last', async () => {
+		const packages = JSON.stringify({ name: 'acme', dependencies: { open: '1', request: '1', send: '1', kysely: '1', fastify: '1' } });
+		const readme = 'Please open an issue and send a request. Queries use kysely. Fastify serves them, OrderSaga runs them.';
+		const candidates = await scan({ 'package.json': packages, 'README.md': readme, 'a.ts': 'class OrderSaga {}' });
+		assert.deepStrictEqual(candidates, ['acme', 'Fastify', 'OrderSaga', 'kysely']);
 	});
 
 	test('an open code block in README.md does not hide CLAUDE.md', async () => {

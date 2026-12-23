@@ -141,6 +141,10 @@ export const STOPWORDS = new Set([
 	'node', 'object', 'value', 'hello', 'login',
 	// Generic package names
 	'cli', 'client', 'common', 'core', 'sdk', 'server', 'types', 'utils',
+	// Packages named like everyday words; capitalized ("Next", "Express") they are names
+	'async', 'bytes', 'click', 'colors', 'commander', 'cookie', 'debug', 'events', 'express', 'got',
+	'marked', 'methods', 'next', 'once', 'open', 'parser', 'path', 'process', 'range', 'request',
+	'requests', 'rich', 'router', 'send', 'session', 'through', 'url',
 ]);
 
 const SECRET_DOTFILES = new Set(['.envrc', '.netrc', '.pgpass', '.npmrc', '.pypirc', '.git-credentials', '.dockercfg', '.htpasswd']);
@@ -255,6 +259,9 @@ export function parseCargoToml(content: string): ManifestTerms {
 		const header = /^\[([^\]]+)\]/.exec(line);
 		if (header) {
 			section = header[1];
+			// `[dependencies.tokio]`: a dependency with a table of its own.
+			const own = /(?:^|[.-])dependencies\.([\w-]+)$/.exec(section);
+			if (own) { dependencies.push(own[1]); }
 			continue;
 		}
 		const entry = /^([\w-]+)[ \t]*[=.](.*)/.exec(line);
@@ -333,6 +340,19 @@ function prose(markdown: string): string {
 		.replace(/\b[A-Z][A-Z0-9]*-\d+/g, ' ');
 }
 
+/** Text in which a phrase counts as used: without headings and link texts, which a table of contents repeats. */
+function runningText(markdown: string): string {
+	return withoutCodeBlocks(markdown)
+		.replace(/^#{1,6}[ \t].*$/gm, ' ')
+		.replace(/\[[^[\]\n]*\]\([^()\n]*\)/g, ' ');
+}
+
+/** Whether a relevant part of the docs is German; mixed ones (an English README) count as well. */
+function isGerman(proseWords: Map<string, number>): boolean {
+	const count = (words: string[]) => words.reduce((sum, word) => sum + (proseWords.get(word) ?? 0), 0);
+	return count(['und', 'der', 'das', 'ist', 'nicht', 'für', 'mit', 'ein']) * 4 > count(['and', 'the', 'is', 'not', 'for', 'with', 'of', 'to']);
+}
+
 function countWords(text: string): Map<string, number> {
 	const counts = new Map<string, number>();
 	for (const [word] of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
@@ -370,6 +390,8 @@ interface Evidence {
 	/** README.md and CLAUDE.md, complete and as running text. */
 	docs: string;
 	docsProse: string;
+	/** Whether a word occurs in any source file, comments included. */
+	inSources(word: string): boolean;
 }
 
 /**
@@ -382,21 +404,27 @@ function rank(evidence: Evidence): string[] {
 	const words = countWords(evidence.docs);
 	const proseWords = countWords(evidence.docsProse);
 	const spellings = preferredSpellings(proseWords);
+	const running = runningText(evidence.docs);
+	const german = isGerman(proseWords);
 	const dependencies = new Set(evidence.dependencies.map(d => spellings.get(d.toLowerCase()) ?? d));
 	const phrases = new Set([...evidence.phrases, ...dependencies]);
 
 	const scoreOf = (term: string): number => {
-		const mentions = words.get(term) ?? (phrases.has(term) ? countPhrase(evidence.docs, term) : 0);
+		const mentions = words.get(term) ?? (phrases.has(term) ? countPhrase(term.includes(' ') ? running : evidence.docs, term) : 0);
 		let score = 2 * Math.log2(1 + (evidence.sourceFiles.get(term) ?? 0));
 		score += mentions > 0 ? 2 + Math.log2(mentions) : 0;
 		if (dependencies.has(term)) {
 			// Product names the docs talk about are what people say.
 			score += mentions > 0 ? 4 : 0;
+			// "kysely" or an everyday word? In doubt after all other names.
+			if (/^[a-z]+$/.test(term)) { score = Math.min(score, 0); }
 		} else if (isPlainWord(term)) {
 			// "Deepgram" is a name, "Overview" and "function" are not: a name
-			// is capitalized wherever running text uses it.
+			// is capitalized wherever running text uses it. German capitalizes
+			// every noun, so there the sources must use the word as well.
 			const lower = term.toLowerCase();
-			const isName = term !== lower && !proseWords.has(lower) && (proseWords.get(term) ?? 0) >= 3;
+			const isName = term !== lower && !proseWords.has(lower) && (proseWords.get(term) ?? 0) >= 3
+				&& (!german || evidence.inSources(term));
 			score -= isName ? 0 : 8;
 		} else if (term.includes(' ')) {
 			score -= 3;
@@ -508,6 +536,7 @@ export async function generateGlossaryCandidates(
 		project,
 		docs,
 		docsProse: docFiles.map(prose).join('\n'),
+		inSources: word => filesWithWord.has(word),
 	});
 	const known = new Set(existingTerms.map(t => t.toLowerCase()));
 	const candidates = filterTerms(ranked, existingTerms).filter((term) => {

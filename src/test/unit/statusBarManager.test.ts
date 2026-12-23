@@ -70,6 +70,17 @@ suite('StatusBarManager (unit)', () => {
 		sinon.restore();
 	});
 
+	test('idle tooltip names the provider, or an invalid setting instead of Deepgram', () => {
+		manager.setProvider('local');
+		manager.setIdle();
+		assert.strictEqual(mockStatusBarItem.tooltip, 'Provider: Local (whisper.cpp) — Click to start dictation');
+		manager.setProvider('invalid');
+		manager.setIdle();
+		assert.strictEqual(mockStatusBarItem.tooltip, 'Provider: Invalid setting — Click to start dictation');
+		manager.setTranscribing();
+		assert.strictEqual(mockStatusBarItem.tooltip, 'Invalid transcription setting');
+	});
+
 	suite('setRecordingContinuous', () => {
 		test('with no args shows continuous recording text', () => {
 			manager.setRecordingContinuous();

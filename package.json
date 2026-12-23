@@ -331,7 +331,7 @@
             "deepgram",
             "local"
           ],
-          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (macOS, Linux, Windows; requires whisper.cpp installed)."
+          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (macOS, Linux, Windows; requires whisper.cpp installed; continuous dictation is not available)."
         },
         "verba.transcription.localModel": {
           "type": "string",

@@ -74,6 +74,25 @@ export class TranscriptionService {
 		}
 	}
 
+	/**
+	 * Why continuous dictation must not stream now, or `undefined` if it may. It
+	 * always sends audio to Deepgram, past this service, so besides a
+	 * {@link block} the local provider rules it out too (VERBA-95).
+	 */
+	streamingRefusal(): string | undefined {
+		if (this._blockedReason !== undefined) { return this._blockedReason; }
+		if (this._provider === 'local') {
+			return 'Continuous dictation streams audio to Deepgram, so it is not available with "verba.transcription.provider": "local". Use single dictation, or set the provider to "deepgram".';
+		}
+		return undefined;
+	}
+
+	/** Throws the {@link streamingRefusal}, if any. */
+	assertStreamingAllowed(): void {
+		const reason = this.streamingRefusal();
+		if (reason !== undefined) { throw new TranscriptionSettingsError(reason); }
+	}
+
 	/** Sets the language for Deepgram transcription. `'auto'` uses multilingual mode. */
 	setLanguage(language: string): void {
 		this.deepgramProvider.setLanguage(language);

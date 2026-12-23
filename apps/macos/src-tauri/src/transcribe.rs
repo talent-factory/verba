@@ -169,9 +169,7 @@ pub async fn deepgram_transcribe(
                 }
             }
         };
-        // Only the kept response carries the duration, so the cost is counted once.
-        let keyterms_sent = Some(plan.keyterms.len());
-        outcome.map(|result| TranscriptionResult { audio_duration_sec, keyterms_sent, ..result })
+        plan.complete(outcome, audio_duration_sec)
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -267,6 +265,18 @@ impl RetryPlan {
             }
         }
         Self { keyterms, fallback, pinned, known_to_fail: false }
+    }
+
+    /// Adds to the kept response what only the loop knows: the duration (so the
+    /// cost is counted once) and the number of keyterms that request carried
+    /// (VERBA-84; call it after the last attempt).
+    fn complete(
+        &self,
+        outcome: Result<TranscriptionResult, String>,
+        audio_duration_sec: Option<f64>,
+    ) -> Result<TranscriptionResult, String> {
+        let keyterms_sent = Some(self.keyterms.len());
+        outcome.map(|result| TranscriptionResult { audio_duration_sec, keyterms_sent, ..result })
     }
 
     fn can_retry(&self) -> bool {
@@ -724,6 +734,22 @@ mod tests {
         assert!(!plan.can_retry());
         // The fallback rejected too: reported, no third request.
         assert_eq!(plan.next(keyterm_limit()), Next::Finish(Err(keyterm_limit_error("limit"))));
+    }
+
+    #[test]
+    fn the_result_counts_the_keyterms_of_the_answered_request() {
+        let done = || Ok(parse_transcription(&json!({ "results": { "channels": [{}] } })));
+        let sent = |plan: &RetryPlan| plan.complete(done(), Some(2.0)).unwrap().keyterms_sent;
+
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), false, None);
+        assert_eq!(sent(&plan), Some(50));
+        plan.next(keyterm_limit());
+        assert_eq!(sent(&plan), Some(30), "after the fallback");
+
+        let known = RejectedKeyterms::of(&terms(50), 30);
+        let plan = RetryPlan::new(terms(50), Some(terms(30)), false, Some(known));
+        assert_eq!(sent(&plan), Some(30), "fallback sent at once");
+        assert_eq!(plan.complete(Err("boom".into()), None), Err("boom".into()));
     }
 
     #[test]

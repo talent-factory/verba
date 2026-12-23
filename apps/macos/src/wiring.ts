@@ -12,8 +12,7 @@ import { TranscriptionSwitch } from './transcriptionSwitch';
 import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupSwitch';
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
-import { mergeTerms } from './contextHints';
-import { createKeytermReporter } from './keytermNotice';
+import { createKeytermReporter, transcribeWithNotice } from './keytermNotice';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
 import { selectTemplate, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
@@ -330,12 +329,13 @@ export async function createDictationController(): Promise<{
 		deepgram: {
 			prepareApiKey: (signal) => transcription.prepareApiKey(signal),
 			// VERBA-68: this dictation's context terms after the glossary.
-			transcribe: async (audioPath, signal, contextHints, glossary) => {
-				const terms = glossary ?? configState.current.glossary;
-				const onSent = reportKeyterms(terms, configState.current.transcriptionLanguage);
-				const result = await transcription.transcribe(audioPath, mergeTerms(terms, contextHints ?? []), signal);
-				if (result.keytermTruncation) { onSent(result.keytermTruncation.sent); }
-				return result;
+			transcribe: (audioPath, signal, contextHints, glossary) => {
+				const cfg = configState.current;
+				const own = glossary ?? cfg.glossary;
+				return transcribeWithNotice(
+					(terms) => transcription.transcribe(audioPath, terms, signal),
+					own, contextHints ?? [], reportKeyterms(own, cfg.transcriptionLanguage),
+				);
 			},
 			takeBilledAudioSec: () => transcription.takeBilledAudioSec(),
 			timeoutMs: () => transcription.timeoutMs(),

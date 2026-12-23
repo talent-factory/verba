@@ -1,4 +1,5 @@
-import { KeytermTruncationNotice, type Notifier } from '@verba/core';
+import { KeytermTruncationNotice, type Notifier, type TranscriptionResult } from '@verba/core';
+import { mergeTerms } from './contextHints';
 import { t } from './i18n';
 
 /** Takes the number of keyterms the answered request carried. */
@@ -16,7 +17,24 @@ export function createKeytermReporter(notifier: Pick<Notifier, 'warn'>): (glossa
 	return (glossary, language) => (sent) => {
 		const truncation = notice.check(glossary, language, sent);
 		if (truncation) {
+			// Also in the log: with notifications off the banner is never seen.
+			console.warn(`[Verba] keyterm limit: ${truncation.sent} of ${truncation.total} glossary terms sent`);
 			notifier.warn(t('notify.glossaryTruncated', { sent: truncation.sent, total: truncation.total }));
 		}
 	};
+}
+
+/**
+ * Transcribes with the glossary followed by the context hints (VERBA-68), and
+ * reports a cut of the glossary itself; losing only hints is not reported.
+ */
+export async function transcribeWithNotice<R extends TranscriptionResult>(
+	transcribe: (terms: string[]) => Promise<R>,
+	glossary: string[],
+	contextHints: readonly string[],
+	onSent: KeytermsSent,
+): Promise<R> {
+	const result = await transcribe(mergeTerms(glossary, contextHints));
+	if (result.keytermTruncation) { onSent(result.keytermTruncation.sent); }
+	return result;
 }

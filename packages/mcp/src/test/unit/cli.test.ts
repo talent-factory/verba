@@ -135,7 +135,7 @@ suite('cli process', function () {
 			assert.strictEqual(m.jsonrpc, '2.0');
 		}
 		const tools = msgs.find((m) => m.id === 2).result.tools.map((t: { name: string }) => t.name).sort();
-		assert.deepStrictEqual(tools, ['verba_get_glossary', 'verba_list_templates', 'verba_transcribe']);
+		assert.deepStrictEqual(tools, ['verba_get_glossary', 'verba_list_templates', 'verba_suggest_glossary', 'verba_transcribe']);
 		assert.strictEqual(msgs.find((m) => m.id === 3).result.isError, undefined);
 	});
 

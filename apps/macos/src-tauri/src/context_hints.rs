@@ -393,6 +393,16 @@ pub(crate) fn withheld_selection(secure_focus: bool, role: Option<&str>, title: 
     withheld(secure_focus, title, document).or_else(|| role.is_none().then_some(Withheld::Unlabeled))
 }
 
+/// Reads the selection between two checks: the window may switch to another
+/// file (an editor tab) while it is read, so the second check decides too.
+pub(crate) fn read_checked(check: impl Fn() -> Option<Withheld>, read: impl FnOnce() -> Option<String>) -> Result<Option<String>, Withheld> {
+    if let Some(why) = check() {
+        return Err(why);
+    }
+    let text = read();
+    check().map_or(Ok(text), Err)
+}
+
 /// Identifiers in free text (window content), most frequent first. Words
 /// that may carry a secret contribute nothing (see [`safe_words`]).
 pub(crate) fn extract_identifiers(text: &str, max: usize) -> Vec<String> {
@@ -801,8 +811,10 @@ pub(crate) mod ax {
         Withheld(Withheld),
     }
 
-    /// `AXSelectedText` of the focused element of `pid`, behind the same
-    /// fail-closed checks as [`window_text`] ([`withheld_selection`]).
+    /// `AXSelectedText` of the focused element of `pid`, behind fail-closed
+    /// checks ([`withheld_selection`]). The title and document are those of the
+    /// window that holds the element: [`focused_window`] falls back to another
+    /// window, whose harmless title would vouch for text from a secret file.
     pub fn selected_text(pid: i32) -> SelectedText {
         let app = AXUIElement::application(pid);
         bounded(&app);
@@ -814,11 +826,18 @@ pub(crate) mod ax {
         let subrole = subrole(&focused);
         let role = string(&focused, "AXRole").filter(|_| subrole.is_ok());
         let secure = [role.as_deref(), subrole.as_ref().ok().and_then(|s| s.as_deref())].contains(&Some("AXSecureTextField"));
-        let (title, document) = labels(focused_window(&app).as_ref());
-        if let Some(why) = withheld_selection(secure, role.as_deref(), title.as_deref(), document.as_deref()) {
-            return SelectedText::Withheld(why);
+        let check = || {
+            let window = element(&focused, "AXWindow");
+            if let Some(window) = &window {
+                bounded(window);
+            }
+            let (title, document) = labels(window.as_ref());
+            withheld_selection(secure, role.as_deref(), title.as_deref(), document.as_deref())
+        };
+        match super::read_checked(check, || string(&focused, "AXSelectedText")) {
+            Ok(text) => text.map_or(SelectedText::Unavailable, SelectedText::Text),
+            Err(why) => SelectedText::Withheld(why),
         }
-        string(&focused, "AXSelectedText").map_or(SelectedText::Unavailable, SelectedText::Text)
     }
 
     /// The text of the focused element and of the focused window of `pid`.
@@ -1077,6 +1096,21 @@ mod tests {
         // Fail-closed: an AX timeout leaves the role or the labels unread.
         assert_eq!(withheld_selection(false, None, note, None), Some(Withheld::Unlabeled));
         assert_eq!(withheld_selection(false, area, None, None), Some(Withheld::Unlabeled));
+    }
+
+    #[test]
+    fn a_selection_is_dropped_when_the_window_shows_a_secret_file_before_or_after_the_read() {
+        let text = || Some("text".to_string());
+        assert_eq!(read_checked(|| None, text), Ok(text()));
+        assert_eq!(read_checked(|| Some(Withheld::SecretFile), || panic!("must not read")), Err(Withheld::SecretFile));
+        for why in [|| Withheld::SecretFile, || Withheld::Unlabeled] {
+            let checks = std::cell::Cell::new(0);
+            let switched = || {
+                checks.set(checks.get() + 1);
+                (checks.get() > 1).then(why)
+            };
+            assert_eq!(read_checked(switched, text), Err(why()));
+        }
     }
 
     #[test]

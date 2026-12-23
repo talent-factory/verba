@@ -1,5 +1,5 @@
 import { AGENT_INSTRUCTION_TEMPLATE_NAME, type DetectedSurface, type ResolvedConfig, type Template } from '@verba/core';
-import { applySelectionRules, needsSelection, type SelectionMeta } from './selectionContext';
+import { applySelectionRules, needsSelection, selectionForTarget, type SelectionMeta } from './selectionContext';
 
 /**
  * Automatic template choice by target (VERBA-88): the app and, in an editor,
@@ -13,7 +13,7 @@ import { applySelectionRules, needsSelection, type SelectionMeta } from './selec
  * open file's first. The title itself never leaves Rust. `detect_surface` (continuous
  * dictation) sends neither, so only the agent rule applies there.
  */
-export type DictationTarget = DetectedSurface & { bundleId?: string; fileExts?: string[] };
+export type DictationTarget = DetectedSurface & { bundleId?: string; pid?: number; fileExts?: string[] };
 
 const EMAIL_TEMPLATE_NAME = 'E-Mail';
 
@@ -109,6 +109,7 @@ export function templateForCleanup(
 	if (meta) {
 		meta.onTemplate?.(template.name);
 		meta.templateName = template.name;
+		meta.selection = selectionForTarget(meta.selection, target);
 		applySelectionRules(template, meta);
 	}
 	return template;

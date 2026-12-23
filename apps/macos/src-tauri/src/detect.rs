@@ -429,6 +429,9 @@ pub struct Target {
     surface: Surface,
     #[serde(skip_serializing_if = "Option::is_none")]
     bundle_id: Option<String>,
+    /// Compared with the app the selected text came from (VERBA-89).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<i32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     file_exts: Vec<String>,
 }
@@ -509,12 +512,12 @@ pub async fn detect_target(
             }
             _ => Vec::new(),
         };
-        Target { surface, bundle_id: front.map(|f| f.bundle_id), file_exts }
+        Target { surface, pid: front.as_ref().map(|f| f.pid), bundle_id: front.map(|f| f.bundle_id), file_exts }
     })
     .await
     .unwrap_or_else(|err| {
         eprintln!("[Verba] detect_target task panicked: {err}");
-        Target { surface: generic(), bundle_id: None, file_exts: Vec::new() }
+        Target { surface: generic(), bundle_id: None, pid: None, file_exts: Vec::new() }
     });
     // While recording the heartbeat is off; without a wake-up the reply could
     // wait in the hidden WebView until a key press (see heartbeat.rs).
@@ -608,11 +611,11 @@ mod tests {
     fn a_target_is_the_surface_plus_app_and_file_type_on_the_wire() {
         let json = |t: Target| serde_json::to_value(t).unwrap();
         assert_eq!(
-            json(Target { surface: Surface::Editor, bundle_id: Some("dev.zed.Zed".into()), file_exts: vec!["java".into()] }),
-            serde_json::json!({ "class": "editor", "bundleId": "dev.zed.Zed", "fileExts": ["java"] })
+            json(Target { surface: Surface::Editor, bundle_id: Some("dev.zed.Zed".into()), pid: Some(7), file_exts: vec!["java".into()] }),
+            serde_json::json!({ "class": "editor", "bundleId": "dev.zed.Zed", "pid": 7, "fileExts": ["java"] })
         );
         assert_eq!(
-            json(Target { surface: Surface::Generic, bundle_id: None, file_exts: vec![] }),
+            json(Target { surface: Surface::Generic, bundle_id: None, pid: None, file_exts: vec![] }),
             serde_json::json!({ "class": "generic" })
         );
     }

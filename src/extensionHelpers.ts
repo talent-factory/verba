@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { TranscriptionSettingsError } from './transcriptionService';
-import { Expansion, mergeGlossary, parseExpansions, parseGlossaryFile, toGlossaryTerm, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
+import { Expansion, glossaryCapacity, mergeGlossary, parseExpansions, parseGlossaryEntries, parseGlossaryFile, toGlossaryTerm, type GlossaryCapacity, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
@@ -65,8 +65,9 @@ export function resolveWorkspaceGlossary(
 }
 
 /**
- * Adds generated terms to the entries of an existing `.verba-glossary.json`
- * and sorts the result by term. Existing entries are kept as written; when a
+ * Appends generated terms to the entries of an existing `.verba-glossary.json`.
+ * The order is kept, because it decides which terms reach Deepgram when the
+ * list is cut (VERBA-96). Existing entries are kept as written; when a
  * term occurs more than once, an entry that marks it important wins, so the
  * command never drops an important mark (VERBA-70). A generated term already
  * present (as a string or an object) is not added again. `added` counts the
@@ -88,10 +89,34 @@ export function mergeGeneratedTerms(
 	existing.forEach(keep);
 	const before = byTerm.size;
 	generated.forEach(keep);
-	const entries = [...byTerm.entries()]
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([, entry]) => entry);
-	return { entries, added: byTerm.size - before };
+	return { entries: [...byTerm.values()], added: byTerm.size - before };
+}
+
+/** Quick Pick items for generated terms: only as many as still fit are preselected (VERBA-96). */
+export function glossaryPickItems(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+): { items: { label: string; picked: boolean }[]; capacity: GlossaryCapacity } {
+	const capacity = glossaryCapacity(parseGlossaryEntries(existing), globalEntries, candidates);
+	return { items: candidates.map((label, i) => ({ label, picked: i < capacity.free })), capacity };
+}
+
+/**
+ * The project glossary after the user's selection. New terms follow in the
+ * order of the ranking, not of the clicks. `overLimit` is set when it holds
+ * more terms than it should; the command then asks before saving.
+ */
+export function applyGlossarySelection(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+	selected: readonly string[],
+): { entries: GlossaryEntry[]; added: number; overLimit?: GlossaryCapacity } {
+	const labels = new Set(selected);
+	const merged = mergeGeneratedTerms(existing, candidates.filter(term => labels.has(term)));
+	const capacity = glossaryCapacity(parseGlossaryEntries(merged.entries), globalEntries);
+	return { ...merged, overLimit: capacity.existing > capacity.limit ? capacity : undefined };
 }
 
 /**

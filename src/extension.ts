@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, generateGlossaryCandidates, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -18,11 +18,11 @@ import { CostOverviewPanel } from './costOverviewPanel';
 import { HistoryManager, HistoryRecord } from './historyManager';
 import { buildHistoryItems, buildActionItems, HistoryQuickPickItem, ActionQuickPickItem } from './historyCommands';
 import { getWavDurationSec } from './wavDuration';
-import { GlossaryGenerator } from './glossaryGenerator';
+import { glossaryWriteTarget, workspaceScanHost } from './glossaryScanHost';
 import { ContinuousRecorder, TranscriptEvent, actionWhenStreamingRefused } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	cleanupFile, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
+	applyGlossarySelection, cleanupFile, glossaryPickItems, resolveTranscriptionSetup, resolveWorkspaceGlossary,
 	isSameInsertTarget, transcribeWithRetry, mergeExpansions, parseExpansionsFile,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
@@ -1053,66 +1053,100 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const generateGlossaryCommand = vscode.commands.registerCommand('dictation.generateGlossary', async () => {
 		try {
-			const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-			if (!workspaceRoot) {
+			const folder = vscode.workspace.workspaceFolders?.[0];
+			if (!folder) {
 				vscode.window.showWarningMessage('Verba: Open a workspace to generate glossary.');
 				return;
 			}
+			const workspaceRoot = folder.uri.fsPath;
 
-			const generator = new GlossaryGenerator();
-			const suggestions = await vscode.window.withProgress(
+			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
+			glossaryWriteTarget(workspaceRoot); // refuse before the scan and the dialogs
+			const readGlossaryFile = (): string | undefined => {
+				try {
+					return fs.readFileSync(glossaryPath, 'utf-8');
+				} catch (err: unknown) {
+					if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') { return undefined; }
+					throw err;
+				}
+			};
+			const parseEntries = (content: string | undefined): GlossaryEntry[] => {
+				if (content === undefined) { return []; }
+				const parsed: unknown = JSON.parse(content);
+				if (!Array.isArray(parsed)) { throw new Error('Not a JSON array'); }
+				return parsed.filter((t): t is GlossaryEntry => parseGlossaryEntries([t]).length > 0);
+			};
+
+			// An unreadable file ends the command here (it could not be replaced safely).
+			let content = readGlossaryFile();
+			let existing: GlossaryEntry[] = [];
+			try {
+				existing = parseEntries(content);
+			} catch (parseErr: unknown) {
+				const detail = parseErr instanceof SyntaxError ? 'Invalid JSON syntax' : 'Not a JSON array';
+				const action = await vscode.window.showWarningMessage(
+					`Verba: Could not read existing glossary (${detail}). Continuing will create a new file with only the selected terms.`,
+					'Continue', 'Cancel',
+				);
+				if (action !== 'Continue') { return; }
+			}
+
+			const { candidates, truncated, skippedFiles } = await vscode.window.withProgress(
 				{ location: vscode.ProgressLocation.Notification, title: 'Verba: Scanning project for glossary terms...' },
-				() => generator.generate(workspaceRoot, currentGlossary),
+				() => generateGlossaryCandidates(workspaceScanHost(folder), currentGlossary),
 			);
 
-			if (suggestions.length === 0) {
-				vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
+			const incomplete = [
+				...(truncated ? ['scan limit reached'] : []),
+				...(skippedFiles > 0 ? [`${skippedFiles} files skipped`] : []),
+			].join(', ');
+
+			if (candidates.length === 0) {
+				if (incomplete) {
+					vscode.window.showWarningMessage(`Verba: No new glossary terms found, but the scan was incomplete (${incomplete}).`);
+				} else {
+					vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
+				}
 				return;
 			}
 
-			const items = suggestions.map(term => ({ label: term, picked: true }));
+			// Preselect only what Deepgram will still get (VERBA-96).
+			const globalEntries = resolvedVerbaConfig().glossaryEntries;
+			const { items, capacity } = glossaryPickItems(existing, globalEntries, candidates);
 			const selected = await vscode.window.showQuickPick(items, {
 				canPickMany: true,
-				placeHolder: `${suggestions.length} terms found — deselect any you don't want`,
-				title: 'Verba: Review Glossary Suggestions',
+				placeHolder: `${capacity.existing} of at most ${capacity.limit} terms in the project glossary, ${items.filter(i => i.picked).length} preselected (most important first)`,
+				title: `Verba: Review Glossary Suggestions${incomplete ? ` (${incomplete})` : ''}`,
 			});
 
 			if (!selected || selected.length === 0) {
 				return;
 			}
 
-			const selectedTerms = selected.map(s => s.label);
-
-			// Load existing glossary file
-			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
-			let existing: GlossaryEntry[] = [];
-			try {
-				const content = fs.readFileSync(glossaryPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					existing = parsed.filter((t): t is GlossaryEntry => parseGlossaryEntries([t]).length > 0);
+			// Existing entries are kept as written, so a term marked
+			// {"term", "important": true} keeps its mark (VERBA-70). The file is
+			// read again after each dialog: it may have changed meanwhile.
+			const merge = () => {
+				const latest = readGlossaryFile();
+				if (latest !== content) {
+					existing = parseEntries(latest);
+					content = latest;
 				}
-			} catch (readErr: unknown) {
-				if (readErr instanceof Error && (readErr as NodeJS.ErrnoException).code === 'ENOENT') {
-					// File doesn't exist yet -- will be created
-				} else {
-					const detail = readErr instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (readErr instanceof Error ? readErr.message : String(readErr));
-					console.warn('[Verba] Failed to read existing .verba-glossary.json:', readErr);
-					const action = await vscode.window.showWarningMessage(
-						`Verba: Could not read existing glossary (${detail}). Continuing will create a new file with only the selected terms.`,
-						'Continue', 'Cancel',
-					);
-					if (action !== 'Continue') { return; }
-				}
+				return applyGlossarySelection(existing, globalEntries, candidates, selected.map(s => s.label));
+			};
+			let result = merge();
+			if (result.overLimit) {
+				const { existing: total, limit, sent } = result.overLimit;
+				const action = await vscode.window.showWarningMessage(
+					`Verba: The project glossary would have ${total} terms, more than the limit of ${limit}. Deepgram would get ${sent} of them; the rest only guide the cleanup.`,
+					'Save Anyway', 'Cancel',
+				);
+				if (action !== 'Save Anyway') { return; }
+				result = merge();
 			}
-
-			// Merge, deduplicate, sort. Existing entries are kept as written, so a
-			// term marked {"term", "important": true} keeps its mark (VERBA-70).
-			const { entries: merged, added } = mergeGeneratedTerms(existing, selectedTerms);
+			const { entries: merged, added } = result;
 			try {
-				fs.writeFileSync(glossaryPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
+				fs.writeFileSync(glossaryWriteTarget(workspaceRoot), JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 			} catch (writeErr: unknown) {
 				const detail = writeErr instanceof Error ? writeErr.message : String(writeErr);
 				console.error('[Verba] Failed to write glossary file:', writeErr);

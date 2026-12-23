@@ -28,6 +28,7 @@ import {
 	type KeyName,
 	type KeySource,
 } from './secrets';
+import { readGlossaryText } from './repoFiles';
 import { createServer, type ServerDeps } from './server';
 import { McpCleanupService } from './transcribe';
 
@@ -162,7 +163,7 @@ async function main(): Promise<void> {
 	const deps: ServerDeps = {
 		version,
 		loadConfig: () => loadVerbaConfig(),
-		readText: (file) => fs.readFile(file, 'utf-8'),
+		readText: readGlossaryText,
 		createTranscriber: () => new DeepgramProvider(secrets, readAudioBytes, async () => {
 			throw new Error(missingKeyMessage('deepgram'));
 		}),

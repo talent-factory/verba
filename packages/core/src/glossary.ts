@@ -29,6 +29,8 @@ export interface ParsedGlossaryFile {
 	terms: string[];
 	/** The valid entries in file order, with their `important` flag. */
 	entries: GlossaryTerm[];
+	/** Array elements left out: malformed, blank or unsafe (VERBA-85). */
+	ignored: number;
 	/** Set when the content was unusable; `terms` is then empty. */
 	warning?: string;
 }
@@ -154,17 +156,18 @@ export function parseGlossaryFile(content: string): ParsedGlossaryFile {
 	try {
 		parsed = JSON.parse(content);
 	} catch {
-		return { terms: [], entries: [], warning: `${PROJECT_GLOSSARY_FILE}: invalid JSON syntax` };
+		return { terms: [], entries: [], ignored: 0, warning: `${PROJECT_GLOSSARY_FILE}: invalid JSON syntax` };
 	}
 	if (!Array.isArray(parsed)) {
 		return {
 			terms: [],
 			entries: [],
+			ignored: 0,
 			warning: `${PROJECT_GLOSSARY_FILE} must be a JSON array of strings or {"term", "important"} objects (e.g. ["term1", {"term": "term2", "important": true}])`,
 		};
 	}
 	const entries = parseGlossaryEntries(parsed);
-	return { terms: prioritizeGlossary(entries), entries };
+	return { terms: prioritizeGlossary(entries), entries, ignored: parsed.length - entries.length };
 }
 
 /**

@@ -242,6 +242,17 @@ suite('transcribeAudio', () => {
 		assert.strictEqual(t.calls, 0);
 	});
 
+	test('an unknown provider is an error too, nothing goes to Deepgram (VERBA-96)', async () => {
+		for (const transcription of [{ provider: 'Local' }, { provider: '' }, 'local']) {
+			const t = transcriber();
+			await assert.rejects(
+				transcribeAudio({ file: '/a.wav' }, { config: cfg({ transcription }), glossary: [], transcriber: t, cleanup: cleanup() }),
+				/transcription\.provider.*Nothing was sent/,
+			);
+			assert.strictEqual(t.calls, 0);
+		}
+	});
+
 	test('an invalid language is rejected before any API call', async () => {
 		const t = transcriber();
 		await assert.rejects(

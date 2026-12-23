@@ -44,7 +44,7 @@ tokio-util = "0.7"
 # by `cargo tree -i rustls -e features` and by streaming.rs at connect time).
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# Paste mechanism (M3): clipboard save/set/restore + synthetic ⌘V keystroke.
+# Paste mechanism (M3): synthetic ⌘V keystroke; plain copies via arboard.
 # AX value insertion was considered and dropped — see
 # docs/superpowers/specs/2026-07-03-macos-paste-cleanup-design.md.
 arboard = "3"
@@ -55,8 +55,9 @@ core-graphics = "0.25"
 # NSLocale: the system language for `uiLanguage: "auto"` (i18n.rs, VERBA-50).
 # NSMenu + NSNotification/NSOperation/block2: menu-tracking observers, so Esc that
 # closes an open tray menu does not discard a recording (menu_shortcut.rs, VERBA-47).
-objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow", "NSAttributedString", "NSMenu"] }
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSAttributedString", "NSDictionary", "NSURL", "NSArray", "NSNotification", "NSOperation", "block2", "NSLocale"] }
+# NSPasteboard/NSPasteboardItem: the whole clipboard, not only its text (clipboard.rs, VERBA-98).
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow", "NSAttributedString", "NSMenu", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSAttributedString", "NSDictionary", "NSURL", "NSArray", "NSNotification", "NSOperation", "block2", "NSLocale", "NSData"] }
 # Block for the NSNotificationCenter observers (VERBA-47). Already in the tree via objc2.
 block2 = "0.6"
 # `rc::autoreleasepool` for the focus-restore polling thread (focus.rs, VERBA-41).

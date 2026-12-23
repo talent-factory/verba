@@ -6,7 +6,7 @@ import * as os from 'os';
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
 	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile,
+	parseExpansionsFile, resolveTranscriptionSetup,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 
@@ -333,3 +333,37 @@ suite('WHISPER_MODELS', () => {
 	});
 });
 
+
+suite('resolveTranscriptionSetup', () => {
+	test('accepts deepgram and ignores localModel then', () => {
+		assert.deepStrictEqual(resolveTranscriptionSetup('deepgram', 'typo'), { kind: 'deepgram' });
+	});
+
+	test('accepts local with every known model', () => {
+		for (const model of WHISPER_MODELS) {
+			assert.deepStrictEqual(resolveTranscriptionSetup('local', model.name), { kind: 'local', model });
+		}
+	});
+
+	for (const bad of ['bsae', 'Base', '', null, 42]) {
+		test(`blocks local with unknown model ${JSON.stringify(bad)}, naming value and valid models`, () => {
+			const setup = resolveTranscriptionSetup('local', bad);
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'local');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.localModel'), setup.message);
+			assert.ok(setup.message.includes(WHISPER_MODELS.map(m => m.name).join(', ')), setup.message);
+		});
+	}
+
+	for (const bad of ['lokal', 'Local', '', null]) {
+		test(`blocks unknown provider ${JSON.stringify(bad)}, naming value and valid providers`, () => {
+			const setup = resolveTranscriptionSetup(bad, 'base');
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'invalid');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.provider'), setup.message);
+			assert.ok(setup.message.includes('deepgram, local'), setup.message);
+		});
+	}
+});

@@ -121,3 +121,36 @@ export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [
 ];
 
 export const WHISPER_MODEL_BASE_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main';
+
+/** Outcome of reading `verba.transcription.provider` and `verba.transcription.localModel`. */
+export type TranscriptionSetup =
+	| { kind: 'deepgram' }
+	| { kind: 'local'; model: { name: string; file: string } }
+	/** `provider` is what the user asked for, `'invalid'` when that is unknown. */
+	| { kind: 'blocked'; provider: 'local' | 'invalid'; message: string };
+
+/**
+ * Validates the transcription settings. An invalid value blocks dictation and
+ * never selects Deepgram: whoever chose (or tried to choose) offline
+ * transcription must not have audio sent to the cloud (VERBA-93).
+ * `localModel` only matters for the local provider.
+ */
+export function resolveTranscriptionSetup(provider: unknown, localModel: unknown): TranscriptionSetup {
+	if (provider === 'deepgram') { return { kind: 'deepgram' }; }
+	if (provider !== 'local') {
+		return {
+			kind: 'blocked',
+			provider: 'invalid',
+			message: `Unknown transcription provider "${provider}" in "verba.transcription.provider". Valid values: deepgram, local. Dictation is disabled until this is corrected.`,
+		};
+	}
+	const model = WHISPER_MODELS.find(m => m.name === localModel);
+	if (!model) {
+		return {
+			kind: 'blocked',
+			provider: 'local',
+			message: `Unknown model "${localModel}" in "verba.transcription.localModel". Valid models: ${WHISPER_MODELS.map(m => m.name).join(', ')}. Dictation is disabled until this is corrected.`,
+		};
+	}
+	return { kind: 'local', model };
+}

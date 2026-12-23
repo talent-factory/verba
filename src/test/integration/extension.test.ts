@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
+import * as sinon from 'sinon';
 
 suite('Extension', () => {
 	suiteSetup(async () => {
@@ -53,5 +54,50 @@ suite('Extension', () => {
 		assert.ok(settled, 'dictation.start did not return after the template picker was dismissed');
 		// Rejects (and fails the test) if the command threw.
 		await run;
+	});
+
+	suite('invalid transcription settings (VERBA-93)', () => {
+		const config = () => vscode.workspace.getConfiguration('verba.transcription');
+		const set = (key: string, value: string | undefined) =>
+			config().update(key, value, vscode.ConfigurationTarget.Global);
+
+		teardown(async () => {
+			sinon.restore();
+			await set('provider', undefined);
+			await set('localModel', undefined);
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		});
+
+		for (const [name, provider, localModel, expected] of [
+			['unknown localModel', 'local', 'bsae', /"bsae".*Valid models: tiny, base/],
+			['unknown provider', 'lokal', undefined, /"lokal".*Valid values: deepgram, local/],
+		] as const) {
+			test(`${name}: single and continuous dictation stop with the message`, async () => {
+				const showError = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+				const quickPick = sinon.stub(vscode.window, 'showQuickPick').resolves(undefined);
+				const inputBox = sinon.stub(vscode.window, 'showInputBox').resolves(undefined);
+				// An active editor, so continuous dictation does not hand over to dictation.start.
+				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
+				await set('localModel', localModel);
+				await set('provider', provider);
+
+				for (const command of ['dictation.start', 'dictation.startContinuous']) {
+					showError.resetHistory();
+					await vscode.commands.executeCommand(command);
+					assert.strictEqual(showError.callCount, 1, command);
+					assert.match(String(showError.firstCall.args[0]), expected);
+				}
+				assert.ok(quickPick.notCalled, 'got as far as the template picker');
+				assert.ok(inputBox.notCalled, 'asked for a Deepgram key');
+
+				// Corrected without a restart: dictation gets past the check to the template picker.
+				await set('localModel', undefined);
+				await set('provider', 'local');
+				showError.resetHistory();
+				await vscode.commands.executeCommand('dictation.start');
+				assert.ok(showError.notCalled);
+				assert.ok(quickPick.calledOnce);
+			});
+		}
 	});
 });

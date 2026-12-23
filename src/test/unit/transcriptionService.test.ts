@@ -371,6 +371,37 @@ suite('TranscriptionService', () => {
 		});
 	});
 
+	suite('block (invalid settings, VERBA-93)', () => {
+		for (const provider of ['deepgram', 'local'] as const) {
+			test(`every dictation fails with the reason and no backend runs (previously ${provider})`, async () => {
+				const spawnStub = sinon.stub(child_process, 'spawn');
+				service.setProvider(provider);
+				service.setModelPath('/models/ggml-base.bin');
+				service.block('Unknown model "bsae"');
+
+				for (let i = 0; i < 2; i++) {
+					await assert.rejects(service.process('/tmp/test.wav'), /Unknown model "bsae"/);
+				}
+				assert.throws(() => service.assertNotBlocked(), /Unknown model "bsae"/);
+				assert.ok(fakeClient.listen.prerecorded.transcribeFile.notCalled);
+				assert.ok(secretStorage.get.notCalled);
+				assert.ok(promptApiKeyStub.notCalled);
+				assert.ok(spawnStub.notCalled);
+			});
+		}
+
+		test('a corrected setting works again without a new service', async () => {
+			secretStorage.get.resolves('dg-test-key');
+			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Hello'));
+			sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
+			service.block('Unknown transcription provider "lokal"');
+			service.setProvider('deepgram');
+
+			service.assertNotBlocked();
+			assert.strictEqual((await service.process('/tmp/test.wav')).text, 'Hello');
+		});
+	});
+
 	suite('local transcription (whisper.cpp)', () => {
 		let spawnStub: sinon.SinonStub;
 		let findBinaryStub: sinon.SinonStub;

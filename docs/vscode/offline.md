@@ -50,6 +50,8 @@ By default, Verba sends recorded audio to the Deepgram Nova-3 API for transcript
     }
     ```
 
+An unknown `localModel` or `provider` value never switches to Deepgram: every dictation stops with a message naming the wrong value and the valid ones until you correct the setting (no restart needed).
+
 ### Where Verba looks for whisper-cli
 
 1. `verba.transcription.whisperPath`, if set: the absolute path of the binary (`~/` is allowed). If that file is missing or not executable, the dictation fails with a message; Verba does not pick another binary instead.

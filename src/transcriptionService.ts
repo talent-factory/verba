@@ -20,6 +20,7 @@ export type { TranscriptionResult };
 export class TranscriptionService {
 	readonly name = 'Deepgram Transcription';
 	private _provider: TranscriptionProvider = 'deepgram';
+	private _blockedReason: string | undefined;
 	private readonly deepgramProvider: DeepgramProvider;
 	private readonly localProvider: LocalWhisperProvider;
 
@@ -32,12 +33,28 @@ export class TranscriptionService {
 		this.localProvider = new LocalWhisperProvider();
 	}
 
-	/** Switches the transcription backend. Throws on invalid provider values. */
+	/** Switches the transcription backend and lifts a {@link block}. Throws on invalid provider values. */
 	setProvider(provider: TranscriptionProvider): void {
 		if (provider !== 'deepgram' && provider !== 'local') {
 			throw new Error(`Invalid provider: ${provider}. Must be 'deepgram' or 'local'.`);
 		}
 		this._provider = provider;
+		this._blockedReason = undefined;
+	}
+
+	/**
+	 * Refuses every transcription with `reason` until the next `setProvider()`.
+	 * Used for invalid settings, so that no backend is chosen in their place.
+	 */
+	block(reason: string): void {
+		this._blockedReason = reason;
+	}
+
+	/** Throws the reason given to {@link block}, if any. Call before recording starts. */
+	assertNotBlocked(): void {
+		if (this._blockedReason !== undefined) {
+			throw new Error(this._blockedReason);
+		}
 	}
 
 	/** Sets the language for Deepgram transcription. `'auto'` uses multilingual mode. */
@@ -61,6 +78,7 @@ export class TranscriptionService {
 	 * @param glossary - Optional terms to bias transcription accuracy.
 	 */
 	async process(input: string, glossary?: string[]): Promise<TranscriptionResult> {
+		this.assertNotBlocked();
 		const backend = this._provider === 'local' ? this.localProvider : this.deepgramProvider;
 		return backend.transcribe(input, glossary);
 	}

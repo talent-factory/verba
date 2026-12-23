@@ -22,7 +22,7 @@ import { GlossaryGenerator } from './glossaryGenerator';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveWorkspaceGlossary,
+	cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -137,40 +137,28 @@ export function activate(context: vscode.ExtensionContext) {
 
 	function applyTranscriptionProvider(): void {
 		const config = vscode.workspace.getConfiguration('verba.transcription');
-		const provider = config.get<string>('provider', 'deepgram');
-		const modelName = config.get<string>('localModel', 'base');
+		const setup = resolveTranscriptionSetup(
+			config.get<unknown>('provider', 'deepgram'),
+			config.get<unknown>('localModel', 'base'),
+		);
 
-		if (provider !== 'deepgram' && provider !== 'local') {
-			vscode.window.showErrorMessage(
-				`Verba: Unknown transcription provider "${provider}". Valid values: "deepgram", "local". Falling back to Deepgram.`
-			);
-			transcriptionService.setProvider('deepgram');
-			statusBar.setProvider('deepgram');
+		if (setup.kind === 'blocked') {
+			// Never fall back to Deepgram here (VERBA-93): every dictation fails
+			// with this message until the setting is corrected.
+			transcriptionService.block(setup.message);
+			statusBar.setProvider(setup.provider);
+			console.warn(`[Verba] ${setup.message}`);
+			vscode.window.showErrorMessage(`Verba: ${setup.message}`);
 			return;
 		}
 
-		if (provider === 'local') {
-			const modelInfo = WHISPER_MODELS.find(m => m.name === modelName);
-			if (!modelInfo) {
-				const validNames = WHISPER_MODELS.map(m => m.name).join(', ');
-				vscode.window.showErrorMessage(
-					`Verba: Unknown model "${modelName}". Valid models: ${validNames}. Falling back to Deepgram provider.`
-				);
-				transcriptionService.setProvider('deepgram');
-				return;
-			}
-			transcriptionService.setProvider(provider);
-			statusBar.setProvider(provider);
-			const modelsDir = path.join(context.globalStorageUri.fsPath, 'models');
-			const modelPath = path.join(modelsDir, modelInfo.file);
-			transcriptionService.setModelPath(modelPath);
+		if (setup.kind === 'local') {
+			transcriptionService.setModelPath(path.join(context.globalStorageUri.fsPath, 'models', setup.model.file));
 			transcriptionService.setWhisperPath(config.get<string>('whisperPath', ''));
-			console.log(`[Verba] Transcription provider: local (model: ${modelName})`);
-		} else {
-			transcriptionService.setProvider(provider);
-			statusBar.setProvider(provider);
-			console.log('[Verba] Transcription provider: deepgram');
 		}
+		transcriptionService.setProvider(setup.kind);
+		statusBar.setProvider(setup.kind);
+		console.log(`[Verba] Transcription provider: ${setup.kind}${setup.kind === 'local' ? ` (model: ${setup.model.name})` : ''}`);
 	}
 	applyTranscriptionProvider();
 
@@ -346,11 +334,8 @@ export function activate(context: vscode.ExtensionContext) {
 		return terms;
 	}
 
-	// Show active template in status bar on startup
-	const initialTemplateName = context.workspaceState.get<string>('verba.lastTemplateName');
-	if (initialTemplateName) {
-		statusBar.setIdle(initialTemplateName);
-	}
+	// Show provider and active template (if any) in status bar on startup
+	statusBar.setIdle(context.workspaceState.get<string>('verba.lastTemplateName'));
 
 	recorder.onUnexpectedStop = (error) => {
 		selectedTemplate = undefined;
@@ -543,6 +528,7 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 
 			try {
+				transcriptionService.assertNotBlocked();
 				preferTerminal = forTerminal;
 				const templates = loadTemplates();
 				const lastUsedName = context.workspaceState.get<string>('verba.lastTemplateName');
@@ -1266,6 +1252,8 @@ export function activate(context: vscode.ExtensionContext) {
 
 		// Template selection (same logic as handleDictation's else branch)
 		try {
+			// Streams to Deepgram without TranscriptionService, so it needs its own check.
+			transcriptionService.assertNotBlocked();
 			const templates = loadTemplates();
 			const lastUsedName = context.workspaceState.get<string>('verba.lastTemplateName');
 			let template: Template | undefined;

@@ -446,7 +446,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const template = selectedTemplate;
 			const selectedText = capturedSelectedText;
 			const toTerminal = preferTerminal;
-			const target = recordingTarget ?? captureTarget(toTerminal);
+			const target = recordingTarget;
 			recordingTarget = undefined;
 			capturedSelectedText = undefined;
 			dictationsInProgress++;
@@ -533,11 +533,12 @@ export function activate(context: vscode.ExtensionContext) {
 
 				const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 
-				const insertion = await target.insert(transcript, executeCommand);
+				const insertion = await target?.insert(transcript, executeCommand)
+					?? { status: 'unreachable' as const, reason: 'the start position is unknown' };
 				addToHistory(
 					rawTranscript, transcript, template?.name,
 					insertion.status === 'inserted' ? insertion.target : (toTerminal ? 'terminal' : 'editor'),
-					target.languageId,
+					target?.languageId,
 				);
 
 				if (insertion.status === 'unreachable') {
@@ -665,6 +666,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// The setting may have become invalid while a picker was open.
 				transcriptionService.assertNotBlocked();
 				await recorder.start(audioDevice);
+				releaseTarget(recordingTarget);
 				recordingTarget = target;
 				statusBar.setRecording();
 				vscode.window.showInformationMessage(

@@ -93,7 +93,7 @@ Full guide: [MCP Server](docs/mcp-server.md) — with the macOS app's quick star
 - **System-wide Global Hotkey** -- `Ctrl+Alt+D` toggles microphone capture from any app.
 - **Push-to-Talk and Toggle** -- hold **right-Command** to insert, or **right-Option** to insert *and* submit; release to deliver. Switch the tray's **Aktivierung** menu to *Toggle* (tap to start, tap again to stop) or *Beide* (hold = push-to-talk, short tap = toggle); **Esc** discards a running recording.
 - **Agent-Native Delivery** -- a focused terminal agent pane (e.g. a herdr-managed Claude Code session) gets the cleaned text typed straight in -- no Accessibility permission needed -- while every other app falls back to the clipboard paste. The right template is picked automatically from the focused surface (agent / terminal / editor).
-- **Paste into the Frontmost App** -- transcribed, cleaned text is pasted wherever your cursor is; the previous clipboard content is restored afterwards.
+- **Paste Where You Started** -- the cleaned text is pasted into the window you started recording in, even if you have switched apps since; the previous clipboard content is restored afterwards.
 - **Menu-Bar Configuration & Template Picker** -- switch transcription provider, cleanup language, and active template straight from the tray menu.
 - **HUD Working Visualization** -- a non-activating, click-through pill shows idle/recording/transcribing/processing state.
 - **Keychain-Backed Keys** -- Deepgram and Anthropic keys are stored in the macOS Keychain.
@@ -149,7 +149,7 @@ On all platforms, you can select the microphone anytime with the command `Verba:
 ## Get started
 
 - **VS Code:** press `Cmd+Alt+V` / `Ctrl+Alt+V`, pick a template on first use, speak, then press the shortcut again -- the result appears at your cursor. Full walkthrough: [VS Code Quick Start](docs/vscode/quickstart.md).
-- **macOS:** install the DMG from [GitHub Releases](https://github.com/talent-factory/verba/releases) (or build from source with `just macos-build`), then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the frontmost app. Full walkthrough: [macOS Installation](docs/macos/installation.md).
+- **macOS:** install the DMG from [GitHub Releases](https://github.com/talent-factory/verba/releases) (or build from source with `just macos-build`), then press `Ctrl+Alt+D` anywhere to start dictating -- Verba pastes the cleaned text into the window you started in. Full walkthrough: [macOS Installation](docs/macos/installation.md).
 
 ## Configuration
 

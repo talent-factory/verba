@@ -6,8 +6,8 @@ When the VS Code integrated terminal is focused, Verba inserts dictated text dir
 
 The same keybinding `Cmd+Alt+V` (Mac) / `Ctrl+Alt+V` (Windows/Linux) works in both contexts:
 
-- **Editor focused** — Text is inserted at the cursor position in the active editor.
-- **Terminal focused** — Text is pasted into the active terminal.
+- **Editor focused** — Text is inserted at the cursor position of the editor that is active when you start.
+- **Terminal focused** — Text is pasted into the terminal that is active when you start.
 
 Verba uses VS Code's `when` clause to detect focus and routes to the appropriate command automatically.
 

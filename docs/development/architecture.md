@@ -63,7 +63,7 @@ Microphone --> ffmpeg (WAV) --> Deepgram API    --> Claude API --> Editor/Termin
 3. **Post-processing** — the transcript is sent to Claude with the active
    template's prompt. Context-aware templates additionally pull in code
    snippets from semantic search over the workspace.
-4. **Insertion** — the processed text is inserted at the cursor position in
+4. **Insertion** — the processed text is inserted at the start position in
    the editor, or pasted into the terminal.
 
 | Module | Responsibility |
@@ -79,6 +79,7 @@ Microphone --> ffmpeg (WAV) --> Deepgram API    --> Claude API --> Editor/Termin
 | `core/pipeline.ts` | Processing stage orchestration |
 | `templatePicker.ts` | Quick Pick menu for template selection with auto-reuse |
 | `insertText.ts` | Text insertion into editor or terminal (multi-cursor, selection replacement) |
+| `dictationTarget.ts`, `dictationTargetHost.ts` | Start target (VERBA-97): fixes file and selections or terminal at recording start and inserts there |
 | `statusBarManager.ts` | Status bar display (Idle/Recording/Transcribing/Processing with character counter) |
 | `costTracker.ts` | API usage cost tracking with persistence via globalState |
 | `costOverviewPanel.ts` | WebView panel for cost overview (card layout, session/total toggle) |
@@ -137,7 +138,7 @@ The `recorder.ts` module handles platform differences:
 
 The macOS app is a Tauri menu-bar app that reuses `@verba/core`'s pipeline and
 `CleanupService` for a system-wide dictation experience — a global hotkey
-dictates into whatever app currently has focus, not just VS Code. It is
+dictates into whatever app has focus at the start, not just VS Code. It is
 stable (version 1.0.0) and installed from the signed, notarized Apple Silicon
 DMG on GitHub Releases (tags `macos-v…`, built by
 `.github/workflows/macos-release.yml`) or built from source
@@ -164,7 +165,8 @@ Transcription on this host is a native Rust REST call rather than
 | `apps/macos/src-tauri/src/menu.rs` | Tray settings menu (provider, cleanup/transcription language, active template); writes the config file and emits `config:changed` |
 | `apps/macos/src-tauri/src/store.rs` | JSON-file key/value store backing the frontend `TauriKeyValueStore` |
 | `apps/macos/src-tauri/src/transcribe.rs` | Native Deepgram REST transcription call (Rust), replacing the SDK-based provider that cannot run in the WebView |
-| `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `paste_text`: clipboard write, synthetic ⌘V, previous-clipboard restore |
+| `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `paste_checked` / `paste_text_blocking`: clipboard write, synthetic ⌘V, previous-clipboard restore |
+| `apps/macos/src-tauri/src/dictation_target.rs` | Start target (VERBA-97): `capture_target`, `target_in_front`, `paste_to_target` |
 | `apps/macos/src-tauri/src/audio.rs` | Native microphone capture via `cpal`, written to WAV on a dedicated capture thread |
 | `apps/macos/src-tauri/src/hud.rs` | Floating, non-activating HUD window (show/hide/position owned by Rust so it never steals focus) |
 | `apps/macos/src-tauri/src/lib.rs` | App entry point: registers plugins, tray, and Tauri commands |

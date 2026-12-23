@@ -22,9 +22,9 @@ The target is fixed when the recording starts: the app, its focused window and, 
 - **Still in front:** the text is pasted as usual.
 - **Another app or window in front:** Verba brings the start window to the front, pastes, and brings your current app back. This interrupts you for a moment; keys you press in it go to the start window.
 - **herdr agent pane:** the text goes straight into the pane, without switching apps or panes.
-- **Clipboard instead:** if the start window is closed or doesn't come to the front, or Verba itself was in front at the start, nothing is pasted. The text stays on the clipboard, with a notice, and is in the history. With Secure Input on it also stays on the clipboard, but without a history entry.
+- **Clipboard instead:** if the start window is closed or doesn't come to the front, another herdr pane is in front (or herdr doesn't answer), or Verba itself was in front at the start, nothing is pasted. The text stays on the clipboard, with a notice, and is in the history. With Secure Input on it also stays on the clipboard, but without a history entry.
 - **Insert and submit:** Enter is sent only if Verba can confirm that the agent is still running there; otherwise the text is inserted and you press Enter yourself.
-- **Limits:** Verba knows the window, not the tab, text field or cursor position in it. If you switch the browser tab or click elsewhere in the same window, the text goes there. If an app doesn't report its window, only the app counts.
+- **Limits:** Verba knows the window, not the tab, text field or cursor position in it. If you switch the browser tab or click elsewhere in the same window, the text goes there. If an app doesn't report its window, only the app counts. In a herdr session other than the default one, Verba doesn't know the pane, so it never sends Enter there.
 
 ## Push-to-Talk and Toggle (right ⌘ / right ⌥)
 

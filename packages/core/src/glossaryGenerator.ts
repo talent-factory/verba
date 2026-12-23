@@ -307,7 +307,11 @@ export function parseDocs(content: string): string[] {
 function withoutCodeBlocks(markdown: string): string {
 	let open: string | undefined;
 	return markdown.split('\n').filter((line) => {
-		const [, fence, rest] = /^ {0,8}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+		// The rest is cut off, not matched: `.` stops at \r, which would miss the
+		// fence in a file with Windows line endings and backtrack on a long one.
+		const match = /^ {0,8}(`{3,}|~{3,})/.exec(line);
+		const fence = match?.[1];
+		const rest = line.slice(match?.[0].length ?? 0);
 		if (open !== undefined) {
 			// Only a bare fence of the same kind, at least as long, ends the block.
 			if (fence?.startsWith(open) && rest.trim() === '') { open = undefined; }

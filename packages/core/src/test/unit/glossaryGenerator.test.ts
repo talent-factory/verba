@@ -281,6 +281,7 @@ Some text here.
 		assert.deepStrictEqual(parseDocs('````md\n```\n# Inner\n```\n~~~\n````\n# After'), ['After']);
 		assert.deepStrictEqual(parseDocs('~~~\n```\n# Inner\n~~~~\n# After'), ['After']);
 		assert.deepStrictEqual(parseDocs('```sh\n# Inner\n```sh\n# Inner2\n```\n# After'), ['After'], 'a closing fence has no language');
+		assert.deepStrictEqual(parseDocs('```sh\r\n# Inner\r\n```\r\n# After\r\n'), ['After'], 'Windows line endings');
 	});
 
 	test('returns empty for content without headings or bold', () => {
@@ -342,6 +343,7 @@ suite('parsers on hostile input (VERBA-96)', () => {
 	test('long runs of whitespace or brackets take no quadratic time', () => {
 		const size = 512 * 1024;
 		const inputs = [' ', '\n', '\t', '[', '**', '# ', 'class ', '"a', '`'].map(s => s.repeat(size / s.length));
+		inputs.push(...['\r\n', '\u2028x'].map(end => '`'.repeat(size) + end));
 		const started = Date.now();
 		for (const input of inputs) {
 			parseDocs(input);

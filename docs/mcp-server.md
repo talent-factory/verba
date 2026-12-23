@@ -122,7 +122,7 @@ for them. The results are abridged.
     `verba-mcp` only transcribes **audio files that already exist**. It has no
     microphone access of its own. To dictate live into Claude Code or any other
     agent, use the macOS app (hotkey or push-to-talk): it pastes the cleaned
-    text into the frontmost window.
+    text into the window you started in.
 
 ### Quick start with the macOS app
 

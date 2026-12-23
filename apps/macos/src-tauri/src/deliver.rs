@@ -113,6 +113,27 @@ fn run_herdr(program: &str, argv: &[String], timeout: Duration) -> Result<(), St
     }
 }
 
+/// [`herdr_send`] with herdr injected.
+fn send(
+    pane_id: &str,
+    text: &str,
+    submit: bool,
+    agent_runs_in: impl FnOnce(&str) -> Option<bool>,
+    run: impl Fn(&[String]) -> Result<(), String>,
+) -> Result<HerdrOutcome, String> {
+    // The pane is the one the dictation started in (VERBA-97), so its agent
+    // may have quit meanwhile.
+    match agent_runs_in(pane_id) {
+        Some(true) => {}
+        Some(false) => return Err(format!("herdr confirms no agent in pane {pane_id}")),
+        None => return Err(format!("herdr did not say whether an agent runs in pane {pane_id}")),
+    }
+    let argvs = herdr_argvs(pane_id, text, submit);
+    run(&argvs[0])?;
+    let submit_ok = !submit || run(&argvs[1]).is_ok();
+    herdr_outcome(true, submit, submit_ok).map_err(|()| unreachable!("send-text succeeded above"))
+}
+
 /// Delivers `text` into the herdr pane `pane_id` via `herdr pane send-text`,
 /// then submits it with `herdr pane send-keys <pane> Enter` when `submit` is
 /// set. Runs on a blocking-pool thread since the underlying `herdr` calls
@@ -120,24 +141,16 @@ fn run_herdr(program: &str, argv: &[String], timeout: Duration) -> Result<(), St
 ///
 /// Returns `Ok(HerdrOutcome::Delivered)` or `Ok(HerdrOutcome::DeliveredNotSubmitted)`
 /// — never `Err` once the text has landed in the pane. Rejects with `Err` only
-/// when send-text itself failed (spawn error, non-zero exit, or timeout), i.e.
-/// nothing was delivered — the sole case where a caller may safely fall back
+/// when herdr confirms no agent in the pane or send-text itself failed (spawn error,
+/// non-zero exit, or timeout), i.e. nothing was delivered — the sole case where a caller may safely fall back
 /// to pasting without risking a double delivery.
 #[tauri::command]
 pub async fn herdr_send(pane_id: String, text: String, submit: bool) -> Result<HerdrOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let argvs = herdr_argvs(&pane_id, &text, submit);
-
-        run_herdr("herdr", &argvs[0], HERDR_TIMEOUT)?;
-
-        let submit_ok = !submit || run_herdr("herdr", &argvs[1], HERDR_TIMEOUT).is_ok();
-
-        // text_ok is always true here (an Err from send-text already returned
-        // above via `?`), so herdr_outcome's Err(()) branch is unreachable.
-        match herdr_outcome(true, submit, submit_ok) {
-            Ok(outcome) => Ok(outcome),
-            Err(()) => unreachable!("send-text already verified ok above"),
-        }
+        let program = crate::detect::herdr_program().ok_or("herdr not found")?;
+        send(&pane_id, &text, submit, crate::detect::agent_runs_in, |argv| {
+            run_herdr(&program.to_string_lossy(), argv, HERDR_TIMEOUT)
+        })
     })
     .await
     .map_err(|e| format!("herdr_send join failed: {e}"))?
@@ -146,6 +159,17 @@ pub async fn herdr_send(pane_id: String, text: String, submit: bool) -> Result<H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_sent_where_herdr_confirms_no_agent() {
+        let sent = std::cell::Cell::new(0);
+        let run = |_: &[String]| { sent.set(sent.get() + 1); Ok(()) };
+        assert!(send("p1", "rm x", true, |_| Some(false), run).unwrap_err().contains("no agent"));
+        assert!(send("p1", "rm x", true, |_| None, run).unwrap_err().contains("did not say"));
+        assert_eq!(sent.get(), 0);
+        assert_eq!(send("p1", "hi", true, |p| Some(p == "p1"), run), Ok(HerdrOutcome::Delivered));
+        assert_eq!(sent.get(), 2, "text and Enter");
+    }
 
     #[test]
     fn insert_builds_only_send_text() {

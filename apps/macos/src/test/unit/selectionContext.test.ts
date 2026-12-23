@@ -8,7 +8,7 @@ import { DictationController, type CleanupMeta, type ControllerDeps } from '../.
 import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, restoreOuterWhitespace, selectionForTarget, withSelectionRules, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
 import { selectTemplate, templateForCleanup } from '../../templateSelection';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
-import { createDeps } from './controller.test';
+import { createDeps, startTarget } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
 
 const never = <T>(): Promise<T> => new Promise<T>(() => {});
@@ -82,6 +82,9 @@ suite('selectionContext: template rules', () => {
 		assert.deepStrictEqual(await port.capture(), SELECTED);
 		assert.deepStrictEqual(invoke.args, [['selected_text', { terminalApps: ['com.apple.Terminal'] }]]);
 
+		await port.capture(7);
+		assert.deepStrictEqual(invoke.lastCall.args, ['selected_text', { terminalApps: ['com.apple.Terminal'], pid: 7 }]);
+
 		assert.strictEqual(port.required(), true);
 		config.activeTemplate = template('Freitext');
 		assert.strictEqual(port.required(), false);
@@ -98,7 +101,7 @@ suite('selectionContext: template rules', () => {
 		assert.throws(() => templateForCleanup(config, { class: 'generic' }, { selection: { kind: 'none' } }), /none could be read/);
 	});
 
-	test('text marked in another app never reaches the prompt for the app in front now', () => {
+	test('text marked in another app never reaches the prompt for the start target', () => {
 		const config = { templates: DEFAULT_TEMPLATES, activeTemplate: template('JavaDoc'), autoSelectTemplate: true };
 		const sent = (target: Parameters<typeof templateForCleanup>[1]) => {
 			const meta: CleanupMeta = { selection: SELECTED };
@@ -219,7 +222,7 @@ suite('selectionContext: DictationController', () => {
 		assert.strictEqual(context.selectedText, 'Der Server startet nicht.');
 		assert.ok(!JSON.stringify(run.deps.deepgram.transcribe.args).includes('Server'));
 		assert.ok(!JSON.stringify(run.history.record.args).includes('Server'));
-		assert.deepStrictEqual(run.deps.delivery.paste.args, [['cleaned text']]);
+		assert.deepStrictEqual(run.deps.delivery.paste.args.map((args: unknown[]) => args[0]), ['cleaned text']);
 	});
 
 	test('it ends up in the prompt core builds, before the transcript', () => {
@@ -240,18 +243,20 @@ suite('selectionContext: DictationController', () => {
 			const { deps, controller } = make(capture);
 			await dictate(controller);
 			assert.strictEqual('selectedText' in deps.cleanup.process.firstCall.args[1], false);
-			assert.deepStrictEqual(deps.delivery.paste.args, [['cleaned text']]);
+			assert.deepStrictEqual(deps.delivery.paste.args.map((args: unknown[]) => args[0]), ['cleaned text']);
 		}
 	});
 
-	test('a marked line break is pasted back, but never into a terminal the user switched to', async () => {
+	test('a marked line break is pasted back if the start app still has the same text marked', async () => {
 		const marked: SelectionCapture = { kind: 'text', text: 'Ein Satz.\n', pid: 7 };
-		for (const [now, pasted] of [[marked, 'A sentence.\n'], [{ kind: 'terminal' }, 'A sentence.']] as Array<[SelectionCapture, string]>) {
+		for (const [now, pasted] of [[marked, 'A sentence.\n'], [{ kind: 'none' }, 'A sentence.']] as Array<[SelectionCapture, string]>) {
 			const capture = sinon.stub().resolves(now);
 			capture.onFirstCall().resolves(marked);
 			const run = make(capture, { cleanup: cleanupWith(TRANSFORM, async () => 'A sentence.') });
 			await dictate(run.controller);
-			assert.deepStrictEqual(run.deps.delivery.paste.args, [[pasted]]);
+			assert.strictEqual(run.deps.delivery.paste.firstCall.args[0], pasted);
+			// Not the app in front by then (VERBA-97).
+			assert.deepStrictEqual(capture.args, [[], [startTarget({ class: 'generic' }).pid]]);
 		}
 	});
 
@@ -289,7 +294,7 @@ suite('selectionContext: DictationController', () => {
 
 		const nothingSelected = make(async () => ({ kind: 'none' }), { cleanup: failingKey });
 		await dictate(nothingSelected.controller);
-		assert.deepStrictEqual(nothingSelected.deps.delivery.paste.args, [['raw transcript']]);
+		assert.deepStrictEqual(nothingSelected.deps.delivery.paste.args.map((args: unknown[]) => args[0]), ['raw transcript']);
 	});
 
 	test('a selection that is too long is announced, and protected when the cleanup fails', async () => {
@@ -316,7 +321,7 @@ suite('selectionContext: DictationController', () => {
 		const run = make(async () => ({ kind: 'terminal' }), {
 			required: true, cleanup: { process: sinon.stub(), prepareApiKey: () => Promise.reject(new Error('no key')) },
 		});
-		run.deps.delivery.detectSurface.resolves({ class: 'agent', agent: 'claude', paneId: 'p1' });
+		run.deps.captureTarget.resolves(startTarget({ class: 'agent', agent: 'claude', paneId: 'p1' }));
 		await dictate(run.controller);
 		assert.deepStrictEqual(run.deps.delivery.herdrSend.args, [['p1', 'raw transcript', false]]);
 	});

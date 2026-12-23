@@ -23,7 +23,7 @@ which cannot run inside Tauri's WebView — see the Status section below.
   + Metal, `whisper_local.rs`; models downloaded from the tray, `models.rs`) —
   `transcription.provider: "local"`; Deepgram falls back to it when offline.
 - ✅ `CleanupService` post-processing (glossary, expansions, templates), then
-  paste into the frontmost app (`paste_text`) via clipboard write + synthetic
+  paste into the start window (`paste_to_target`) via clipboard write + synthetic
   ⌘V, with the previous clipboard content restored afterwards.
 - ✅ Config system at `~/.config/verba/config.json` (`language`, `glossary`,
   `expansions`, `templates`, `activeTemplate`); tray menu to switch

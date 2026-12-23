@@ -83,9 +83,12 @@ fn skipped(trusted: bool, front: Option<(i32, &str)>, own_pid: i32, terminal_app
     }
 }
 
-fn collect(terminal_apps: &[String]) -> Selection {
-    let front = crate::detect::frontmost_app();
-    let front = front.as_ref().map(|f| (f.pid, f.bundle_id.as_str()));
+fn collect(terminal_apps: &[String], pid: Option<i32>) -> Selection {
+    let front = match pid {
+        Some(pid) => crate::dictation_target::bundle_id_of(pid).flatten().map(|app| (pid, app)),
+        None => crate::detect::frontmost_app().map(|f| (f.pid, f.bundle_id)),
+    };
+    let front = front.as_ref().map(|(pid, app)| (*pid, app.as_str()));
     let trusted = crate::paste::has_accessibility_permission();
     skipped(trusted, front, std::process::id() as i32, terminal_apps).unwrap_or_else(|| match front {
         Some((pid, _)) => read_guarded(pid, crate::paste::secure_event_input_enabled, || ax::selected_text(pid)),
@@ -93,12 +96,13 @@ fn collect(terminal_apps: &[String]) -> Selection {
     })
 }
 
-/// Tauri command: the text selected in the frontmost app. Never fails; runs
+/// Tauri command: the text selected in the frontmost app, or in the
+/// app `pid` (a dictation's start app, which may be behind by now). Never fails; runs
 /// off the main thread, the frontend bounds how long it waits.
 #[tauri::command]
-pub async fn selected_text(terminal_apps: Vec<String>) -> Selection {
+pub async fn selected_text(terminal_apps: Vec<String>, pid: Option<i32>) -> Selection {
     let started = std::time::Instant::now();
-    let selection = tauri::async_runtime::spawn_blocking(move || collect(&terminal_apps)).await.unwrap_or_else(|err| {
+    let selection = tauri::async_runtime::spawn_blocking(move || collect(&terminal_apps, pid)).await.unwrap_or_else(|err| {
         eprintln!("[Verba] selected text task panicked: {err}");
         Selection::Unreadable { why: "task panicked" }
     });

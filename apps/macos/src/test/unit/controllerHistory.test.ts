@@ -4,7 +4,7 @@ import { NoSpeechError } from '@verba/core';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
 import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
 import { KeyPromptCoordinator } from '../../keyPrompt';
-import { createDeps } from './controller.test';
+import { createDeps, startTarget } from './controller.test';
 import { createFakePromptPorts } from './fakeKeyPromptPorts';
 import { useUiLanguage } from './uiLanguageHook';
 
@@ -160,7 +160,7 @@ suite('DictationController history (VERBA-13)', () => {
 			() => {}, // paste succeeds anyway
 			(d) => { d.delivery.hasAccessibility = sinon.stub().resolves(false); }, // shown
 			(d) => { d.delivery.paste = sinon.stub().rejects(new Error('broke')); }, // failed
-			(d) => { d.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'p1' }); }, // herdr
+			(d) => { d.captureTarget.resolves(startTarget({ class: 'agent', agent: 'claude', paneId: 'p1' })); }, // herdr
 		];
 		for (const path of paths) {
 			const deps = depsWithHistory(historyFake(secureTarget));
@@ -259,6 +259,7 @@ suite('DictationController history (VERBA-13)', () => {
 		const { ports } = createFakePromptPorts({ targetPid: null, autoAnswer: 'dg-key' });
 		const prompts = new KeyPromptCoordinator(ports);
 		const deps = depsWithHistory(historyFake({ bundleId: null, name: null, secureInput: false }));
+		deps.captureTarget.resolves(null);
 		const deepgram = {
 			...deps.deepgram,
 			prepareApiKey: async (signal?: AbortSignal) => { await prompts.request('Deepgram API key', signal); },

@@ -8,7 +8,7 @@ Get up and running with Verba in under a minute.
 2. Choose a template (e.g., "Freitext") — recording starts immediately.
 3. Speak naturally.
 4. Press `Cmd+Alt+V` again — recording stops, text is transcribed and processed.
-5. The result appears at your cursor position.
+5. The result appears where your cursor was when you started.
 
 From now on, your last template is reused automatically — just press `Cmd+Alt+V` to start recording immediately.
 

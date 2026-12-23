@@ -91,8 +91,8 @@ fn now_ms() -> i64 {
 
 /// Bundle id and display name of the frontmost app (both `None` if there is
 /// none or it is Verba itself), plus the Secure Event Input state, which is
-/// read in every case. Read when recording stops (the controller), while the
-/// user's app is still in front.
+/// read in every case. Read when recording stops (the controller), only
+/// for `secure_input`: the entry names the start target (VERBA-97).
 #[tauri::command]
 pub async fn frontmost_app_info() -> Result<TargetApp, String> {
     // Off the main thread: read right before `stop_capture`, so a busy main

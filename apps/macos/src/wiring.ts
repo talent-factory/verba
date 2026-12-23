@@ -88,7 +88,15 @@ export async function createDictationController(): Promise<{
 	const notifyMalformedConfig = (): void =>
 		notifier.warn(t('notify.malformedConfig'));
 
-	const configState = { current: await loadConfig(undefined, notifyMalformedConfig) };
+	// Every tray change reloads the config: notify only when the number changed.
+	let skippedExpansions = 0;
+	const notifySkippedExpansions = (count: number): void => {
+		if (count > 0 && count !== skippedExpansions) {
+			notifier.warn(t('notify.skippedExpansions', { count: String(count) }));
+		}
+		skippedExpansions = count;
+	};
+	const configState = { current: await loadConfig(undefined, notifyMalformedConfig, undefined, notifySkippedExpansions) };
 
 	// `activation.insertKey`/`submitKey` are resolved and validated here, but
 	// `activation.rs` still hardcodes right-Command/right-Option regardless of
@@ -219,7 +227,7 @@ export async function createDictationController(): Promise<{
 		try {
 			// Reload is the most likely place to hit a malformed hand-edit, so
 			// notify here too (not just at the initial load).
-			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current);
+			configState.current = await loadConfig(undefined, notifyMalformedConfig, configState.current, notifySkippedExpansions);
 			applyConfig(configState.current, {
 				setLanguage: (l) => { provider.setLanguage(l); whisper.setLanguage(l); },
 				setGlossary: (g) => { cleanup.setGlossary(g); localCleanup.setGlossary(g); },

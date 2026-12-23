@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -22,8 +22,8 @@ import { GlossaryGenerator } from './glossaryGenerator';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	cleanupFile, isValidExpansion, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
-	isSameInsertTarget, transcribeWithRetry,
+	cleanupFile, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
+	isSameInsertTarget, transcribeWithRetry, mergeExpansions, parseExpansionsFile,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -224,37 +224,34 @@ export function activate(context: vscode.ExtensionContext) {
 	applyGlossary();
 
 	function loadExpansions(): Expansion[] {
+		const warnSkipped = (skipped: number, source: string): void => {
+			if (skipped === 0) { return; }
+			const message = skippedExpansionsWarning(skipped, source);
+			console.warn(`[Verba] ${message}`);
+			vscode.window.showWarningMessage(`Verba: ${message}`);
+		};
+
 		const globalExpansions = resolvedVerbaConfig().expansions;
+		// The resolved config only holds the usable entries; count the others for the user.
+		warnSkipped(parseExpansions(vscode.workspace.getConfiguration('verba').get('expansions')).skipped, 'verba.expansions');
 
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		let workspaceExpansions: Expansion[] = [];
 		if (workspaceRoot) {
 			const expansionsPath = path.join(workspaceRoot, '.verba-expansions.json');
 			try {
-				const content = fs.readFileSync(expansionsPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					workspaceExpansions = parsed.filter(isValidExpansion);
-					const skippedWs = parsed.length - workspaceExpansions.length;
-					if (skippedWs > 0) {
-						console.warn(`[Verba] Skipped ${skippedWs} invalid entries in .verba-expansions.json`);
-						vscode.window.showWarningMessage(
-							`Verba: ${skippedWs} expansion(s) in .verba-expansions.json were skipped (each entry must have non-empty "abbreviation" and "expansion" strings).`
-						);
-					}
-				} else {
-					console.warn('[Verba] .verba-expansions.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-expansions.json must be a JSON array of {abbreviation, expansion} objects. Workspace expansions ignored.'
-					);
+				const { valid, skipped, warning } = parseExpansionsFile(fs.readFileSync(expansionsPath, 'utf-8'));
+				workspaceExpansions = valid;
+				if (warning) {
+					console.warn(`[Verba] ${warning}, ignoring`);
+					vscode.window.showWarningMessage(`Verba: ${warning}. Workspace expansions ignored.`);
 				}
+				warnSkipped(skipped, '.verba-expansions.json');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
+					const detail = err instanceof Error ? err.message : String(err);
 					console.warn('[Verba] Failed to read .verba-expansions.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-expansions.json (${detail}). Workspace expansions will not be applied.`
@@ -263,14 +260,9 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// Merge: workspace expansions override global ones with the same abbreviation.
-		// Abbreviations are lowercased for case-insensitive matching (the user may say "MFG", "mfg", or "Mfg").
-		const merged = new Map<string, Expansion>();
-		for (const e of [...globalExpansions, ...workspaceExpansions]) {
-			const key = e.abbreviation.toLowerCase();
-			merged.set(key, { abbreviation: key, expansion: e.expansion });
-		}
-		return [...merged.values()];
+		// Workspace expansions override global ones with the same abbreviation. Both lists
+		// are already filtered, so an unusable workspace entry never hides a global one.
+		return mergeExpansions(globalExpansions, workspaceExpansions);
 	}
 
 	function applyExpansions(): void {

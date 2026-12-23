@@ -38,6 +38,7 @@
   "ui.dismiss": "Schliessen",
 
   "notify.malformedConfig": "Verba: config.json hat einen Syntaxfehler und wurde ignoriert — es gelten die Standardwerte; Tray-Änderungen werden erst nach der Korrektur gespeichert (Tray → Konfiguration öffnen…).",
+  "notify.skippedExpansions": "Verba: {count} Abkürzung(en) in config.json werden ignoriert: leer, ungültig, mit unsichtbaren Zeichen oder zu lang (Kurzform max. 64, Langform max. 500 Zeichen).",
   "notify.customPttKeys": "Verba: Eigene Push-to-Talk-Tasten werden noch nicht unterstützt — es gelten rechte Befehlstaste / rechte Wahltaste.",
   "notify.hotkeyFailed": "Verba: Das Tastenkürzel {hotkey} liess sich nicht registrieren — eventuell nutzt es eine andere App. Es funktioniert erst, wenn das behoben ist.",
   "notify.recording": "Verba: Aufnahme …",

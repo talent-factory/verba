@@ -2,6 +2,7 @@ import defaultTemplatesData from './config/defaultTemplates.json';
 
 import type { ConfigProvider } from './adapters';
 import type { Expansion } from './cleanupService';
+import { MAX_ABBREVIATION_LENGTH, MAX_EXPANSION_LENGTH, parseExpansions } from './expansions';
 import { parseGlossaryEntries, prioritizeGlossary, type GlossaryEntry, type GlossaryTerm } from './glossary';
 
 /** A post-processing template. Union of both hosts' fields: `icon` (macOS tray + VS Code picker) + `fileTypes` (VS Code auto-select). */
@@ -400,15 +401,14 @@ function resolveStringArray(v: unknown): string[] {
 		: [];
 }
 
-function isValidExpansion(x: unknown): x is Expansion {
-	return !!x && typeof x === 'object'
-		&& typeof (x as Expansion).abbreviation === 'string'
-		&& typeof (x as Expansion).expansion === 'string';
-}
-
-/** Keeps only valid expansion entries; drops invalid entries per-element. */
+/** Keeps only usable expansion entries (`toSafeExpansion`, VERBA-94); the log
+ *  gives the number of dropped ones, never their content. */
 function resolveExpansionArray(v: unknown): Expansion[] {
-	return Array.isArray(v) ? v.filter(isValidExpansion) : [];
+	const { valid, skipped } = parseExpansions(v);
+	if (skipped > 0) {
+		console.warn(`[Verba] Ignored ${skipped} ${skipped === 1 ? 'expansion' : 'expansions'}: blank or malformed, with an invalid character, or too long (abbreviation over ${MAX_ABBREVIATION_LENGTH} or expansion over ${MAX_EXPANSION_LENGTH} characters)`);
+	}
+	return valid;
 }
 function isTemplateArray(v: unknown): v is Template[] {
 	return Array.isArray(v) && v.length > 0 && v.every(

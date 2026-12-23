@@ -1088,7 +1088,7 @@ suite('CleanupService', () => {
 				'raw newlines should not appear in quoted abbreviation');
 		});
 
-		test('sanitizes double quotes in expansion values to prevent prompt injection', async () => {
+		test('keeps double quotes in expansion values, JSON-escaped (VERBA-94)', async () => {
 			service.setExpansions([
 				{ abbreviation: 'test', expansion: 'say "hello" world' },
 			]);
@@ -1100,8 +1100,8 @@ suite('CleanupService', () => {
 			await service.process('test input');
 
 			const callArgs = fakeClient.messages.create.firstCall.args[0];
-			assert.ok(callArgs.system.includes("say 'hello' world"),
-				'double quotes in expansion should be replaced with single quotes');
+			assert.ok(callArgs.system.includes('"say \\"hello\\" world"'),
+				'double quotes in expansion should be escaped, not changed');
 			assert.ok(!callArgs.system.includes('say "hello"'),
 				'raw double quotes should not appear in expansion text');
 		});

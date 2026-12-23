@@ -178,6 +178,14 @@ suite('CleanupService', () => {
 			}
 		});
 
+		test('marked text whose content is not sent counts too (too long, unreadable)', async () => {
+			const marked = { mayReplaceSelection: true };
+			fakeClient.messages.create.resolves(answer('max_tokens'));
+			await assert.rejects(() => service.process('kürzen', marked), /cut off/);
+			fakeClient.messages.create.resolves({ ...answer('end_turn'), content: [{ type: 'text', text: '' }] });
+			await assert.rejects(() => service.process('kürzen', marked), /empty response.*not modified/);
+		});
+
 		test('without a selection a cut answer is still delivered', async () => {
 			fakeClient.messages.create.resolves(answer('max_tokens'));
 			assert.strictEqual(await service.process('kürzen'), 'private par');

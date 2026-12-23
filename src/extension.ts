@@ -122,6 +122,12 @@ export function activate(context: vscode.ExtensionContext) {
 		statusBar.setRetrying(attempt, maxAttempts);
 	};
 	const costTracker = new CostTracker(context.globalState, notifier);
+	/** Records the last Claude call once; also after a rejected answer, which is billed all the same. */
+	const trackCleanupUsage = (): void => {
+		const usage = cleanupService.lastUsage;
+		cleanupService.lastUsage = undefined;
+		if (usage) { costTracker.trackClaudeUsage(usage.inputTokens, usage.outputTokens); }
+	};
 	const maxHistoryEntries = vscode.workspace.getConfiguration('verba').get<number>('history.maxEntries', 500);
 	const historyManager = new HistoryManager(context.globalState, maxHistoryEntries, notifier);
 	let selectedTemplate: Template | undefined;
@@ -499,13 +505,6 @@ export function activate(context: vscode.ExtensionContext) {
 						(charCount) => statusBar.setProcessing(charCount),
 						abortController.signal,
 					);
-					if (cleanupService.lastUsage) {
-						costTracker.trackClaudeUsage(
-							cleanupService.lastUsage.inputTokens,
-							cleanupService.lastUsage.outputTokens,
-						);
-						cleanupService.lastUsage = undefined; // Consume to prevent double-counting
-					}
 				} catch (err: unknown) {
 					if (err instanceof Error && err.name === 'AbortError') {
 						statusBar.setIdle(template?.name);
@@ -515,6 +514,7 @@ export function activate(context: vscode.ExtensionContext) {
 					throw err;
 				} finally {
 					processingAbortController = null;
+					trackCleanupUsage();
 				}
 				console.log(`[Verba] Final text (${transcript.length} chars): ${transcript.substring(0, 200)}`);
 
@@ -1425,13 +1425,6 @@ export function activate(context: vscode.ExtensionContext) {
 								(_charCount) => statusBar.setRecordingContinuous(continuousSegmentsInserted, true),
 								abortController.signal,
 							);
-							if (cleanupService.lastUsage) {
-								costTracker.trackClaudeUsage(
-									cleanupService.lastUsage.inputTokens,
-									cleanupService.lastUsage.outputTokens,
-								);
-								cleanupService.lastUsage = undefined;
-							}
 						} catch (err: unknown) {
 							if (err instanceof Error && (
 								err.name === 'AbortError'
@@ -1445,18 +1438,28 @@ export function activate(context: vscode.ExtensionContext) {
 							const httpStatus = err instanceof Error ? (err as any).status : undefined;
 							console.error('[Verba] Claude cleanup failed for segment:', err);
 
+							// Over a selection the spoken text may be an instruction: never
+							// insert it there (VERBA-89).
+							const outcome = capturedText ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
 							if (httpStatus === 401 || httpStatus === 403) {
 								vscode.window.showErrorMessage(
-									'Verba: Claude API key invalid or expired. Raw transcript inserted. Fix via "Verba: Manage API Keys".'
+									`Verba: Claude API key invalid or expired. ${outcome} Fix via "Verba: Manage API Keys".`
 								);
 							} else {
 								vscode.window.showWarningMessage(
-									`Verba: Post-processing failed for segment. Raw transcript inserted. (${message})`
+									`Verba: Post-processing failed for segment. ${outcome} (${message})`
 								);
+							}
+							if (capturedText) {
+								await vscode.env.clipboard.writeText(rawTranscript);
+								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', vscode.window.activeTextEditor?.document.languageId);
+								statusBar.setRecordingContinuous(continuousSegmentsInserted);
+								return;
 							}
 							transcript = rawTranscript;
 						} finally {
 							continuousAbortController = null;
+							trackCleanupUsage();
 						}
 
 						// Prepend separator between segments (space or newline)

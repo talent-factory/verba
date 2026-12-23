@@ -178,6 +178,11 @@ function logExcerpt(answer: string, context: PipelineContext | undefined): strin
 	return context?.selectedText ? '' : `: ${answer.substring(0, 200)}`;
 }
 
+/** Whether the answer replaces marked text, so that it must be complete (VERBA-89). */
+export function replacesSelection(context: PipelineContext | undefined): boolean {
+	return !!context?.selectedText || context?.mayReplaceSelection === true;
+}
+
 /** Stand-in for a stream that ended without a final message. */
 const STOP_REASON_UNKNOWN = 'unknown';
 
@@ -187,7 +192,7 @@ const STOP_REASON_UNKNOWN = 'unknown';
  * rest. Only a normal end counts (`undefined`: a fake or proxy without the field).
  */
 function assertCompleteForSelection(stopReason: string | null | undefined, context: PipelineContext | undefined): void {
-	if (!context?.selectedText || stopReason === undefined || stopReason === 'end_turn' || stopReason === 'stop_sequence') { return; }
+	if (!replacesSelection(context) || stopReason === undefined || stopReason === 'end_turn' || stopReason === 'stop_sequence') { return; }
 	throw new Error(stopReason === 'max_tokens'
 		? 'Post-processing was cut off: the answer is too long. Your selection was not modified. Select less text and try again.'
 		: `Post-processing returned an incomplete answer (${stopReason}). Your selection was not modified. Try again.`);
@@ -298,7 +303,7 @@ export class CleanupService implements ProcessingStage {
 		console.log(`[Verba] Claude response (${(text || '').length} chars)${logExcerpt(text || '', context)}`);
 		assertCompleteForSelection(response!.stop_reason, context);
 
-		return this.fallbackIfEmpty(stripOuterCodeFence(text), input, !!context?.selectedText);
+		return this.fallbackIfEmpty(stripOuterCodeFence(text), input, replacesSelection(context));
 	}
 
 	/**
@@ -390,7 +395,7 @@ export class CleanupService implements ProcessingStage {
 		console.log(`[Verba] Claude streaming response (${accumulated.length} chars)${logExcerpt(accumulated, context)}`);
 		assertCompleteForSelection(stopReason, context);
 
-		return this.fallbackIfEmpty(stripOuterCodeFence(accumulated), input, !!context?.selectedText);
+		return this.fallbackIfEmpty(stripOuterCodeFence(accumulated), input, replacesSelection(context));
 	}
 
 	private async prepareRequest(

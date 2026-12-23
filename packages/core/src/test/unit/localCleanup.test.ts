@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as sinon from 'sinon';
 
 import {
 	buildLocalCleanupMessages,
@@ -170,10 +171,23 @@ suite('LocalCleanupService', () => {
 		await assert.rejects(() => service.process('übersetzen', { selectedText: 'Hallo' }), /selection was not modified/);
 	});
 
-	test('Freitext keeps the length guard with text selected (VERBA-89)', async () => {
-		const service = new LocalCleanupService(new FakeTransport(() => chat('Die Katze sitzt am Fenster und ist still. '.repeat(6))));
-		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})), { selectedText: 'Ein Satz.' });
-		await assert.rejects(() => service.process('schreib ein Gedicht über Katzen', context), LocalCleanupRejectedError);
+	test('marked text whose content is not sent is protected too, and the length guard stays (VERBA-89)', async () => {
+		const context = cleanupContextFor(resolveConfig(new ObjectConfigProvider({})), { mayReplaceSelection: true });
+		const run = (body: string) => new LocalCleanupService(new FakeTransport(() => ({ status: 200, body }))).process('schreib ein Gedicht', context);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: 'Halb' }, done_reason: 'length' })), /cut off/);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: '' }, done_reason: 'stop' })), /not modified/);
+		await assert.rejects(() => run(JSON.stringify({ message: { content: 'Die Katze sitzt still. '.repeat(9) } })), LocalCleanupRejectedError);
+	});
+
+	test('over a selection Ollama must report a context overflow instead of dropping text (VERBA-89)', async () => {
+		const transport = new FakeTransport(() => chat('Text.'));
+		const post = sinon.spy(transport, 'post');
+		const service = new LocalCleanupService(transport);
+		await service.process('kürzen', { selectedText: 'Ein Satz.' });
+		await service.process('kürzen');
+		const [selected, plain] = post.args.map(([, body]) => body as { truncate?: boolean; shift?: boolean });
+		assert.deepStrictEqual([selected.truncate, selected.shift], [false, false]);
+		assert.deepStrictEqual([plain.truncate, plain.shift], [undefined, undefined]);
 	});
 
 	test('a missing model is a LocalCleanupModelMissingError naming the pull command', async () => {

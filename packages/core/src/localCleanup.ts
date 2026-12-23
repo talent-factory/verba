@@ -1,5 +1,5 @@
 import type { PipelineContext } from './pipeline';
-import { buildCleanupPrompt, stripOuterCodeFence, type Expansion } from './cleanupService';
+import { buildCleanupPrompt, replacesSelection, stripOuterCodeFence, type Expansion } from './cleanupService';
 import { isSafeGlossaryTerm } from './glossary';
 import { DEFAULT_LOCAL_CLEANUP_MODEL, DEFAULT_TEMPLATES, PLAIN_CLEANUP_TEMPLATE_NAME, isLanguageCode } from './config';
 
@@ -87,6 +87,8 @@ export interface OllamaChatRequest {
 	think: false;
 	keep_alive: string;
 	options: { temperature: number; num_ctx: number };
+	truncate?: false;
+	shift?: false;
 	messages: OllamaChatMessage[];
 }
 
@@ -353,7 +355,13 @@ export class LocalCleanupService {
 	async process(input: string, context?: PipelineContext, signal?: AbortSignal): Promise<string> {
 		this.assertLocalModel();
 		const messages = buildLocalCleanupMessages(input, context, context?.glossary ?? this.glossary, this.expansions);
-		const res = await this.transport.post('/api/chat', this.request(messages), signal);
+		const replacing = replacesSelection(context);
+		const res = await this.transport.post('/api/chat', {
+			...this.request(messages),
+			// By default Ollama drops context on overflow and still reports "stop"
+			// (measured with 0.40.25); older versions ignore the fields.
+			...(replacing && { truncate: false, shift: false }),
+		}, signal);
 		this.checkStatus(res);
 		let content: unknown;
 		let doneReason: unknown;
@@ -367,20 +375,17 @@ export class LocalCleanupService {
 		const text = stripOuterCodeFence(stripThinking(typeof content === 'string' ? content : '')).trim();
 		console.log(`[Verba] local cleanup (${this.model}, ${text.length} chars)`);
 
-		const hasSelection = !!context?.selectedText;
 		// The answer replaces the selection: a cut one would lose its rest (VERBA-89).
-		if (hasSelection && doneReason === 'length') {
+		if (replacing && doneReason === 'length') {
 			throw new Error('Local cleanup was cut off: the answer is too long. Your selection was not modified.');
 		}
 		if (!text) {
-			if (hasSelection) {
+			if (replacing) {
 				throw new Error('Local cleanup returned an empty response. Your selection was not modified.');
 			}
 			throw new LocalCleanupRejectedError('the local model returned an empty response');
 		}
-		// Freitext stays a plain cleanup with text selected: its dictation is the replacement.
-		const plain = context?.plainCleanup === true || (isPlainCleanup(context) && !hasSelection);
-		if (plain && looksLikeAnAnswer(input, text)) {
+		if (isPlainCleanup(context) && !context?.selectedText && looksLikeAnAnswer(input, text)) {
 			console.warn(`[Verba] local cleanup output is ${text.length} chars for a ${input.length}-char transcript; using the raw transcript`);
 			throw new LocalCleanupRejectedError('the local model answered the dictation instead of cleaning it');
 		}

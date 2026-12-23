@@ -284,6 +284,26 @@ suite('Extension', () => {
 				await stopped;
 			});
 
+			test('the shortcut also ends a cleanup that waits for the Anthropic key', async () => {
+				let answer: (key: undefined) => void = () => {};
+				const inputBox = (vscode.window.showInputBox as unknown as sinon.SinonStub).callsFake((options) =>
+					/Deepgram/.test(options?.prompt ?? '') ? Promise.resolve('dg-not-a-real-key') : new Promise((resolve) => { answer = resolve; }));
+				try {
+					const socket = await startRunning();
+					say(socket, 'last words');
+					await set('provider', 'local');
+					await until('key prompt', () => inputBox.calledWithMatch({ prompt: sinon.match(/Anthropic/) }));
+
+					await start();
+					await until('message', () => showWarning.calledWithMatch(sinon.match(/post-processing was cancelled. The text is on the clipboard/)));
+					assert.strictEqual(await vscode.env.clipboard.readText(), 'last words');
+				} finally {
+					answer(undefined);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				assert.strictEqual(vscode.window.activeTextEditor?.document.getText(), '', 'inserted after the prompt closed');
+			});
+
 			test('the shortcut ends a stuck cleanup and holds all remaining words', async () => {
 				(vscode.window.showInputBox as unknown as sinon.SinonStub).resolves('not-a-real-key');
 				const realFetch = globalThis.fetch;
@@ -299,6 +319,12 @@ suite('Extension', () => {
 					say(socket, 'two');
 					await set('provider', 'local');
 					await ended(socket);
+
+					const recordings = () => (child_process.spawn as sinon.SinonStub).getCalls().filter(c => /ffmpeg/.test(c.args[0])).length;
+					const before = recordings();
+					await vscode.commands.executeCommand('dictation.start');
+					assert.ok(showWarning.calledWithMatch(sinon.match(/still finishing/)), 'single dictation started during the stop');
+					assert.strictEqual(recordings(), before);
 
 					await start();
 					await until('message', () => showWarning.calledWithMatch(sinon.match(/post-processing was cancelled. The text is on the clipboard/)));

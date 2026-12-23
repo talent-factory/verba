@@ -593,6 +593,13 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
+			// The end of the drain would show idle over a running recording.
+			if (continuousStopInProgress) {
+				vscode.window.showWarningMessage(
+					'Verba: Continuous dictation is still finishing. Try again in a moment, or press its shortcut to cancel the post-processing.'
+				);
+				return;
+			}
 			dictationStarting = true;
 			let target: VerbaTarget | undefined;
 			try {
@@ -1510,15 +1517,19 @@ export function activate(context: vscode.ExtensionContext) {
 						};
 						const abortController = new AbortController();
 						continuousAbortController = abortController;
+						// The cleanup looks at the signal only once it has an API key.
+						const aborted = new Promise<never>((_resolve, reject) => {
+							abortController.signal.addEventListener('abort', () => reject(new Error('Dictation cancelled')), { once: true });
+						});
 
 						let transcript: string;
 						try {
-							transcript = await cleanupService.processStreaming(
+							transcript = await Promise.race([aborted, cleanupService.processStreaming(
 								rawTranscript,
 								pipelineContext,
 								(_charCount) => statusBar.setRecordingContinuous(continuousSegmentsInserted, true),
 								abortController.signal,
-							);
+							)]);
 						} catch (err: unknown) {
 							if (err instanceof Error && (
 								err.name === 'AbortError'

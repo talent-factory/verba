@@ -218,7 +218,7 @@ suite('Extension', () => {
 				assert.ok(!(child_process.spawn as sinon.SinonStub).getCalls().some(c => /ffmpeg/.test(c.args[0])));
 			});
 
-			test('local stops a running session; its last words go to the clipboard, not into the file in front', async () => {
+			test('local stops a running session; its last words go to the start file, not into the one in front', async () => {
 				const dictated = await vscode.workspace.openTextDocument({ content: '' });
 				await vscode.window.showTextDocument(dictated);
 				const run = start();
@@ -236,13 +236,11 @@ suite('Extension', () => {
 				socket.send.resetHistory();
 				proc.stdout.emit('data', Buffer.from([1, 2]));
 
-				await until('held text', () => showWarning.calledWithMatch(/raw transcript is on the clipboard/));
+				await until('last words', () => dictated.getText() === 'last words');
 				await new Promise((resolve) => setTimeout(resolve, 200));
 				assert.ok(write.calledWith('q'), 'ffmpeg was not stopped');
 				assert.ok(!socket.send.getCalls().some(c => typeof c.args[0] !== 'string'), 'audio sent after the change');
-				assert.strictEqual(await vscode.env.clipboard.readText(), 'last words');
 				assert.strictEqual(other.getText(), '{}');
-				assert.strictEqual(dictated.getText(), '');
 			});
 
 			const say = (socket: FakeSocket, transcript: string) =>
@@ -260,18 +258,16 @@ suite('Extension', () => {
 			const ended = (socket: FakeSocket) => until('end of the session', () =>
 				socket.send.getCalls().filter(c => /CloseStream/.test(String(c.args[0]))).length >= 2);
 
-			test('the last words follow the dictation into another file', async () => {
+			test('the last words go to the clipboard if the start file was closed', async () => {
 				const socket = await startRunning();
-				const second = await vscode.workspace.openTextDocument({ content: '' });
-				await vscode.window.showTextDocument(second, { preview: false });
-				say(socket, 'first');
-				socket.receive({ type: 'UtteranceEnd' });
-				await until('first segment', () => second.getText() === 'first');
-
+				await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+				const other = await vscode.workspace.openTextDocument({ content: 'other' });
+				await vscode.window.showTextDocument(other, { preview: false });
 				say(socket, 'last words');
 				await set('provider', 'local');
-				await until('last segment', () => second.getText() !== 'first');
-				assert.strictEqual(second.getText().replace(/\r/g, ''), 'first\nlast words');
+				await until('held text', () => showWarning.calledWithMatch(sinon.match(/the file was closed. The text is on the clipboard/)));
+				assert.strictEqual(await vscode.env.clipboard.readText(), 'last words');
+				assert.strictEqual(other.getText(), 'other');
 				await ended(socket);
 			});
 
@@ -290,7 +286,6 @@ suite('Extension', () => {
 
 			test('the shortcut ends a stuck cleanup and holds all remaining words', async () => {
 				(vscode.window.showInputBox as unknown as sinon.SinonStub).resolves('not-a-real-key');
-				const showInfo = sinon.stub(vscode.window, 'showInformationMessage').resolves(undefined);
 				const realFetch = globalThis.fetch;
 				const hanging = sinon.stub().callsFake((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
 					init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
@@ -306,7 +301,7 @@ suite('Extension', () => {
 					await ended(socket);
 
 					await start();
-					await until('message', () => showInfo.calledWithMatch(sinon.match(/raw transcript is on the clipboard/)));
+					await until('message', () => showWarning.calledWithMatch(sinon.match(/post-processing was cancelled. The text is on the clipboard/)));
 					await new Promise((resolve) => setTimeout(resolve, 200));
 					assert.strictEqual(await vscode.env.clipboard.readText(), 'one\ntwo');
 					assert.strictEqual(vscode.window.activeTextEditor?.document.getText(), '');

@@ -32,15 +32,15 @@ export function needsSelection(template: Pick<Template, 'prompt'>): boolean {
 	return template.prompt.includes('<selection>');
 }
 
-/** The controller's `selection` port: reads nothing unless `cleanup.selectionContext` is on. */
+/** The controller's `selection` port, for the app in front or the one with `pid`: reads nothing unless `cleanup.selectionContext` is on. */
 export function createSelectionPort(
 	invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
 	config: () => Pick<ResolvedConfig, 'terminalApps' | 'activeTemplate'> & { selectionContext: boolean },
-): { capture(): Promise<SelectionCapture>; required(): boolean } {
+): { capture(pid?: number): Promise<SelectionCapture>; required(): boolean } {
 	return {
-		capture: async () => {
+		capture: async (pid) => {
 			const { selectionContext, terminalApps } = config();
-			return selectionContext ? invoke<SelectionCapture>('selected_text', { terminalApps }) : { kind: 'off' };
+			return selectionContext ? invoke<SelectionCapture>('selected_text', { terminalApps, ...(pid !== undefined && { pid }) }) : { kind: 'off' };
 		},
 		required: () => needsSelection(config().activeTemplate),
 	};
@@ -78,9 +78,10 @@ export function protectsBeforeTemplate(selection: SelectionCapture, required: bo
 
 /**
  * The selection as it counts for the app the result goes to. Text marked in
- * another app is dropped: the user switched while recording, and what a mail or
+ * another app is dropped: the user switched just as the recording started
+ * (selection and start target are read separately), and what a mail or
  * web page says must not end up in the prompt for an agent pane. An unknown app
- * counts as another one. In the new app something may be marked; an agent pane
+ * counts as another one. In the target app something may be marked; an agent pane
  * holds nothing that could be replaced.
  */
 export function selectionForTarget(selection: SelectionCapture | undefined, target: { class: string; pid?: number }): SelectionCapture | undefined {

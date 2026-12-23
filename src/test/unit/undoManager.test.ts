@@ -13,6 +13,8 @@ import {
 	UndoResult,
 } from '../../undoManager';
 
+const terminal = { sendText: (): void => {} };
+
 suite('undoManager', () => {
 	teardown(() => {
 		clearLastDictation();
@@ -195,7 +197,7 @@ suite('undoManager', () => {
 
 		test('stores and retrieves a terminal dictation record', () => {
 			const record: DictationRecord = {
-				type: 'terminal',
+				type: 'terminal', terminal,
 				insertedText: 'npm install',
 				wasExecuted: false,
 			};
@@ -205,7 +207,7 @@ suite('undoManager', () => {
 
 		test('stores terminal record with wasExecuted flag', () => {
 			const record: DictationRecord = {
-				type: 'terminal',
+				type: 'terminal', terminal,
 				insertedText: 'ls -la',
 				wasExecuted: true,
 			};
@@ -227,7 +229,7 @@ suite('undoManager', () => {
 				originalTexts: [''],
 			});
 			const second: DictationRecord = {
-				type: 'terminal',
+				type: 'terminal', terminal,
 				insertedText: 'second',
 				wasExecuted: false,
 			};
@@ -237,7 +239,7 @@ suite('undoManager', () => {
 
 		test('clearLastDictation removes the record', () => {
 			recordDictation({
-				type: 'terminal',
+				type: 'terminal', terminal,
 				insertedText: 'hello',
 				wasExecuted: false,
 			});
@@ -251,7 +253,6 @@ suite('undoManager', () => {
 	suite('executeUndo', () => {
 		function makeDeps(overrides: Partial<UndoDeps> = {}): UndoDeps {
 			return {
-				getActiveTerminal: () => undefined,
 				findEditorForUri: () => undefined,
 				openDocument: () => Promise.reject(new Error('not implemented')),
 				...overrides,
@@ -272,34 +273,27 @@ suite('undoManager', () => {
 		});
 
 		test('terminal undo with wasExecuted clears record and returns terminal-was-executed', async () => {
-			recordDictation({ type: 'terminal', insertedText: 'ls', wasExecuted: true });
+			recordDictation({ type: 'terminal', terminal, insertedText: 'ls', wasExecuted: true });
 			const result = await executeUndo(makeDeps());
 			assert.strictEqual(result.status, 'terminal-was-executed');
 			assert.strictEqual(getLastDictation(), undefined);
 		});
 
-		test('terminal undo with no active terminal clears record and returns terminal-no-terminal', async () => {
-			recordDictation({ type: 'terminal', insertedText: 'hello', wasExecuted: false });
-			const result = await executeUndo(makeDeps({ getActiveTerminal: () => undefined }));
-			assert.strictEqual(result.status, 'terminal-no-terminal');
+		test('terminal undo with no active terminal clears record and returns terminal-closed', async () => {
+			recordDictation({ type: 'terminal', terminal: { ...terminal, exitStatus: { code: 0 } }, insertedText: 'hello', wasExecuted: false });
+			const result = await executeUndo(makeDeps());
+			assert.strictEqual(result.status, 'terminal-closed');
 			assert.strictEqual(getLastDictation(), undefined);
 		});
 
 		test('terminal undo sends backspace characters and clears record', async () => {
-			recordDictation({ type: 'terminal', insertedText: 'abc', wasExecuted: false });
-			let sentText = '';
-			let sentAddNewline: boolean | undefined;
-			const result = await executeUndo(makeDeps({
-				getActiveTerminal: () => ({
-					sendText: (text: string, addNewline: boolean) => {
-						sentText = text;
-						sentAddNewline = addNewline;
-					},
-				}),
-			}));
+			const sent: unknown[][] = [];
+			// Its own terminal, not the one active at the undo (VERBA-97).
+			const start = { sendText: (...args: unknown[]) => { sent.push(args); } };
+			recordDictation({ type: 'terminal', terminal: start, insertedText: 'abc', wasExecuted: false });
+			const result = await executeUndo(makeDeps());
 			assert.strictEqual(result.status, 'terminal-undone');
-			assert.strictEqual(sentText, '\x7F\x7F\x7F');
-			assert.strictEqual(sentAddNewline, false);
+			assert.deepStrictEqual(sent, [['\x7F\x7F\x7F', false]]);
 			assert.strictEqual(getLastDictation(), undefined);
 		});
 

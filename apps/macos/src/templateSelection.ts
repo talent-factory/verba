@@ -8,10 +8,10 @@ import { applySelectionRules, needsSelection, selectionForTarget, type Selection
  */
 
 /**
- * The dictation's target, from `detect_target` (`detect.rs`): the surface plus
+ * The dictation's target, from `capture_target` (`detect.rs`, `dictation_target.rs`): the surface plus
  * the frontmost app and the file extensions in an editor's window title, the
- * open file's first. The title itself never leaves Rust. `detect_surface` (continuous
- * dictation) sends neither, so only the agent rule applies there.
+ * open file's first. The title itself never leaves Rust. A continuous
+ * dictation goes through {@link agentRuleOnly}.
  */
 export type DictationTarget = DetectedSurface & { bundleId?: string; pid?: number; fileExts?: string[] };
 
@@ -127,4 +127,13 @@ export function resolveAutoSelectTemplate(config: Record<string, unknown>, malfo
 	if (typeof raw === 'boolean') { return raw; }
 	console.warn('[Verba] `autoSelectTemplate` is not true/false; automatic template choice off');
 	return false;
+}
+
+/**
+ * The target as a continuous dictation's template choice sees it: only the
+ * agent rule applies, since a template like E-Mail or JavaDoc would wrap every
+ * single utterance.
+ */
+export function agentRuleOnly(target: DictationTarget): DictationTarget {
+	return { ...target, bundleId: undefined, fileExts: undefined };
 }

@@ -27,7 +27,7 @@ Push-to-talk and toggle on right ⌘ / right ⌥, Esc to discard a recording and
 
 ## Accessibility
 
-Pasting the cleaned transcript into the frontmost app is done via a synthetic ⌘V keystroke (clipboard write + a posted key event), which macOS only allows for processes trusted for **Accessibility**.
+Pasting the cleaned transcript into the window you started in is done via a synthetic ⌘V keystroke (clipboard write + a posted key event), which macOS only allows for processes trusted for **Accessibility**.
 
 Verba checks this passively before every paste with the `has_accessibility_permission` command (wraps `AXIsProcessTrusted()` — a check that never triggers the system's own permission dialog on its own). If the permission is missing:
 
@@ -46,7 +46,7 @@ Verba also uses Accessibility to read which file the editor window in front show
 |------------|----------|------------|
 | Microphone | Recording your dictation | Recording fails — no audio can be captured |
 | Input Monitoring | Right ⌘ / right ⌥ push-to-talk and toggle, Esc | Those keys do nothing; `Ctrl+Alt+D` still works |
-| Accessibility | Synthetic ⌘V paste into the frontmost app | Nothing gets pasted automatically; the transcript is shown in-app instead |
+| Accessibility | Bringing the start window to the front and the synthetic ⌘V paste | Nothing gets pasted automatically; the transcript is shown in-app instead |
 
 ## Next Steps
 

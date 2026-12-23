@@ -210,16 +210,3 @@ export async function transcribeWithRetry<T>(
 		}
 	}
 }
-
-/** Where `insertText` would put a text: the active document and terminal. */
-export interface InsertTarget {
-	document?: { readonly languageId: string };
-	terminal?: object;
-}
-
-/** Whether `insertText` would write to the same place now as `before` (same priority rules). */
-export function isSameInsertTarget(before: InsertTarget, now: InsertTarget, preferTerminal: boolean): boolean {
-	const resolve = (t: InsertTarget) => (preferTerminal && t.terminal) || t.document || t.terminal;
-	const target = resolve(now);
-	return target !== undefined && target === resolve(before);
-}

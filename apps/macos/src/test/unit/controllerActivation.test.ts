@@ -6,7 +6,7 @@ import type { ActivationMode } from '@verba/core';
 import { DictationController, type ControllerDeps, type PttRelease } from '../../controller';
 import type { Intent } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
-import { createDeps } from './controller.test';
+import { createDeps, startTarget } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
 
 /** A macrotask flush, so queued async work settles. */
@@ -74,7 +74,7 @@ suite('DictationController activation modes (VERBA-11)', () => {
 		test('the stop key decides the intent: right-Option stops with submit', async () => {
 			const delivered: Intent[] = [];
 			const t = setup('toggle');
-			t.deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'p' });
+			t.deps.captureTarget.resolves(startTarget({ class: 'agent', agent: 'claude', paneId: 'p' }));
 			t.deps.delivery.herdrSend = sinon.stub().callsFake(async (_p: string, _t: string, submit: boolean) => {
 				delivered.push(submit ? 'submit' : 'insert');
 				return 'delivered';
@@ -270,7 +270,7 @@ suite('DictationController activation modes (VERBA-11)', () => {
 		test('a hotkey recording is latched: a clean right-⌥ tap stops it with submit', async () => {
 			const delivered: Intent[] = [];
 			const t = setup('push-to-talk');
-			t.deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'p' });
+			t.deps.captureTarget.resolves(startTarget({ class: 'agent', agent: 'claude', paneId: 'p' }));
 			t.deps.delivery.herdrSend = sinon.stub().callsFake(async (_p: string, _t: string, submit: boolean) => {
 				delivered.push(submit ? 'submit' : 'insert');
 				return 'delivered';

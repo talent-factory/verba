@@ -7,6 +7,7 @@ import { PasteLastBinding, applyShortcutBindings } from './pasteLast';
 import type { PttRelease } from './controller';
 import type { PreviewEvent, SessionSummary, UtteranceEvent } from './continuous';
 import { t } from './i18n';
+import { cancelOpenPrompts } from './ui';
 
 /** Default global hotkey. User-configurable later (M4); avoids common clashes. */
 const HOTKEY = 'Control+Alt+D';
@@ -65,6 +66,9 @@ async function main(): Promise<void> {
 	// Recompute now and then, so the tray's month total turns over at the start
 	// of a month without a dictation (Rust rebuilds the menu only on a change).
 	setInterval(() => { void costs.publish(); }, COST_REFRESH_MS);
+	// The window was closed, i.e. hidden (`main_window.rs`).
+	void listen('main:closed', () => { cancelOpenPrompts(); });
+
 	await controller.init();
 
 	// Right-⌘ / right-⌥ (push-to-talk, toggle or both — the controller applies

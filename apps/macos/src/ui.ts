@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { KeyPromptHandle } from './keyPrompt';
 import { t } from './i18n';
@@ -11,9 +12,7 @@ import { t } from './i18n';
 /** Brings the main window to the foreground. */
 async function reveal(): Promise<void> {
 	try {
-		const win = getCurrentWindow();
-		await win.show();
-		await win.setFocus();
+		await invoke('main_window_reveal');
 	} catch (err) {
 		console.warn('[Verba] Failed to reveal window:', err);
 	}
@@ -43,6 +42,17 @@ function createTranscriptEl(): HTMLElement {
 /** Reflects recording/processing state in the window status line. */
 export function setPhase(text: string): void {
 	setStatus(text);
+}
+
+/** Cancels what is open in the window; each removes itself when it closes. */
+const openPrompts = new Set<() => void>();
+
+/**
+ * The user closed the window (it is only hidden): counts as Cancel, since the
+ * dictation flow waits for the answer.
+ */
+export function cancelOpenPrompts(): void {
+	for (const cancel of [...openPrompts]) { cancel(); }
 }
 
 /** Hides the main window (after a key prompt, so focus can go back to the target app). */
@@ -77,6 +87,7 @@ export async function showKeyForm(label: string): Promise<KeyPromptHandle> {
 
 		const close = (value: string | undefined): void => {
 			form.remove();
+			openPrompts.delete(dismiss);
 			resolve(value);
 		};
 		form.addEventListener('submit', (e) => {
@@ -86,6 +97,7 @@ export async function showKeyForm(label: string): Promise<KeyPromptHandle> {
 		});
 		cancel.addEventListener('click', () => close(undefined));
 		dismiss = () => close(undefined);
+		openPrompts.add(dismiss);
 
 		form.append(input, submit, cancel);
 		app.appendChild(form);
@@ -130,10 +142,13 @@ export async function showAccessibilityOnboarding(onOpenSettings: () => Promise<
 		const dismiss = document.createElement('button');
 		dismiss.type = 'button';
 		dismiss.textContent = t('ui.dismiss');
-		dismiss.addEventListener('click', () => {
+		const close = (): void => {
 			box.remove();
+			openPrompts.delete(close);
 			resolve();
-		});
+		};
+		openPrompts.add(close);
+		dismiss.addEventListener('click', close);
 
 		box.append(message, openSettings, dismiss);
 		app.appendChild(box);

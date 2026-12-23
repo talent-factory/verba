@@ -3,7 +3,7 @@
 //! A key prompt mid-flow has to reveal and focus the Verba window. Hiding the
 //! window again does not reliably give focus back to the app the user dictated
 //! into: the accessory app can stay active with no window, and the later
-//! synthetic ⌘V (`paste_text`) would then go to Verba. So the frontend records
+//! synthetic ⌘V would then go to Verba. So the frontend records
 //! the frontmost app once per dictation, when recording stops (`frontmost_app_pid`,
 //! VERBA-41: by the time a prompt opens after a denied Keychain dialog, Verba or
 //! SecurityAgent is frontmost) and explicitly re-activates it after the prompt
@@ -123,7 +123,7 @@ fn other_than_self(front_pid: i32, own_pid: i32) -> Option<i32> {
 
 /// Polls `done` every `step` until it returns true or `timeout` elapses.
 /// Checks once more at the deadline, so a slow final step still counts.
-fn wait_until(timeout: Duration, step: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(crate) fn wait_until(timeout: Duration, step: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if done() {

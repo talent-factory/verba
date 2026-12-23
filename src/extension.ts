@@ -352,6 +352,11 @@ export function activate(context: vscode.ExtensionContext) {
 
 	let transcriptionInFlight = false;
 
+	// Recordings not deleted yet. One can wait for a retry for long, so closing
+	// VS Code must delete it.
+	const pendingRecordings = new Set<string>();
+	context.subscriptions.push({ dispose: () => pendingRecordings.forEach(cleanupFile) });
+
 	/**
 	 * Transcribes a finished recording. If the settings became invalid during the
 	 * recording, it is kept while the message is open. Another dictation may run
@@ -396,6 +401,7 @@ export function activate(context: vscode.ExtensionContext) {
 			let filePath: string | undefined;
 			try {
 				filePath = await recorder.stop();
+				pendingRecordings.add(filePath);
 
 				const fileStats = fs.statSync(filePath);
 				console.log(`[Verba] WAV file: ${filePath} (${fileStats.size} bytes)`);
@@ -553,6 +559,7 @@ export function activate(context: vscode.ExtensionContext) {
 			} finally {
 				if (filePath) {
 					cleanupFile(filePath);
+					pendingRecordings.delete(filePath);
 				}
 			}
 		} else {

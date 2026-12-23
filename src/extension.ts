@@ -139,6 +139,8 @@ export function activate(context: vscode.ExtensionContext) {
 	let continuousRecorder: ContinuousRecorder | null = null;
 	let continuousSegmentQueue: Promise<void> = Promise.resolve();
 	let continuousSegmentsInserted = 0;
+	/** Raw segments of the session not inserted because text was selected (VERBA-89). */
+	let continuousHeldSegments: string[] = [];
 	let continuousAbortController: AbortController | null = null;
 	let continuousStopInProgress = false;
 
@@ -511,12 +513,20 @@ export function activate(context: vscode.ExtensionContext) {
 						vscode.window.showInformationMessage('Verba: Dictation cancelled.');
 						return;
 					}
+					if (selectedText) {
+						// Not inserted over the selection, but not lost either (VERBA-89).
+						addToHistory(rawTranscript, rawTranscript, template?.name, toTerminal ? 'terminal' : 'editor', targetAtStop.document?.languageId);
+						await vscode.env.clipboard.writeText(rawTranscript);
+						const message = err instanceof Error ? err.message : String(err);
+						throw new Error(`${message} Your raw transcript is on the clipboard.`, { cause: err });
+					}
 					throw err;
 				} finally {
 					processingAbortController = null;
 					trackCleanupUsage();
 				}
-				console.log(`[Verba] Final text (${transcript.length} chars): ${transcript.substring(0, 200)}`);
+				// With a selection the answer may repeat its text: length only (VERBA-89).
+				console.log(`[Verba] Final text (${transcript.length} chars)${selectedText ? '' : `: ${transcript.substring(0, 200)}`}`);
 
 				const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 
@@ -1393,6 +1403,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const continuousLanguage = applyLanguageSetting(); // returns validated language
 			continuousRecorder.setLanguage(continuousLanguage);
 			continuousSegmentsInserted = 0;
+			continuousHeldSegments = [];
 			continuousSegmentQueue = Promise.resolve();
 
 			// Continuous dictation targets the editor
@@ -1439,8 +1450,10 @@ export function activate(context: vscode.ExtensionContext) {
 							console.error('[Verba] Claude cleanup failed for segment:', err);
 
 							// Over a selection the spoken text may be an instruction: never
-							// insert it there (VERBA-89).
-							const outcome = capturedText ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
+							// insert it there (VERBA-89). Asked now, since an earlier segment
+							// has usually replaced the text selected at the start.
+							const overSelection = vscode.window.activeTextEditor?.selections.some(sel => !sel.isEmpty) ?? false;
+							const outcome = overSelection ? 'Nothing inserted; the raw transcript is on the clipboard.' : 'Raw transcript inserted.';
 							if (httpStatus === 401 || httpStatus === 403) {
 								vscode.window.showErrorMessage(
 									`Verba: Claude API key invalid or expired. ${outcome} Fix via "Verba: Manage API Keys".`
@@ -1450,8 +1463,9 @@ export function activate(context: vscode.ExtensionContext) {
 									`Verba: Post-processing failed for segment. ${outcome} (${message})`
 								);
 							}
-							if (capturedText) {
-								await vscode.env.clipboard.writeText(rawTranscript);
+							if (overSelection) {
+								continuousHeldSegments.push(rawTranscript);
+								await vscode.env.clipboard.writeText(continuousHeldSegments.join('\n'));
 								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', vscode.window.activeTextEditor?.document.languageId);
 								statusBar.setRecordingContinuous(continuousSegmentsInserted);
 								return;

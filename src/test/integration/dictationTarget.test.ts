@@ -1,4 +1,7 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { WaitingTargets, type VerbaTarget } from '../../dictationTargetHost';
 
@@ -49,6 +52,28 @@ suite('Dictation target', () => {
 		await target.insert('B', false);
 
 		assert.strictEqual(editor.document.getText(), 'top\nABend');
+	});
+
+	test('keeps the start file when it was only previewed and another one is opened', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verba-target-'));
+		try {
+			const preview = async (name: string): Promise<vscode.TextEditor> => {
+				fs.writeFileSync(path.join(dir, name), name);
+				const document = await vscode.workspace.openTextDocument(path.join(dir, name));
+				return vscode.window.showTextDocument(document, { preview: true });
+			};
+			const editor = await preview('a.txt');
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.isPreview, true);
+			target = targets.capture(false);
+			await preview('b.txt');
+
+			assert.strictEqual((await target.insert('X', false)).status, 'inserted');
+			assert.strictEqual(editor.document.getText(), 'Xa.txt');
+			await editor.document.save();
+		} finally {
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('reports a closed file instead of inserting elsewhere', async () => {

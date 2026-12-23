@@ -190,7 +190,6 @@ suite('DictationTarget', () => {
 			['text around the cursor replaced', sel([5, 3]), [change([5, 0], [5, 9], 'ab')], 'insert 5:2 T'],
 			['text typed right before a selection', sel([5, 3], [5, 6]), [change([5, 3], [5, 3], 'ab')], 'replace 5:5-5:8 T'],
 			['text typed right after a selection', sel([5, 3], [5, 6]), [change([5, 6], [5, 6], 'ab')], 'replace 5:3-5:6 T'],
-			['text inside a selection', sel([5, 3], [5, 6]), [change([5, 4], [5, 5], 'abc')], 'replace 5:3-5:8 T'],
 			['the selection deleted', sel([5, 3], [5, 6]), [change([5, 3], [5, 6], '')], 'insert 5:3 T'],
 			['several changes in one event, in any order', sel([5, 3]),
 				[change([0, 0], [0, 0], '\n'), change([5, 0], [5, 0], 'ab'), change([2, 0], [3, 0], '')], 'insert 5:5 T'],
@@ -231,6 +230,18 @@ suite('DictationTarget', () => {
 			target.documentChanged(document, [change([0, 0], [0, 4], 'new text')]);
 			host.state.editor = b();
 			assert.strictEqual(target.replacesSelection, false, 'replaced by an earlier utterance');
+		});
+
+		test('never replaces a selection edited meanwhile: the answer does not know the edit', async () => {
+			const editor = a();
+			editor.selections = [sel([5, 3], [5, 6])];
+			let text = 'abc';
+			editor.document.getText = () => text;
+			const target = DictationTarget.capture(fakeHost(editor), false);
+			target.documentChanged(editor.document, [change([5, 4], [5, 5], 'xyz')]);
+			text = 'axyzc';
+			assert.strictEqual((await target.insert('T', false)).status, 'unreachable');
+			assert.deepStrictEqual(editor.edits, []);
 		});
 
 		test('inserts once where two cursors were merged by an edit', async () => {

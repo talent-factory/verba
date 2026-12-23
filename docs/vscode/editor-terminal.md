@@ -15,7 +15,7 @@ Verba uses VS Code's `when` clause to detect focus and routes to the appropriate
 
 The target is fixed when the recording starts: the file with its cursors and selections, or the terminal. You can open another file or terminal meanwhile; the text still goes to the start position, without switching back. If you edit the start file, the position moves along.
 
-If the file or terminal has been closed, nothing is inserted: the text is copied to the clipboard, with a notice, and saved in the [history](history.md). Continuous dictation works the same way, for the whole session.
+If the file or terminal has been closed, or you edited the text that was selected at the start, nothing is inserted: the text is copied to the clipboard, with a notice, and saved in the [history](history.md). Continuous dictation works the same way, for the whole session.
 
 ## Auto-Execute
 

@@ -557,6 +557,7 @@ export function activate(context: vscode.ExtensionContext) {
 				} else {
 					recordDictation({
 						type: 'terminal',
+						terminal: insertion.terminal,
 						insertedText: transcript,
 						wasExecuted: executeCommand,
 					});
@@ -1114,7 +1115,6 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const undoCommand = vscode.commands.registerCommand('dictation.undo', async () => {
 		const result = await executeUndo({
-			getActiveTerminal: () => vscode.window.activeTerminal ?? undefined,
 			findEditorForUri: (uri) => {
 				const ed = vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === uri);
 				return ed ? wrapVscodeEditor(ed) : undefined;
@@ -1132,8 +1132,8 @@ export function activate(context: vscode.ExtensionContext) {
 			case 'terminal-was-executed':
 				vscode.window.showInformationMessage('Verba: Cannot undo — text was already executed in terminal.');
 				break;
-			case 'terminal-no-terminal':
-				vscode.window.showWarningMessage('Verba: No active terminal to undo in. Undo record discarded.');
+			case 'terminal-closed':
+				vscode.window.showWarningMessage('Verba: Cannot undo — the terminal was closed.');
 				break;
 			case 'terminal-undone':
 				vscode.window.setStatusBarMessage('$(discard) Verba: sent undo to terminal (verify result)', 5000);
@@ -1323,6 +1323,9 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
+		// This run's target only: a failed start must not release the one the
+		// previous session's queue still needs.
+		let startedTarget: VerbaTarget | undefined;
 		// Template selection (same logic as handleDictation's else branch)
 		try {
 			// Streams to Deepgram without TranscriptionService, so it needs its own check.
@@ -1357,7 +1360,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Capture the target and the selected text (once at recording start, shared across all segments)
 			const target = waitingTargets.capture(false);
-			continuousTarget = target;
+			continuousTarget = startedTarget = target;
 			const activeEditor = vscode.window.activeTextEditor;
 			let capturedText: string | undefined;
 			if (activeEditor) {
@@ -1533,7 +1536,7 @@ export function activate(context: vscode.ExtensionContext) {
 				`Verba: Continuous recording started (${continuousTemplate.name})...`
 			);
 		} catch (err: unknown) {
-			waitingTargets.release(continuousTarget);
+			waitingTargets.release(startedTarget);
 			if (continuousRecorder) {
 				continuousRecorder.dispose();
 			}

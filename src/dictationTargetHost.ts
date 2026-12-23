@@ -20,7 +20,7 @@ function isDocumentOpen(document: vscode.TextDocument): boolean {
 
 /** Fixes where a dictation goes: what is active now (VERBA-97). */
 function captureDictationTarget(preferTerminal: boolean): VerbaTarget {
-	return DictationTarget.capture<vscode.TextDocument, vscode.Terminal>({
+	const target = DictationTarget.capture<vscode.TextDocument, vscode.Terminal>({
 		activeEditor: () => vscode.window.activeTextEditor,
 		activeTerminal: () => vscode.window.activeTerminal,
 		visibleEditors: () => vscode.window.visibleTextEditors,
@@ -36,6 +36,12 @@ function captureDictationTarget(preferTerminal: boolean): VerbaTarget {
 		},
 		createSelection: (start, end) => new vscode.Selection(start.line, start.character, end.line, end.character),
 	}, preferTerminal);
+	// The next file opened with a single click would replace a preview tab, and
+	// with it the target. Editing the file keeps its tab anyway.
+	if (target.languageId !== undefined && vscode.window.tabGroups.activeTabGroup.activeTab?.isPreview) {
+		void vscode.commands.executeCommand('workbench.action.keepEditor');
+	}
+	return target;
 }
 
 /** The targets still waiting for text: edits meanwhile must move their positions. */

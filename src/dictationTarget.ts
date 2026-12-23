@@ -77,12 +77,15 @@ type Place<D extends TargetDocument, T extends TargetTerminal> =
 
 export class DictationTarget<D extends TargetDocument, T extends TargetTerminal> {
 	private spans: Span[];
+	/** The texts selected at the start: the answer may be based on them. */
+	private readonly selected: ReadonlySet<string>;
 
 	private constructor(
 		private readonly host: TargetHost<D, T>,
 		private readonly place: Place<D, T>,
 	) {
 		this.spans = place.kind === 'editor' ? place.editor.selections.map(({ start, end }) => ({ start, end })) : [];
+		this.selected = new Set(place.kind === 'editor' ? place.editor.selections.map((s) => place.document.getText(s)) : []);
 	}
 
 	/** Fixes the target now, by the priority `insertText` uses. */
@@ -155,6 +158,9 @@ export class DictationTarget<D extends TargetDocument, T extends TargetTerminal>
 			isEmpty: s.isEmpty,
 			originalText: s.isEmpty ? '' : document.getText(s),
 		}));
+		if (replaced.some((s) => !s.isEmpty && !this.selected.has(s.originalText))) {
+			return { status: 'unreachable', reason: 'the selected text was changed meanwhile' };
+		}
 		// A hidden editor object cannot edit any more, and coming back to its tab
 		// creates a new one.
 		const visible = this.host.visibleEditors();

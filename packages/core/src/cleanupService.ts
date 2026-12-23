@@ -372,7 +372,7 @@ export class CleanupService implements ProcessingStage {
 		context: PipelineContext | undefined,
 		input: string,
 	): Promise<{ client: Anthropic; apiKey: string; systemPrompt: string; userMessage: string }> {
-		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, this.glossary, this.expansions);
+		const { systemPrompt, userMessage } = buildCleanupPrompt(input, context, context?.glossary ?? this.glossary, this.expansions);
 		const apiKey = await this.getApiKey();
 		const client = this.getClient(apiKey);
 		return { client, apiKey, systemPrompt, userMessage };

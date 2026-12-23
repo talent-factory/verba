@@ -13,6 +13,12 @@ export interface PipelineContext {
 	 * other templates may legitimately expand the text.
 	 */
 	plainCleanup?: boolean;
+	/**
+	 * Protected terms for this call only, replacing the service's own list
+	 * (`setGlossary`): the global glossary merged with that of the repo the user
+	 * dictates into (VERBA-87). Unset = the service's list.
+	 */
+	glossary?: readonly string[];
 	/** Text that was selected in the editor when recording started. */
 	selectedText?: string;
 	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"), or

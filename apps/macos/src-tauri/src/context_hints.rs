@@ -688,7 +688,7 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: *const std::ffi::c_void, timeout_in_seconds: f32) -> i32;
 }
 
-mod ax {
+pub(crate) mod ax {
     use super::*;
     use accessibility::{AXAttribute, AXUIElement};
     use core_foundation::base::{CFType, TCFType};
@@ -715,6 +715,20 @@ mod ax {
     fn is_secure(el: &AXUIElement) -> bool {
         let secure = |v: Option<String>| v.is_some_and(|s| s == "AXSecureTextField");
         secure(string(el, "AXRole")) || secure(string(el, "AXSubrole"))
+    }
+
+    /// The document (`AXDocument`, a file URL or path) of the focused window of
+    /// `pid`; no window text is read. `Err` says why there is none (for the
+    /// log, without content).
+    pub fn document(pid: i32) -> Result<String, &'static str> {
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err("no Accessibility permission");
+        }
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        let window = element(&app, "AXFocusedWindow").or_else(|| element(&app, "AXMainWindow")).ok_or("no readable window")?;
+        bounded(&window);
+        string(&window, "AXDocument").filter(|d| !d.is_empty()).ok_or("window reports no document")
     }
 
     /// Text roles whose value is read in the window walk.

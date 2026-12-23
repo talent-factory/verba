@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 
 import { createVisualization } from '../../visualization/visualization';
+import { presentationFor } from '../../visualization/statePresentation';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 
 suite('createVisualization', () => {
@@ -94,5 +95,47 @@ suite('createVisualization', () => {
 		assert.match(tray().tooltip, /Durchgehendes Diktat/, 'a language refresh keeps the session text');
 		v.setState('idle');
 		assert.strictEqual(tray().state, 'idle');
+	});
+
+	test('showTemplate names the template until the dictation ends (VERBA-88)', () => {
+		const invoke = sinon.stub().resolves(undefined);
+		const v = createVisualization(invoke);
+		const last = (cmd: string) => invoke.getCalls().filter((c) => c.args[0] === cmd).pop()?.args[1];
+
+		v.showTemplate('E-Mail');
+		assert.strictEqual(invoke.callCount, 0, 'ignored while idle');
+
+		v.setState('recording');
+		v.showTemplate('E-Mail');
+		assert.strictEqual(last('set_hud_state').label, 'Aufnahme · E-Mail');
+		assert.strictEqual(last('set_tray_state').tooltip, 'Verba — Aufnahme · Vorlage: E-Mail');
+
+		v.setState('recording', true);
+		assert.strictEqual(last('set_hud_state').label, 'E-Mail · Tippen stoppt', 'kept when the recording latches');
+
+		v.setState('processing');
+		v.showCleanupProgress(7);
+		const hudCalls = invoke.getCalls().filter((c) => c.args[0] === 'set_hud_state').length;
+		v.showTemplate('JavaDoc');
+		assert.match(last('set_tray_state').tooltip, /Vorlage: JavaDoc$/);
+		assert.strictEqual(invoke.getCalls().filter((c) => c.args[0] === 'set_hud_state').length, hudCalls, 'progress label stays');
+
+		for (const end of [() => v.setState('idle'), () => v.showMessage(HUD_MESSAGES.noSpeech)]) {
+			end();
+			v.setState('recording');
+			assert.strictEqual(last('set_hud_state').label, 'Aufnahme …', 'forgotten after the dictation');
+			v.showTemplate('E-Mail');
+		}
+
+		v.showContinuous();
+		invoke.resetHistory();
+		v.showTemplate('E-Mail');
+		assert.strictEqual(invoke.callCount, 0, 'neither HUD nor tray during a continuous dictation');
+	});
+
+	test('a long template name is cut, the stop hint never (VERBA-88)', () => {
+		assert.strictEqual(presentationFor('recording', true, 'Agent Instruction').hudLabel, 'Agent Instr… · Tippen stoppt');
+		assert.strictEqual(presentationFor('recording', false, 'Agent Instruction').hudLabel, 'Aufnahme · Agent Instruction');
+		assert.match(presentationFor('recording', true, 'Agent Instruction').trayTooltip, /Vorlage: Agent Instruction$/);
 	});
 });

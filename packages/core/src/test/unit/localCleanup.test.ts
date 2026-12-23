@@ -78,6 +78,17 @@ suite('local cleanup helpers', () => {
 });
 
 suite('LocalCleanupService', () => {
+	test('a glossary in the context replaces the service list for that call only (VERBA-87)', async () => {
+		const transport = new FakeTransport(() => chat('ok ok'));
+		const service = new LocalCleanupService(transport, 'qwen3:4b-instruct');
+		service.setGlossary(['GlobalTerm']);
+		await service.process('ok ok', { glossary: ['RepoTerm'] });
+		await service.process('ok ok', {});
+		const system = transport.posts.map(p => p.body.messages[0].content);
+		assert.ok(system[0].includes('RepoTerm') && !system[0].includes('GlobalTerm'));
+		assert.ok(system[1].includes('GlobalTerm') && !system[1].includes('RepoTerm'));
+	});
+
 	test('sends the local cleanup messages to /api/chat without thinking, deterministic', async () => {
 		const transport = new FakeTransport(() => chat('Das Meeting ist morgen.'));
 		const service = new LocalCleanupService(transport, 'qwen3:4b-instruct');

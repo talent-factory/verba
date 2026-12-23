@@ -688,7 +688,7 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: *const std::ffi::c_void, timeout_in_seconds: f32) -> i32;
 }
 
-mod ax {
+pub(crate) mod ax {
     use super::*;
     use accessibility::{AXAttribute, AXUIElement};
     use core_foundation::base::{CFType, TCFType};
@@ -717,6 +717,20 @@ mod ax {
         secure(string(el, "AXRole")) || secure(string(el, "AXSubrole"))
     }
 
+    /// The document (`AXDocument`, a file URL or path) of the focused window of
+    /// `pid`; no window text is read. `Err` says why there is none (for the
+    /// log, without content).
+    pub fn document(pid: i32) -> Result<String, &'static str> {
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err("no Accessibility permission");
+        }
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        let window = element(&app, "AXFocusedWindow").or_else(|| element(&app, "AXMainWindow")).ok_or("no readable window")?;
+        bounded(&window);
+        string(&window, "AXDocument").filter(|d| !d.is_empty()).ok_or("window reports no document")
+    }
+
     /// Text roles whose value is read in the window walk.
     fn is_text_role(role: &str) -> bool {
         matches!(role, "AXStaticText" | "AXTextArea" | "AXTextField" | "AXHeading")
@@ -737,6 +751,30 @@ mod ax {
         Unlabeled,
     }
 
+    /// The focused window; when there is none (app not active), its main or
+    /// first window. AX calls to it are bounded.
+    fn focused_window(app: &AXUIElement) -> Option<AXUIElement> {
+        let first_window = || app.attribute(&AXAttribute::windows()).ok().and_then(|w| w.iter().next().map(|w| AXUIElement::clone(&w)));
+        let window = element(app, "AXFocusedWindow")
+            .or_else(|| element(app, "AXMainWindow"))
+            .or_else(first_window)?;
+        bounded(&window);
+        Some(window)
+    }
+
+    /// Title and document (a `file://` URL) of a window.
+    fn labels(window: Option<&AXUIElement>) -> (Option<String>, Option<String>) {
+        (window.and_then(|w| string(w, "AXTitle")), window.and_then(|w| string(w, "AXDocument")))
+    }
+
+    /// Title and document of the focused window of `pid`, nothing else of it
+    /// (VERBA-88: the file type of an editor window).
+    pub(crate) fn window_labels(pid: i32) -> (Option<String>, Option<String>) {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        labels(focused_window(&app).as_ref())
+    }
+
     /// The text of the focused element and of the focused window of `pid`.
     /// Both checks (secure field, secret-looking file) come before any text
     /// is read.
@@ -750,17 +788,8 @@ mod ax {
         if focused.as_ref().is_some_and(is_secure) {
             return WindowText::Secure;
         }
-        // The focused window; when there is none (app not active), its main
-        // or first window.
-        let first_window = || app.attribute(&AXAttribute::windows()).ok().and_then(|w| w.iter().next().map(|w| AXUIElement::clone(&w)));
-        let window = element(&app, "AXFocusedWindow")
-            .or_else(|| element(&app, "AXMainWindow"))
-            .or_else(first_window);
-        let title = window.as_ref().and_then(|w| {
-            bounded(w);
-            string(w, "AXTitle")
-        });
-        let document = window.as_ref().and_then(|w| string(w, "AXDocument"));
+        let window = focused_window(&app);
+        let (title, document) = labels(window.as_ref());
         match withheld(false, title.as_deref(), document.as_deref()) {
             Some(Withheld::SecretFile) => return WindowText::SecretFile,
             Some(_) => return WindowText::Unlabeled,

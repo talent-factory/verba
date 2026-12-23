@@ -6,7 +6,7 @@ Verba runs as a **menu-bar accessory app** — it has no Dock icon and no visibl
 
 1. Press **`Ctrl+Alt+D`** anywhere on the system to start recording (this is the default hotkey; it isn't yet user-configurable).
 2. Speak. The HUD near the bottom of the screen shows "Recording…".
-3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using your active template.
+3. Press **`Ctrl+Alt+D`** again to stop. The HUD updates through "Transcribing…" and "Processing…" while Deepgram transcribes the audio and Claude cleans it up using the template for the target app (see [Automatic template choice](#automatic-template-choice)).
 4. The cleaned text is pasted automatically into the app that is frontmost when the text is ready — normally the app you were in when you stopped recording (via clipboard + synthetic ⌘V — see [Permissions](permissions.md)). If Verba has to ask for an API key mid-dictation, it hands focus back to the app that was frontmost when you stopped recording before pasting; if that fails, the transcript is shown in Verba's window instead.
 
 A hotkey press while idle starts recording; a press while recording stops and processes it; presses while transcribing or processing are ignored so a stray double-press can't interrupt a run already in flight.
@@ -52,7 +52,7 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 | **Provider** | Transcription provider: *Deepgram* (cloud) or *Lokal – whisper.cpp* (offline, on this Mac — see [Offline transcription](#offline-transcription-whispercpp)) |
 | **Lokales Modell: …** | The whisper model for local transcription, each marked *geladen* / *nicht geladen*, plus **⬇ „…“ herunterladen** for the selected one; while it downloads the entry shows the progress (click to cancel) |
 | **Bereinigung** | Cleanup provider: *Claude* (default) or *Lokal – Ollama (vereinfacht)* (on this Mac — see [Local cleanup](#local-cleanup-ollama)); the info line below shows the local model. While the local cleanup is selected the entry reads **Bereinigung: lokal (vereinfacht)** |
-| **Vorlage** | Template picker — choose the active post-processing template |
+| **Vorlage** | Template picker — choose the post-processing template that applies when none is [chosen automatically](#automatic-template-choice) |
 | **Aktivierung** | How right ⌘ / right ⌥ start a dictation: push-to-talk, toggle or both (sets `activation.mode`, applies at once — see [above](#push-to-talk-and-toggle-right-right)) |
 | **Sprache der Oberfläche** | Language of Verba's own interface: *Systemsprache* (follows macOS), *Deutsch* or *English* (sets `uiLanguage`, applies at once — see [below](#interface-language)) |
 | **Historie öffnen…** | Opens the dictation history: search as you type, Enter copies the selected entry, ⌘Enter pastes it into the app that was in front when the window opened, Esc closes it. Entries can be deleted one by one or all at once |
@@ -77,6 +77,23 @@ Click the Verba icon in the menu bar to open the tray menu — or press **⌃ Co
 Verba's own texts — tray menu and tooltip, HUD, notifications, the history and cost windows, the API key prompt and window titles — come in German or English. By default (`uiLanguage: "auto"`, tray: *Systemsprache* / *System Language*) Verba follows the macOS system language: German if the first language under System Settings → General → Language & Region is German, otherwise English. Pick *Deutsch* or *English* in **Sprache der Oberfläche** (**Interface Language**) to fix it; the menu, the tray tooltip and open windows switch at once, the HUD at the next dictation. The labels in the table above are the German ones (in English: *Transcription Language*, *Cleanup Language (Claude)*, *Template*, *Activation*, *Open History…*, *Cost Overview…*, *Open Configuration…*, *About Verba…*, *Quit Verba* — in German *Verba beenden* — and so on). The interface language does not change what you dictate: transcription and cleanup languages, templates and Claude's output are set separately. Log output (stderr) stays English.
 
 Changing a setting in the tray menu writes it straight to `~/.config/verba/config.json` and reloads it — see [Configuration](configuration.md) for the full schema if you'd rather edit the file directly.
+
+## Automatic template choice
+
+Verba picks the template by where you dictate; the one you chose under **Vorlage** is the fallback. The first rule that matches wins:
+
+| Target | Template |
+|--------|----------|
+| Agent pane (a terminal from `terminalApps` with herdr or an agent in the window title) | *Agent Instruction* |
+| Editor from `editorApps` (VS Code, Cursor, Zed by default) with a file open | the first template whose `fileTypes` contain the file's type: `.java`, `.kt` → *JavaDoc*, `.md` → *Markdown* |
+| Apple Mail, Outlook, Spark, Proton Mail | *E-Mail* |
+| Everything else, or the template is not in your `templates` | the one chosen under **Vorlage** |
+
+- **You see the choice:** while recording, the HUD names the template ("Aufnahme · E-Mail", or "E-Mail · Tippen stoppt" for a recording that runs on its own; long names are cut), and the tray tooltip shows the full name until the dictation is done. The checkmark under **Vorlage** stays on your own choice.
+- **Switching apps while recording:** the template is chosen again when the transcript is cleaned up, for the app in front then — the one the text goes to. The tray tooltip and the history show that final choice.
+- **File type:** Verba reads only the title and document path of the editor window, keeps only the file extension, and neither stores, logs nor sends the title. Under Secure Input the editor window is not read. An editor's built-in terminal or chat panel still counts as the open file. For another editor, add its bundle ID to `editorApps`.
+- **Continuous dictation** only uses the agent rule: *E-Mail* or *JavaDoc* would wrap every single sentence.
+- **Switch it off** with `"autoSelectTemplate": false` in `config.json`; then the template under **Vorlage** always applies, also in agent panes.
 
 ## Pasting the last dictation again
 
@@ -115,6 +132,21 @@ The very first local dictation after installing Verba can take a few seconds lon
 Verba logs each local run to stderr (`[Verba] whisper: 9.8 s audio in 640 ms`, `[Verba] whisper model … loaded in … ms`), so you can measure on your own Mac. A local transcription may take up to 120 s before Verba gives up (Deepgram: 30 s); if that happens, choose a smaller model.
 
 **Licences.** whisper.cpp (MIT) is linked into the app through the `whisper-rs` crate (Unlicense); the models are OpenAI's Whisper weights (MIT) in ggml format from `huggingface.co/ggerganov/whisper.cpp`. They are downloaded at your request, not shipped with the app.
+
+## Project glossary
+
+If the repository you dictate into has a `.verba-glossary.json` at its top level (the same file the VS Code extension uses, see [Glossary](../concepts/glossary.md)), Verba merges its terms with your global `glossary` for that dictation: they go to the transcription (Deepgram or whisper.cpp) and to the cleanup (Claude or local). Nothing to configure; without such a file only the global glossary applies.
+
+- **Which repository:** it is determined when the dictation starts, from the app in front.
+    - *Terminal* (an app in `terminalApps`): the directory of herdr's focused pane, an agent or a plain shell pane. Without herdr (no herdr process running), the directory the terminal reports for its window, if it reports one. Terminal.app reports it only if the profile shows *Working directory or document* in the window title (Settings → Profiles → Window; on in most built-in profiles, off e.g. in some customised ones). If herdr runs but does not answer in time or names no directory for its pane, there is no project glossary, rather than one from the wrong repository. herdr is asked whenever such an app is in front, so if herdr runs in a different, background terminal, its focused pane still decides. A herdr started with `--session` or `--remote` does not answer Verba, so there is no project glossary while one runs and the default session does not. In tmux or over ssh the window may still report the directory in which `tmux` or `ssh` was started; then that repository's glossary is used.
+    - *Editor* (an app in `editorApps`): the file the window reports as its document through the Accessibility API. An editor that reports none, or a window without an open file, gets no project glossary; Verba does not guess from the window title.
+    - From there Verba goes up to the nearest directory with a `.git`. In a linked worktree or a submodule that is the worktree's or submodule's own top level.
+- **Order:** as in VS Code — important terms first (from either list), then global before project terms, so a large project file does not push your own terms out of Deepgram's keyterm budget. Context hints come last, so with a large project glossary (roughly 40 terms or more; about 60 with a fixed `de`, `en`, `es` or `fr`, see [Glossary](../concepts/glossary.md)) Deepgram's keyterm budget is used up and none of them is sent.
+- **Limits:** the file may be at most 64 KB, and at most 500 of its terms with 8000 bytes in total are used (important ones first; the log says how many were left out). Terms must pass the [rules for terms](../concepts/glossary.md#rules-for-terms). The file must be a regular file inside the repository; a symlink pointing out of it is refused.
+- **Never in the way:** the file is read while you speak. If it is not there 300 ms after the recording stops, or anything about it is wrong, the dictation goes on with the global glossary; the reason is only logged. Nothing is read while Secure Input is on.
+- **Continuous dictation** reads the file once, when the session starts, and uses it for the whole session.
+- **Privacy:** the terms go to Deepgram and Claude with the dictation, like your global glossary (with the local providers they stay on the Mac). The log says how many entries were found, never which, and no path: `[Verba] project glossary: 42 entries (herdr pane) in 35 ms`.
+- **Protected folders:** for a repository in Desktop, Documents, Downloads, iCloud Drive or on an external volume, macOS may ask once whether Verba may access that folder. If you decline, only the project glossary is missing.
 
 ## Context hints (identifiers from the screen)
 
@@ -195,7 +227,7 @@ Verba records what each dictation costs with your own API keys: Deepgram by the 
 
 ## The HUD
 
-A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. A held push-to-talk recording shows "Aufnahme …"; a recording that runs on its own (toggle tap or `Ctrl+Alt+D`) shows "Aufnahme · Tippen stoppt", and the tray tooltip adds that Esc discards it. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
+A small, non-focusable pill appears near the bottom of the screen whenever Verba is recording, transcribing, or processing, and hides again once idle. A held push-to-talk recording shows "Aufnahme …"; a recording that runs on its own (toggle tap or `Ctrl+Alt+D`) shows "Aufnahme · Tippen stoppt" (a moment later with the [template's name](#automatic-template-choice)), and the tray tooltip adds that Esc discards it. It never steals keyboard focus (so your synthetic-paste target stays correct) and never intercepts clicks. The menu-bar icon and tooltip mirror the same state.
 
 ## Next Steps
 

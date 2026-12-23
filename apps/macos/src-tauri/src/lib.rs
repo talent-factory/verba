@@ -31,6 +31,7 @@ mod ollama;
 mod paste;
 mod paste_last;
 mod permissions;
+mod project_glossary;
 mod secret;
 mod store;
 mod streaming;
@@ -187,7 +188,9 @@ pub fn run() {
             paste::paste_text,
             paste::press_enter,
             detect::detect_surface,
+            detect::detect_target,
             context_hints::context_hints,
+            project_glossary::project_glossary,
             secret::secret_get,
             secret::secret_set,
             secret::secret_delete,

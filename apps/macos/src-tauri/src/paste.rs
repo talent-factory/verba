@@ -4,7 +4,7 @@
 //! paths, little benefit) — see
 //! docs/superpowers/specs/2026-07-03-macos-paste-cleanup-design.md.
 
-use std::{thread, time::Duration};
+use std::{rc::Rc, sync::MutexGuard, thread, time::Duration};
 
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGKeyCode};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -110,21 +110,59 @@ trait PasteClipboard {
     fn restore(&mut self, saved: Self::Saved) -> Result<(), String>;
 }
 
-impl PasteClipboard for Pasteboard {
-    type Saved = Saved;
-    fn save(&mut self) -> Saved {
-        let saved = Pasteboard::save(self);
+/// The general clipboard, locked, with its content saved ahead of the paste:
+/// saving can take a second, so it must come before the checks that decide
+/// whether ⌘V still goes to the right place.
+pub(crate) struct HeldClipboard {
+    board: Pasteboard,
+    /// With the change count it belongs to.
+    saved: Option<(Rc<Saved>, isize)>,
+    _exclusive: MutexGuard<'static, ()>,
+}
+
+impl HeldClipboard {
+    /// Waits for a ⌘C or ⌘V still running. Not reentrant: drop it before [`copy_text`].
+    pub(crate) fn take() -> Self {
+        let exclusive = clipboard::exclusive();
+        let mut held = Self { board: Pasteboard::general(), saved: None, _exclusive: exclusive };
+        held.refresh();
+        held
+    }
+
+    /// Saves again if anything was copied since.
+    pub(crate) fn refresh(&mut self) -> Rc<Saved> {
+        if let Some((saved, at)) = &self.saved {
+            if *at == self.board.change_count() {
+                return saved.clone();
+            }
+        }
+        let (saved, at) = self.board.save_settled();
         if let Saved::TextOnly(text, why) = &saved {
             let kept = if text.is_some() { "only its text" } else { "nothing" };
             eprintln!("[Verba] {kept} of the previous clipboard can be restored: {why}");
         }
+        let saved = Rc::new(saved);
+        self.saved = Some((saved.clone(), at));
         saved
     }
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
-        Pasteboard::set_text(self, text)
+
+    /// Pastes `text` unless `must_not_type` gives a reason right before ⌘V; then
+    /// the text stays on the clipboard and the reason is returned.
+    pub(crate) fn paste(&mut self, text: &str, must_not_type: impl FnOnce() -> Option<PasteOutcome>) -> Result<PasteOutcome, String> {
+        paste_via_clipboard(self, text, None, must_not_type, synthesize_cmd_v)
     }
-    fn restore(&mut self, saved: Saved) -> Result<(), String> {
-        Pasteboard::restore(self, &saved)
+}
+
+impl PasteClipboard for HeldClipboard {
+    type Saved = Rc<Saved>;
+    fn save(&mut self) -> Rc<Saved> {
+        self.refresh()
+    }
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.board.set_text(text)
+    }
+    fn restore(&mut self, saved: Rc<Saved>) -> Result<(), String> {
+        self.board.restore(&saved)
     }
 }
 
@@ -143,6 +181,16 @@ impl PasteClipboard for Pasteboard {
 /// then lose the transcript, so the text is left on the clipboard for the user
 /// to paste manually and the caller is told to surface that.
 pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
+    paste_text(text, true)
+}
+
+/// As [`paste_text_blocking`], but a paste that is blocked leaves the user's own
+/// clipboard content, not `text`.
+pub(crate) fn paste_text_or_nothing(text: &str) -> Result<PasteOutcome, String> {
+    paste_text(text, false)
+}
+
+fn paste_text(text: &str, keep_text_if_blocked: bool) -> Result<PasteOutcome, String> {
     // VERBA-46/59: while a Verba menu is open — opened by the shortcut or by a
     // click on the menu-bar icon — the synthetic ⌘V would go to the menu, not
     // the target app (e.g. a recording stopped with the menu open).
@@ -150,11 +198,13 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
     match wait_until_menu_closed(std::time::Duration::from_secs(60)) {
         MenuWait::NotOpen | MenuWait::Closed { focus_kept: true } => {}
         MenuWait::Closed { focus_kept: false } | MenuWait::StillOpen => {
-            copy_text(text)?;
+            if keep_text_if_blocked {
+                copy_text(text)?;
+            }
             return Ok(PasteOutcome::FocusChanged);
         }
     }
-    let _exclusive = clipboard::exclusive();
+    let mut clipboard = HeldClipboard::take();
     let blocked = || {
         if crate::focus::verba_is_frontmost() {
             Some(PasteOutcome::VerbaFrontmost)
@@ -162,17 +212,18 @@ pub(crate) fn paste_text_blocking(text: &str) -> Result<PasteOutcome, String> {
             secure_event_input_enabled().then_some(PasteOutcome::SecureInput)
         }
     };
-    paste_via_clipboard(&mut Pasteboard::general(), text, blocked(), || {
+    let outcome = paste_via_clipboard(&mut clipboard, text, blocked(), || {
         // Again: saving the clipboard can take a second.
         crate::menu_shortcut::menu_open_now().then_some(PasteOutcome::FocusChanged).or_else(blocked)
-    }, synthesize_cmd_v)
-}
-
-/// Pastes `text` unless `must_not_type` gives a reason right before the ⌘V; then
-/// the text stays on the clipboard and that reason is returned.
-pub(crate) fn paste_checked(text: &str, must_not_type: impl FnOnce() -> Option<PasteOutcome>) -> Result<PasteOutcome, String> {
-    let _exclusive = clipboard::exclusive();
-    paste_via_clipboard(&mut Pasteboard::general(), text, None, must_not_type, synthesize_cmd_v)
+    }, synthesize_cmd_v)?;
+    if outcome != PasteOutcome::Pasted && !keep_text_if_blocked {
+        if let Some((previous, _)) = clipboard.saved.take() {
+            if let Err(e) = clipboard.restore(previous) {
+                eprintln!("[Verba] could not restore the clipboard: {e}");
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 /// Leaves `text` on the clipboard for the user to paste.

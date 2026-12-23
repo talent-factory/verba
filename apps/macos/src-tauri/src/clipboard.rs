@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
+use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString};
 
 const TEXT: &str = "public.utf8-plain-text";
@@ -88,6 +88,18 @@ impl Pasteboard {
     /// Takes at most [`READ_BUDGET`].
     pub(crate) fn save(&self) -> Saved {
         self.save_within(MAX_BYTES, READ_BUDGET, Self::items)
+    }
+
+    /// [`Self::save`] with the change count it belongs to: a write during the
+    /// save (which can take a while) is saved again.
+    pub(crate) fn save_settled(&self) -> (Saved, isize) {
+        let at = self.change_count();
+        let saved = self.save();
+        if self.change_count() == at {
+            return (saved, at);
+        }
+        let at = self.change_count();
+        (self.save(), at)
     }
 
     fn save_within(
@@ -168,7 +180,12 @@ impl Pasteboard {
                     ProtocolObject::from_retained(object)
                 })
                 .collect();
-            self.0.clearContents();
+            if items.iter().flatten().any(|(kind, _)| kind == CONCEALED) {
+                // Its manager may have kept it off the user's other devices.
+                self.0.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+            } else {
+                self.0.clearContents();
+            }
             let written = objects.is_empty() || self.0.writeObjects(&NSArray::from_retained_slice(&objects));
             (complete && written).then_some(()).ok_or_else(|| "the clipboard refused its previous content".into())
         })

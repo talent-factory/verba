@@ -301,7 +301,7 @@ export const DEFAULT_CONTEXT_HINTS_WAIT_MS = 300;
 
 /**
  * Default wait for the selection copied by ⌘C (VERBA-98), above the native
- * bounds (modifier keys 1.5 s, saving the clipboard 1 s, the copy 3.5 s).
+ * bounds (modifier keys 1.5 s, saving the clipboard 1 s, the copy 4 s).
  */
 const DEFAULT_SELECTION_COPY_WAIT_MS = 8000;
 

@@ -29,7 +29,9 @@ const COPY_TIMEOUT: Duration = Duration::from_millis(800);
 /// later is not noticed any more and stays on the clipboard.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 /// For reading what the app copied.
-const READ_TIMEOUT: Duration = Duration::from_millis(500);
+const READ_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Within that, for the app to add the text after it has cleared the clipboard.
+const CONTENT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Quiet time after which a write counts as finished: apps clear the clipboard
 /// first, and may write twice.
 const COPY_SETTLE: Duration = Duration::from_millis(60);
@@ -123,7 +125,9 @@ struct Mac<'a> {
     bundle_id: &'a str,
     terminal_apps: &'a [String],
     board: Pasteboard,
-    /// The clipboard's change count after the app's copy.
+    /// The clipboard's change count when it was saved.
+    saved_at: isize,
+    /// The same after the app's copy.
     copied_at: isize,
 }
 
@@ -156,7 +160,8 @@ impl Desktop for Mac<'_> {
     }
 
     fn save(&mut self) -> Option<Saved> {
-        let saved = self.board.save();
+        let (saved, at) = self.board.save_settled();
+        self.saved_at = at;
         if let Some(why) = saved.must_stay() {
             eprintln!("[Verba] no ⌘C, the clipboard could not be put back: {why}");
             return None;
@@ -168,15 +173,24 @@ impl Desktop for Mac<'_> {
         if crate::paste_last::modifiers_held_now() {
             return Err("modifier keys held again");
         }
-        let before = self.board.change_count();
+        let before = self.saved_at;
+        if self.board.change_count() != before {
+            // Putting the saved content back would lose it.
+            return Err("something was copied meanwhile");
+        }
         crate::paste::synthesize_cmd_c().map_err(|_| "could not send ⌘C")?;
-        let written = wait_for_write(before, || self.board.change_count(), || ax::answers(self.pid))?;
+        let written = wait_for_write(before, || self.board.change_count(), || {
+            // They copy the line even without a selection, so no write means
+            // "still to come"; their main process answers for a busy editor.
+            !VSCODE_APPS.contains(&self.bundle_id) && ax::answers(self.pid)
+        })?;
         self.copied_at = written.unwrap_or(before);
         Ok(written.is_some())
     }
 
     fn read(&mut self) -> Option<Copied> {
         let copied = self.board.read_within(READ_TIMEOUT, |board| {
+            wait_for_content(|| board.has_concealed() || board.has_files() || board.text().is_some());
             if board.has_concealed() {
                 return Copied { concealed: true, ..Default::default() };
             }
@@ -199,6 +213,14 @@ impl Desktop for Mac<'_> {
         if let Err(err) = self.board.restore(&saved) {
             eprintln!("[Verba] could not restore the clipboard after ⌘C: {err}");
         }
+    }
+}
+
+/// The change count rises when an app clears the clipboard, not when it then
+/// adds its data; other types may follow the first one.
+fn wait_for_content(there: impl Fn() -> bool) {
+    if !there() && crate::focus::wait_until(CONTENT_TIMEOUT, POLL, there) {
+        std::thread::sleep(COPY_SETTLE);
     }
 }
 
@@ -229,7 +251,7 @@ fn wait_for_write(before: isize, change_count: impl Fn() -> isize, answers: impl
 }
 
 /// Tauri command: the text selected in the start target `target_id`, by ⌘C.
-/// Never fails; blocks for at most about 7 s, normally well under 0.5 s.
+/// Never fails; blocks for at most about 8 s, normally well under 0.5 s.
 #[tauri::command]
 pub async fn copy_selected_text(terminal_apps: Vec<String>, target_id: u32) -> Selection {
     let started = Instant::now();
@@ -239,7 +261,7 @@ pub async fn copy_selected_text(terminal_apps: Vec<String>, target_id: u32) -> S
         };
         let _exclusive = clipboard::exclusive();
         let board = Pasteboard::general();
-        copy_selection(&mut Mac { target_id, pid, bundle_id: &bundle_id, terminal_apps: &terminal_apps, board, copied_at: 0 }, pid, &bundle_id)
+        copy_selection(&mut Mac { target_id, pid, bundle_id: &bundle_id, terminal_apps: &terminal_apps, board, saved_at: 0, copied_at: 0 }, pid, &bundle_id)
     })
     .await
     .unwrap_or_else(|err| {
@@ -400,6 +422,18 @@ mod tests {
         assert!(matches!(wait_for_write(3, count, || true), Ok(Some(_))));
         assert!(started.elapsed() >= Duration::from_millis(30) + COPY_SETTLE);
         assert!(reads.get() > 1);
+    }
+
+    #[test]
+    fn text_added_after_the_clipboard_was_cleared_is_waited_for() {
+        let started = Instant::now();
+        let late = Duration::from_millis(100);
+        wait_for_content(|| started.elapsed() >= late);
+        assert!(started.elapsed() >= late + COPY_SETTLE);
+
+        let started = Instant::now();
+        wait_for_content(|| false);
+        assert!(started.elapsed() < READ_TIMEOUT, "an image without text must not run into the read limit");
     }
 
     #[test]

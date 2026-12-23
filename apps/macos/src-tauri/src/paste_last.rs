@@ -187,17 +187,8 @@ impl PasteLastPorts for NativePasteLast<'_> {
         crate::focus::verba_is_frontmost()
     }
     fn paste(&mut self, text: &str) -> Result<PasteOutcome, String> {
-        let clipboard = crate::clipboard::Pasteboard::general();
-        let previous = clipboard.save();
-        let outcome = crate::paste::paste_text_blocking(text)?;
-        if outcome != PasteOutcome::Pasted {
-            // paste.rs leaves a fresh dictation on the clipboard when blocked;
-            // this text is in the history, so the user's clipboard wins.
-            if let Err(e) = clipboard.restore(&previous) {
-                eprintln!("[Verba] paste last: could not restore the clipboard: {e}");
-            }
-        }
-        Ok(outcome)
+        // The text is in the history, so the user's clipboard wins when blocked.
+        crate::paste::paste_text_or_nothing(text)
     }
     fn notify(&mut self, body: &str) {
         if let Err(e) = self.app.notification().builder().title("Verba").body(body).show() {

@@ -27,7 +27,7 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWork
 use crate::context_hints::ax;
 use crate::detect::{self, PaneNow, StartPane};
 use crate::focus::wait_until;
-use crate::paste::PasteOutcome;
+use crate::paste::{HeldClipboard, PasteOutcome};
 
 /// How long the target may take to come to the front.
 const BRING_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -242,9 +242,10 @@ pub(crate) fn app_of(id: u32) -> Option<(i32, String)> {
     stored(id).and_then(|t| Some((t.place.pid, t.bundle_id?)))
 }
 
-/// Whether the target (app and window) is in front; bounded.
+/// Whether the target (app and window) is in front; bounded. `false` when the
+/// start window is unknown: any window of the app would pass otherwise.
 pub(crate) fn is_in_front(id: u32) -> bool {
-    stored(id).is_some_and(|t| t.place.is_front_for_sure())
+    stored(id).is_some_and(|t| t.place.window.is_some() && t.place.is_front_for_sure())
 }
 
 /// Whether the target is in front right now (continuous dictation holds its
@@ -295,7 +296,7 @@ pub async fn paste_to_target(
             crate::paste::copy_text(&text)?;
             return Ok(TargetOutcome::TargetLost);
         };
-        deliver(&mut Mac { target, text: &text, previous: None }, submit, bring_to_front)
+        deliver(&mut Mac { target, text: &text, previous: None, clipboard: None }, submit, bring_to_front)
     })
     .await
     .map_err(|e| format!("Paste failed: {e}"))?
@@ -313,6 +314,10 @@ trait Desktop {
     /// whether the window still shows an agent.
     /// The latter matters only for Enter, so it is read only on `submit`.
     fn pane(&mut self, submit: bool) -> PaneNow;
+    /// Saves the clipboard ahead of the paste, again if it changed since. Can
+    /// take a second, so it comes before the switch (the user's typing must not
+    /// land in the target meanwhile) and before the checks.
+    fn save_clipboard(&mut self);
     fn paste(&mut self) -> Result<PasteOutcome, String>;
     fn press_enter(&mut self) -> Result<(), String>;
     /// Leaves the text on the clipboard.
@@ -336,6 +341,7 @@ fn deliver(desktop: &mut impl Desktop, submit: bool, bring_to_front: bool) -> Re
         desktop.copy()?;
         return Ok(TargetOutcome::TargetLost);
     }
+    desktop.save_clipboard();
     let outcome = if desktop.bring_to_front() {
         paste_in_front(desktop, submit)
     } else {
@@ -346,6 +352,7 @@ fn deliver(desktop: &mut impl Desktop, submit: bool, bring_to_front: bool) -> Re
 }
 
 fn paste_in_front(desktop: &mut impl Desktop, submit: bool) -> Result<TargetOutcome, String> {
+    desktop.save_clipboard();
     // Again: the target itself may have a password field focused by now.
     if desktop.secure_input() {
         desktop.copy()?;
@@ -400,6 +407,7 @@ struct Mac<'a> {
     target: Stored,
     text: &'a str,
     previous: Option<Place>,
+    clipboard: Option<HeldClipboard>,
 }
 
 impl Mac<'_> {
@@ -446,9 +454,20 @@ impl Desktop for Mac<'_> {
         pane_state(&self.target.pane, detect::pane_now, || submit && self.shows_agent())
     }
 
+    fn save_clipboard(&mut self) {
+        match &mut self.clipboard {
+            Some(clipboard) => {
+                clipboard.refresh();
+            }
+            None => self.clipboard = Some(HeldClipboard::take()),
+        }
+    }
+
     fn paste(&mut self) -> Result<PasteOutcome, String> {
+        self.save_clipboard();
+        let mut clipboard = self.clipboard.take().ok_or("Paste failed: no clipboard")?;
         let target = &self.target.place;
-        crate::paste::paste_checked(self.text, || {
+        clipboard.paste(self.text, || {
             // First, since it may take a moment; Secure Input has the last word.
             let front = target.is_front_for_sure();
             if crate::paste::secure_event_input_enabled() {
@@ -466,6 +485,8 @@ impl Desktop for Mac<'_> {
     }
 
     fn copy(&mut self) -> Result<(), String> {
+        // Its lock is not reentrant.
+        self.clipboard = None;
         crate::paste::copy_text(self.text)
     }
 
@@ -531,7 +552,11 @@ mod tests {
             self.comes_to_front
         }
         fn pane(&mut self, _submit: bool) -> PaneNow {
+            self.steps.push("pane");
             self.pane
+        }
+        fn save_clipboard(&mut self) {
+            self.steps.push("save");
         }
         fn paste(&mut self) -> Result<PasteOutcome, String> {
             self.steps.push("paste");
@@ -555,7 +580,16 @@ mod tests {
 
     fn run(mut fake: Fake, submit: bool, bring: bool) -> (Result<TargetOutcome, String>, Vec<&'static str>) {
         let outcome = deliver(&mut fake, submit, bring);
+        // Their order has a test of its own.
+        fake.steps.retain(|step| !["save", "pane"].contains(step));
         (outcome, fake.steps)
+    }
+
+    #[test]
+    fn the_clipboard_is_saved_before_the_switch_and_before_the_pane_check() {
+        let mut fake = Fake { in_front: false, ..Default::default() };
+        deliver(&mut fake, false, true).unwrap();
+        assert_eq!(fake.steps, ["save", "bring", "save", "pane", "paste", "back"]);
     }
 
     #[test]

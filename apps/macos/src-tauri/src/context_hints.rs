@@ -775,6 +775,41 @@ pub(crate) mod ax {
         labels(focused_window(&app).as_ref())
     }
 
+    /// The selection of the focused element (VERBA-89).
+    pub enum SelectedText {
+        Text(String),
+        /// No focused element, or it does not expose a selection.
+        Unavailable,
+        /// A secure text field has focus: nothing was read.
+        Secure,
+        /// The window names a secret-looking file: nothing was read.
+        SecretFile,
+    }
+
+    /// `AXSelectedText` of the focused element of `pid`. Unlike
+    /// [`window_text`], a window without a readable title is no obstacle: the
+    /// user marked exactly this text. An element without a readable role is
+    /// skipped, since it could be a secure field.
+    pub fn selected_text(pid: i32) -> SelectedText {
+        let app = AXUIElement::application(pid);
+        bounded(&app);
+        let Some(focused) = element(&app, "AXFocusedUIElement") else {
+            return SelectedText::Unavailable;
+        };
+        bounded(&focused);
+        if is_secure(&focused) {
+            return SelectedText::Secure;
+        }
+        if string(&focused, "AXRole").is_none() {
+            return SelectedText::Unavailable;
+        }
+        let (title, document) = labels(focused_window(&app).as_ref());
+        if withheld(false, title.as_deref(), document.as_deref()) == Some(Withheld::SecretFile) {
+            return SelectedText::SecretFile;
+        }
+        string(&focused, "AXSelectedText").map_or(SelectedText::Unavailable, SelectedText::Text)
+    }
+
     /// The text of the focused element and of the focused window of `pid`.
     /// Both checks (secure field, secret-looking file) come before any text
     /// is read.

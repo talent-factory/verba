@@ -14,6 +14,7 @@ import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { mergeTerms } from './contextHints';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
+import { applySelectionRules, needsSelection, type SelectionCapture } from './selectionContext';
 import { selectTemplate, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
@@ -294,7 +295,10 @@ export async function createDictationController(): Promise<{
 			const template = selectTemplate(cfg, surface);
 			meta?.onTemplate?.(template.name);
 			// For the history entry (VERBA-13): the template this cleanup used.
-			if (meta) { meta.templateName = template.name; }
+			if (meta) {
+				meta.templateName = template.name;
+				applySelectionRules(template, meta);
+			}
 			const contextSnippets = await agentContextSnippets(surface, template, invoke, SCOPE_SEARCH_LIMIT, transcript);
 			// VERBA-51: hand this call's billed tokens to the controller and
 			// consume them, so a later failed call can't count them twice. If
@@ -351,6 +355,14 @@ export async function createDictationController(): Promise<{
 			},
 		},
 		projectGlossary,
+		// Selected text (VERBA-89): opt-in via `cleanup.selectionContext: true`.
+		selection: {
+			capture: async () => {
+				const cfg = configState.current;
+				return cfg.selectionContext ? invoke<SelectionCapture>('selected_text', { terminalApps: cfg.terminalApps }) : { kind: 'off' };
+			},
+			required: () => needsSelection(configState.current.activeTemplate),
+		},
 		notifier,
 		store,
 		costs,

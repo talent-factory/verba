@@ -85,6 +85,7 @@ Verba picks the template by where you dictate; the one you chose under **Vorlage
 | Target | Template |
 |--------|----------|
 | Agent pane (a terminal from `terminalApps` with herdr or an agent in the window title) | *Agent Instruction* |
+| Anywhere else, while a template that works on selected text (*Transform Selection*) is chosen under **Vorlage** | that template |
 | Editor from `editorApps` (VS Code, Cursor, Zed by default) with a file open | the first template whose `fileTypes` contain the file's type: `.java`, `.kt` → *JavaDoc*, `.md` → *Markdown* |
 | Apple Mail, Outlook, Spark, Proton Mail | *E-Mail* |
 | Everything else, or the template is not in your `templates` | the one chosen under **Vorlage** |
@@ -94,6 +95,40 @@ Verba picks the template by where you dictate; the one you chose under **Vorlage
 - **File type:** Verba reads only the title and document path of the editor window, keeps only the file extension, and neither stores, logs nor sends the title. Under Secure Input the editor window is not read. An editor's built-in terminal or chat panel still counts as the open file. For another editor, add its bundle ID to `editorApps`.
 - **Continuous dictation** only uses the agent rule: *E-Mail* or *JavaDoc* would wrap every single sentence.
 - **Switch it off** with `"autoSelectTemplate": false` in `config.json`; then the template under **Vorlage** always applies, also in agent panes.
+
+## Working on selected text
+
+Select text in any app, dictate, and the result replaces the selection — like selection-aware dictation in VS Code. **Off by default**; switch it on in `config.json`:
+
+```json
+{ "cleanup": { "selectionContext": true } }
+```
+
+Then choose **Transform Selection** under **Vorlage**, select a paragraph, and dictate what should happen to it: "translate this into English", "shorten this to one sentence". The template stays chosen, in mail apps and for every file type too (not in agent panes), until you pick another one.
+
+- **Other templates** get the selected text as well: *JavaDoc* sees the selected method, *E-Mail* the selected message. With *Freitext* the dictated text simply replaces the selection.
+- **Read once, when the recording starts.** The result goes wherever the cursor or selection is when it is ready, so leave the text selected while you dictate.
+- **Your text is safe if the cleanup fails:** if Claude (or Ollama) fails, times out or cuts its answer off, Verba does not paste the spoken instruction over your selection. The transcript is shown in the Verba window instead, and the HUD says "Markierung unverändert" / "Selection unchanged". Only with *Freitext* is the raw transcript pasted, as without a selection. *Transform Selection* also pastes nothing when Verba could not read a selection.
+- **Limit:** 6,000 characters. A longer selection is not used at all (never cut), since the answer replaces the whole selection.
+- **Where it works:** in apps that report their selection through the Accessibility API. VS Code, Cursor and other Electron apps usually do not, unless their accessibility support is on; in VS Code use the Verba extension. Not in the terminals from `terminalApps`: pasting cannot replace a selection there.
+- **Privacy:** the selected text goes only to the cleanup provider (Anthropic, or Ollama on your Mac), never to Deepgram, and it is neither logged nor stored. The [history](history-schema.md) keeps the transcript and the *result* as for every dictation, and a result may repeat parts of the selected text (a translation, for example). Nothing is read under Secure Input, from password fields, or from a window whose title or document names a secret-looking file (`.env`, key files, `credentials`).
+- **Why it is off by default:** text from any app — a mail, a chat, a contract — would otherwise go to Anthropic whenever a dictation happens to start over a selection. Same rule as for the [context hints](#context-hints-identifiers-from-the-screen).
+- Continuous dictation does not use the selected text.
+
+### Manual test on a signed build
+
+Accessibility reads need the real app and its permission, so check this on a build from `just macos-build` with a [signing identity](installation.md#stable-signing):
+
+1. Set `cleanup.selectionContext` to `true`, reload the configuration, choose *Transform Selection*.
+2. TextEdit: select one of two paragraphs, dictate "Übersetze das ins Englische". Only that paragraph is replaced; the clipboard is unchanged afterwards. Repeat in Notes, Mail (a draft) and a text field in Safari.
+3. Dictate with nothing selected: nothing is pasted, the notification says that no selected text could be read.
+4. Set `cleanup.provider` to `"local"` with Ollama stopped and dictate over a selection: the selection stays, the transcript is shown.
+5. Select more than 6,000 characters: nothing is pasted, the message says the selection is too long.
+6. Focus a password field, and open a file named `.env` in TextEdit with a line selected: the log says `selected text: withheld`.
+7. Choose *Freitext*, select a sentence and dictate a new one: it replaces the sentence.
+8. Set the key to `false`: *Transform Selection* names the setting and pastes nothing.
+
+The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms (read)`.
 
 ## Pasting the last dictation again
 

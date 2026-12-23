@@ -28,7 +28,7 @@ Verba ships with **9** default templates, defined once in `packages/core/src/con
 | **Code Comment** | Generates a code comment based on transcript and surrounding code | Yes |
 | **Explain Code** | Answers questions about code using transcript and codebase context | Yes |
 | **Claude Code Prompt** | Converts transcript into a prompt for Claude Code with file references | Yes |
-| **Transform Selection** | Applies a spoken instruction to transform the currently selected text | |
+| **Transform Selection** | Applies a spoken instruction to transform the currently selected text (macOS: switch on [`cleanup.selectionContext`](../macos/usage.md#working-on-selected-text) first) | |
 
 ## Selecting a Template
 

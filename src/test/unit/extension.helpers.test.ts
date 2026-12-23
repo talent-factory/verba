@@ -6,9 +6,10 @@ import * as os from 'os';
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
 	isValidExpansion, mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary,
-	parseExpansionsFile,
+	parseExpansionsFile, resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
+import { TranscriptionSettingsError } from '../../transcriptionService';
 
 suite('isTrustedDownloadHost', () => {
 	test('accepts huggingface.co', () => {
@@ -333,3 +334,122 @@ suite('WHISPER_MODELS', () => {
 	});
 });
 
+
+suite('resolveTranscriptionSetup', () => {
+	test('accepts deepgram and ignores localModel then', () => {
+		assert.deepStrictEqual(resolveTranscriptionSetup('deepgram', 'typo'), { kind: 'deepgram' });
+	});
+
+	test('accepts local with every known model', () => {
+		for (const model of WHISPER_MODELS) {
+			assert.deepStrictEqual(resolveTranscriptionSetup('local', model.name), { kind: 'local', model });
+		}
+	});
+
+	for (const bad of ['bsae', 'Base', '', null, 42]) {
+		test(`blocks local with unknown model ${JSON.stringify(bad)}, naming value and valid models`, () => {
+			const setup = resolveTranscriptionSetup('local', bad);
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'local');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.localModel'), setup.message);
+			assert.ok(setup.message.includes(WHISPER_MODELS.map(m => m.name).join(', ')), setup.message);
+		});
+	}
+
+	for (const bad of ['lokal', 'Local', '', null]) {
+		test(`blocks unknown provider ${JSON.stringify(bad)}, naming value and valid providers`, () => {
+			const setup = resolveTranscriptionSetup(bad, 'base');
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'invalid');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.provider'), setup.message);
+			assert.ok(setup.message.includes('deepgram, local'), setup.message);
+		});
+	}
+});
+
+suite('transcribeWithRetry', () => {
+	const invalid = () => new TranscriptionSettingsError('Unknown model "smal"');
+
+	test('retries the same recording after the setting was corrected', async () => {
+		let valid = false;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (!valid) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); valid = asked.length === 2; return true; },
+			() => false,
+		);
+		assert.strictEqual(result, 'text');
+		assert.deepStrictEqual(asked, ['Unknown model "smal"', 'Unknown model "smal"']);
+	});
+
+	test('returns undefined when the user gives up', async () => {
+		let calls = 0;
+		const result = await transcribeWithRetry(
+			async () => { calls++; throw invalid(); }, async () => false, () => false,
+		);
+		assert.strictEqual(result, undefined);
+		assert.strictEqual(calls, 1);
+	});
+
+	test('does not transcribe while another dictation runs, but asks again', async () => {
+		let calls = 0;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (++calls === 1) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); return true; },
+			() => asked.length < 2,
+		);
+		assert.strictEqual(result, 'text');
+		assert.strictEqual(calls, 2);
+		assert.match(asked[1], /Another dictation is running/);
+	});
+
+	test('keeps asking when the corrected setting fails for another reason', async () => {
+		const errors = [invalid(), new Error('Whisper model not found')];
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { const err = errors.shift(); if (err) { throw err; } return 'text'; },
+			async (message) => { asked.push(message); return true; },
+			() => false,
+		);
+		assert.strictEqual(result, 'text');
+		assert.deepStrictEqual(asked, ['Unknown model "smal"', 'Whisper model not found']);
+	});
+
+	test('passes other errors on without asking', async () => {
+		await assert.rejects(
+			transcribeWithRetry(async () => { throw new Error('401'); }, async () => assert.fail('asked'), () => false),
+			/401/,
+		);
+	});
+});
+
+suite('isSameInsertTarget', () => {
+	const main = { languageId: 'typescript' };
+	const settings = { languageId: 'jsonc' };
+	const terminal = {};
+
+	test('same document in front', () => {
+		assert.strictEqual(isSameInsertTarget({ document: main, terminal }, { document: main }, false), true);
+	});
+
+	test('settings.json in front instead of the dictated file', () => {
+		assert.strictEqual(isSameInsertTarget({ document: main }, { document: settings }, false), false);
+	});
+
+	test('Settings UI in front: does not fall through to the terminal', () => {
+		assert.strictEqual(isSameInsertTarget({ document: main, terminal }, { terminal }, false), false);
+	});
+
+	test('terminal dictation ignores the editor but not another terminal', () => {
+		assert.strictEqual(isSameInsertTarget({ terminal }, { document: settings, terminal }, true), true);
+		assert.strictEqual(isSameInsertTarget({ terminal }, { terminal: {} }, true), false);
+		assert.strictEqual(isSameInsertTarget({ terminal }, { document: settings }, true), false);
+	});
+
+	test('no target at all', () => {
+		assert.strictEqual(isSameInsertTarget({}, {}, false), false);
+	});
+});

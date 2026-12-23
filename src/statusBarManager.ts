@@ -1,10 +1,19 @@
 import * as vscode from 'vscode';
 import type { TranscriptionProvider } from './transcriptionService';
 
+/** The transcription backend to display; `'invalid'` when the provider setting is unknown. */
+export type DisplayedProvider = TranscriptionProvider | 'invalid';
+
+const PROVIDER_LABELS: Record<DisplayedProvider, string> = {
+	deepgram: 'Deepgram Nova-3',
+	local: 'Local (whisper.cpp)',
+	invalid: 'Invalid setting',
+};
+
 /** Manages the Verba status bar item, reflecting the current dictation state. */
 export class StatusBarManager {
 	private item: vscode.StatusBarItem;
-	private _provider: TranscriptionProvider = 'deepgram';
+	private _provider: DisplayedProvider = 'deepgram';
 
 	constructor() {
 		this.item = vscode.window.createStatusBarItem(
@@ -17,7 +26,7 @@ export class StatusBarManager {
 	}
 
 	/** Updates the active transcription provider shown in tooltip and transcribing state. */
-	setProvider(provider: TranscriptionProvider): void {
+	setProvider(provider: DisplayedProvider): void {
 		this._provider = provider;
 	}
 
@@ -27,7 +36,7 @@ export class StatusBarManager {
 			? `$(mic) Verba: ${templateName}`
 			: '$(mic) Verba';
 		this.item.backgroundColor = undefined;
-		const providerLabel = this._provider === 'local' ? 'Local (whisper.cpp)' : 'Deepgram Nova-3';
+		const providerLabel = PROVIDER_LABELS[this._provider];
 		this.item.tooltip = templateName
 			? `Provider: ${providerLabel} · Template: ${templateName} — Click to start dictation`
 			: `Provider: ${providerLabel} — Click to start dictation`;
@@ -60,9 +69,11 @@ export class StatusBarManager {
 		const suffix = this._provider === 'local' ? ' (local)' : '';
 		this.item.text = `$(loading~spin) Transcribing${suffix}...`;
 		this.item.backgroundColor = undefined;
-		this.item.tooltip = this._provider === 'local'
-			? 'Transcribing audio via whisper.cpp...'
-			: 'Transcribing audio via Deepgram Nova-3...';
+		this.item.tooltip = {
+			deepgram: 'Transcribing audio via Deepgram Nova-3...',
+			local: 'Transcribing audio via whisper.cpp...',
+			invalid: 'Invalid transcription setting',
+		}[this._provider];
 	}
 
 	/** Shows a spinner during Claude post-processing, optionally with a live character count. */

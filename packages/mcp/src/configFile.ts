@@ -71,10 +71,12 @@ export async function loadVerbaConfig(file: string = configPath(), read: ReadTex
 		warnings.push(skippedExpansionsWarning(skipped, 'config.json'));
 	}
 	const config = resolveConfig(provider);
-	// VERBA-15: the default `claude` must not stand in for a broken file — the
-	// user may have chosen `local`. An unknown provider skips the cleanup.
+	// VERBA-15/96: the cloud defaults must not stand in for a broken file — the
+	// user may have chosen `local`. An unknown provider skips the cleanup and
+	// refuses the transcription.
 	if (malformed) {
 		config.cleanupProvider = '';
+		config.provider = '';
 	}
 	return {
 		config,

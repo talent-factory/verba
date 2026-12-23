@@ -155,6 +155,9 @@ export async function transcribeAudio(req: TranscribeRequest, deps: TranscribeDe
 	if (config.provider === 'local') {
 		throw new Error('transcription.provider is "local" (whisper.cpp), which verba-mcp does not support; verba-mcp only transcribes with Deepgram. No cloud fallback is used.');
 	}
+	if (config.provider !== 'deepgram') {
+		throw new Error(`unknown transcription.provider ${JSON.stringify(config.provider)} ("deepgram" or "local"; is config.json readable?). Nothing was sent.`);
+	}
 	const language = req.language ?? config.transcriptionLanguage;
 	if (!LANGUAGE.test(language)) {
 		throw new Error(`invalid language "${language}" (use e.g. "de", "en-US" or "multi")`);

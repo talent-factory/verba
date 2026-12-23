@@ -57,7 +57,7 @@ export const AGENT_INSTRUCTION_TEMPLATE_NAME = 'Agent Instruction';
 /** Name of the bundled plain-cleanup template (marks `PipelineContext.plainCleanup`). */
 export const PLAIN_CLEANUP_TEMPLATE_NAME = 'Freitext';
 
-/** The surface class the macOS host detects for the frontmost app. */
+/** The surface class the macOS host detects for the app in front when a recording starts. */
 export type SurfaceClass = 'generic' | 'editor' | 'agent';
 
 /**
@@ -290,7 +290,7 @@ function resolveShortcuts(provider: ConfigProvider): ShortcutsConfig {
 }
 
 /**
- * The `detect_surface` IPC payload — mirrors the Rust `Surface` enum's tagged
+ * The surface part of the `capture_target` IPC payload — mirrors the Rust `Surface` enum's tagged
  * shape. Internally tagged on `class`: only the `'agent'` variant carries
  * `agent`/`status`/`paneId`, so `{ class: 'agent' }` with no `agent` is no
  * longer constructible.

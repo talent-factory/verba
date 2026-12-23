@@ -772,7 +772,7 @@ fn emit_preview(app: &AppHandle, session_id: u64, index: u32, text: String) {
 
 /// Puts text on the clipboard without pasting it (and without restoring the
 /// previous content, unlike a paste): an utterance the frontend could not
-/// insert because another app is in front stays there for ⌘V.
+/// insert because the start window is not in front stays there for ⌘V.
 /// Async (off the main thread): a sync command waits behind an open menu and
 /// would time out in the frontend although the write happens later.
 #[tauri::command]

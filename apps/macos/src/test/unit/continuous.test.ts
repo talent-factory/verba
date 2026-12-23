@@ -50,7 +50,8 @@ function createDeps() {
 		captureTarget: sinon.stub().resolves({ class: 'generic', id: 5, pid: TARGET_PID, bundleId: TEXTEDIT.bundleId, name: TEXTEDIT.name } as StartTarget | null),
 		targetInFront: sinon.stub().resolves(true),
 		history: {
-			captureTarget: sinon.stub().resolves(TEXTEDIT),
+			// The app in front when an utterance is ready; the entry names the start target.
+			captureTarget: sinon.stub().resolves({ ...TEXTEDIT, bundleId: 'other.app', name: 'Other' }),
 			record: sinon.stub().resolves(),
 		},
 		costs: { init: sinon.stub().resolves(), trackDeepgram: sinon.stub(), trackClaude: sinon.stub() },
@@ -281,6 +282,9 @@ suite('ContinuousSession (VERBA-65)', () => {
 		assert.strictEqual(e.templateName, 'Default');
 		assert.strictEqual(e.targetBundleId, 'com.apple.TextEdit');
 		assert.strictEqual(deps.history.record.firstCall.args[1], null, 'no audio');
+		assert.strictEqual(deps.cleanup.process.firstCall.args[3].target.id, 5, 'template and code context');
+		sinon.assert.alwaysCalledWith(deps.targetInFront, 5);
+		sinon.assert.calledWith(deps.delivery.paste, sinon.match.string, 5, { submit: false, bringToFront: false });
 		sinon.assert.calledTwice(deps.costs.trackClaude);
 		sinon.assert.calledOnceWithExactly(deps.costs.trackDeepgram, 12.5);
 	});

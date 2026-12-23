@@ -16,7 +16,7 @@ export type CleanupStatus = 'cleaned' | 'raw-fallback' | 'skipped';
  */
 export type HistoryDelivery = 'pasted' | 'herdr' | 'not-submitted' | 'shown' | 'failed';
 
-/** The app a dictation went to (from `frontmost_app_info`). */
+/** The app in front at stop (`frontmost_app_info`): only its `secureInput` counts, the entry names the start target (VERBA-97). */
 export interface TargetApp {
 	/** `null` if Verba itself or an app without a bundle id was in front. */
 	bundleId: string | null;

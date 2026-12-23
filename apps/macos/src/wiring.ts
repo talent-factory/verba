@@ -14,7 +14,7 @@ import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { mergeTerms } from './contextHints';
 import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
-import { selectTemplate, type DictationTarget } from './templateSelection';
+import { agentRuleOnly, selectTemplate, type DictationTarget } from './templateSelection';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -263,10 +263,8 @@ export async function createDictationController(): Promise<{
 	// Read once: the controller arms push-to-talk holds with this value for the app's lifetime.
 	const holdThresholdMs = configState.current.activation.holdThresholdMs;
 	// Shared by the single dictation and the continuous one (VERBA-65), so both
-	// use the same key handling. For the continuous one only the agent rule
-	// chooses a template (`agentRuleOnly`): one like E-Mail or JavaDoc wraps its
-	// text, which must not happen to every single utterance.
-	const cleanupPort = (agentRuleOnly: boolean): ControllerDeps['cleanup'] => ({
+	// use the same key handling. See `agentRuleOnly` for the continuous one.
+	const cleanupPort = (continuous: boolean): ControllerDeps['cleanup'] => ({
 		// Runs before the cleanup timeout (see CleanupKeyGate): a key prompt
 		// is never cut off mid-typing by the 30s cleanup bound.
 		// Claude's key only when Claude cleans; the local model needs none.
@@ -279,7 +277,7 @@ export async function createDictationController(): Promise<{
 		process: async (transcript, context, signal, meta, onProgress) => {
 			const cfg = configState.current;
 			const target: DictationTarget = meta?.target ?? { class: 'generic' };
-			const surface = agentRuleOnly ? { ...target, bundleId: undefined, fileExts: undefined } : target;
+			const surface = continuous ? agentRuleOnly(target) : target;
 			const template = selectTemplate(cfg, surface);
 			meta?.onTemplate?.(template.name);
 			// For the history entry (VERBA-13): the template this cleanup used.

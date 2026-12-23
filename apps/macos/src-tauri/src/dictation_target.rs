@@ -25,7 +25,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 
 use crate::context_hints::ax;
-use crate::detect::{self, PaneNow};
+use crate::detect::{self, PaneNow, StartPane};
 use crate::focus::wait_until;
 use crate::paste::PasteOutcome;
 
@@ -34,6 +34,9 @@ const BRING_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How long a check without bringing it to the front may take to succeed: a
 /// single Accessibility read can fail in a busy app.
 const CHECK_TIMEOUT: Duration = Duration::from_millis(200);
+/// After a switch and after Enter: the app handles the key events only later,
+/// and they must not reach the wrong window.
+const SETTLE: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
 
 /// Remembered targets. Only the newest one is in use; a few more, so a
@@ -116,8 +119,7 @@ struct Stored {
     id: u32,
     place: Place,
     bundle_id: Option<String>,
-    /// herdr's focused pane, if the app is a terminal and herdr answered.
-    pane: Option<String>,
+    pane: StartPane,
     /// To recognise an agent by the window title again before Enter.
     agent_markers: Vec<String>,
     terminal_apps: Vec<String>,
@@ -170,13 +172,10 @@ pub async fn capture_target(
     agent_markers: Vec<String>,
     terminal_apps: Vec<String>,
     editor_apps: Vec<String>,
-) -> Option<CapturedTarget> {
+) -> Result<Option<CapturedTarget>, String> {
     let captured = tauri::async_runtime::spawn_blocking(move || capture(&agent_markers, &terminal_apps, &editor_apps))
         .await
-        .unwrap_or_else(|err| {
-            eprintln!("[Verba] capture_target task panicked: {err}");
-            None
-        });
+        .map_err(|e| format!("reading the start target failed: {e}"));
     // While recording the heartbeat is off (see heartbeat.rs).
     crate::costs::wake_main(&app);
     captured
@@ -195,7 +194,13 @@ fn capture(agent_markers: &[String], terminal_apps: &[String], editor_apps: &[St
     if pid == std::process::id() as i32 {
         return None;
     }
-    let place = Place { pid, window: Window::focused(pid) };
+    // A single read can fail in a busy app; without the window, another one of
+    // the same app would count as the target.
+    let mut window = None;
+    if !wait_until(CHECK_TIMEOUT, POLL, || { window = Window::focused(pid); window.is_some() }) {
+        eprintln!("[Verba] the start window is unreadable; only the app counts as the target");
+    }
+    let place = Place { pid, window };
     let front = bundle_id.clone().map(|bundle_id| detect::FrontApp { bundle_id, pid });
     let (target, pane) = detect::target_of(front, agent_markers, terminal_apps, editor_apps);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -257,6 +262,7 @@ pub async fn paste_to_target(
             return Ok(TargetOutcome::FocusChanged);
         }
         let Some(target) = target_id.and_then(stored) else {
+            eprintln!("[Verba] the start target is unknown; text left on the clipboard");
             crate::paste::copy_text(&text)?;
             return Ok(TargetOutcome::TargetLost);
         };
@@ -296,6 +302,7 @@ fn deliver(desktop: &mut impl Desktop, submit: bool, bring_to_front: bool) -> Re
         return paste_in_front(desktop, submit);
     }
     if !bring_to_front || !desktop.target_exists() {
+        eprintln!("[Verba] the start target is {}; text left on the clipboard", if bring_to_front { "gone" } else { "not in front" });
         desktop.copy()?;
         return Ok(TargetOutcome::TargetLost);
     }
@@ -316,6 +323,7 @@ fn paste_in_front(desktop: &mut impl Desktop, submit: bool) -> Result<TargetOutc
     }
     let pane = desktop.pane();
     if pane == PaneNow::Other {
+        eprintln!("[Verba] herdr's start pane is not in front or not certain; text left on the clipboard");
         desktop.copy()?;
         return Ok(TargetOutcome::TargetLost);
     }
@@ -339,6 +347,22 @@ fn paste_in_front(desktop: &mut impl Desktop, submit: bool) -> Result<TargetOutc
             TargetOutcome::NotSubmitted
         }
     })
+}
+
+/// What the start pane allows now. `pane_now` asks herdr, `shows_agent` reads
+/// the window title.
+fn pane_state(start: &StartPane, pane_now: impl FnOnce(&str) -> PaneNow, shows_agent: impl FnOnce() -> bool) -> PaneNow {
+    match start {
+        StartPane::Pane(pane) => pane_now(pane),
+        StartPane::NoHerdr if shows_agent() => PaneNow::Same,
+        StartPane::NoHerdr | StartPane::Untracked => PaneNow::SameWithoutAgent,
+        StartPane::Unresolved => PaneNow::Other,
+    }
+}
+
+/// `false` if the user went on to a third app meanwhile: leave them there.
+fn may_hand_back(front: Option<i32>, target: i32) -> bool {
+    front.is_none_or(|pid| pid == target)
 }
 
 /// The real desktop.
@@ -379,6 +403,9 @@ impl Desktop for Mac<'_> {
         let target = &self.target.place;
         target.activate();
         let ok = wait_until(BRING_TIMEOUT, POLL, || target.is_front());
+        if ok {
+            std::thread::sleep(SETTLE);
+        }
         if !ok {
             eprintln!("[Verba] the dictation's target did not come to the front; text left on the clipboard");
         }
@@ -386,22 +413,24 @@ impl Desktop for Mac<'_> {
     }
 
     fn pane(&mut self) -> PaneNow {
-        match &self.target.pane {
-            Some(pane) => detect::pane_now(pane),
-            None if self.shows_agent() => PaneNow::Same,
-            None => PaneNow::SameWithoutAgent,
-        }
+        pane_state(&self.target.pane, detect::pane_now, || self.shows_agent())
     }
 
     fn paste(&mut self) -> Result<PasteOutcome, String> {
         let target = &self.target.place;
         crate::paste::paste_checked(self.text, || {
-            crate::menu_shortcut::menu_open_now() || crate::paste::secure_event_input_enabled() || !target.is_front()
+            if crate::paste::secure_event_input_enabled() {
+                Some(PasteOutcome::SecureInput)
+            } else {
+                (crate::menu_shortcut::menu_open_now() || !target.is_front()).then_some(PasteOutcome::FocusChanged)
+            }
         })
     }
 
     fn press_enter(&mut self) -> Result<(), String> {
-        crate::paste::press_enter()
+        crate::paste::press_enter()?;
+        std::thread::sleep(SETTLE);
+        Ok(())
     }
 
     fn copy(&mut self) -> Result<(), String> {
@@ -410,8 +439,7 @@ impl Desktop for Mac<'_> {
 
     fn hand_back(&mut self) {
         let Some(previous) = self.previous.take() else { return };
-        // The user went on to a third app meanwhile: leave them there.
-        if front_pid().is_some_and(|pid| pid != self.target.place.pid) {
+        if !may_hand_back(front_pid(), self.target.place.pid) {
             return;
         }
         previous.activate();
@@ -573,6 +601,37 @@ mod tests {
     }
 
     #[test]
+    fn secure_input_right_before_the_keystroke_is_reported_as_such() {
+        // Not as a lost target: that one is kept in the history.
+        let fake = Fake { paste: Some(Ok(PasteOutcome::SecureInput)), ..Default::default() };
+        assert_eq!(run(fake, true, true), (Ok(TargetOutcome::SecureInput), vec!["paste"]));
+    }
+
+    #[test]
+    fn an_agent_must_be_confirmed_and_a_pane_be_certain() {
+        let state = |start, title| pane_state(&start, |pane| if pane == "p1" { PaneNow::Same } else { PaneNow::Other }, || title);
+        assert_eq!(state(StartPane::Pane("p1".into()), false), PaneNow::Same);
+        assert_eq!(state(StartPane::Pane("p2".into()), true), PaneNow::Other, "herdr decides, not the title");
+        assert_eq!(state(StartPane::NoHerdr, true), PaneNow::Same);
+        assert_eq!(state(StartPane::NoHerdr, false), PaneNow::SameWithoutAgent);
+        assert_eq!(state(StartPane::Untracked, true), PaneNow::SameWithoutAgent);
+        assert_eq!(state(StartPane::Unresolved, true), PaneNow::Other);
+    }
+
+    #[test]
+    fn the_front_goes_back_only_from_the_target() {
+        assert!(may_hand_back(Some(7), 7));
+        assert!(!may_hand_back(Some(8), 7));
+    }
+
+    #[test]
+    fn a_captured_target_has_the_shape_of_start_target_ts() {
+        let (target, _) = detect::target_of(None, &[], &[], &[]);
+        let json = serde_json::to_value(CapturedTarget { id: 3, pid: 7, name: Some("Notes".into()), target }).unwrap();
+        assert_eq!(json, serde_json::json!({ "id": 3, "pid": 7, "name": "Notes", "class": "generic" }));
+    }
+
+    #[test]
     fn windows_are_compared_by_identity() {
         let window = |pid| Window(AXUIElement::application(pid));
         assert!(window(1).is(&window(1)));
@@ -583,7 +642,7 @@ mod tests {
     fn only_the_newest_targets_are_kept() {
         let mut targets = VecDeque::new();
         for id in 0..20 {
-            remember(&mut targets, Stored { id, place: Place { pid: 1, window: None }, bundle_id: None, pane: None, agent_markers: vec![], terminal_apps: vec![] });
+            remember(&mut targets, Stored { id, place: Place { pid: 1, window: None }, bundle_id: None, pane: StartPane::NoHerdr, agent_markers: vec![], terminal_apps: vec![] });
         }
         assert_eq!(targets.len(), MAX_TARGETS);
         assert_eq!(targets.back().map(|t| t.id), Some(19));

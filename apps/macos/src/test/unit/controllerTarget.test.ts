@@ -33,7 +33,11 @@ suite('DictationController start target (VERBA-97)', () => {
 			cleanedFor = meta.target;
 			return 'cleaned text';
 		});
-		await dictate(controller);
+		await controller.handleHotkey();
+		assert.strictEqual(deps.captureTarget.callCount, 1, 'read while the recording starts');
+		// The user switches away before the stop.
+		deps.captureTarget.resolves({ ...START, id: 99, bundleId: 'other.app' });
+		await controller.handleHotkey();
 		assert.strictEqual(deps.captureTarget.callCount, 1);
 		assert.deepStrictEqual(cleanedFor, START);
 		sinon.assert.calledOnceWithExactly(deps.delivery.paste, 'cleaned text', 5, { submit: false, bringToFront: true });
@@ -75,6 +79,7 @@ suite('DictationController start target (VERBA-97)', () => {
 		const { deps, controller } = make();
 		await controller.handleHotkey();
 		await controller.handleCancel();
+		assert.strictEqual(deps.captureTarget.callCount, 1);
 		deps.captureTarget.resolves({ ...START, id: 6 });
 		await dictate(controller);
 		assert.strictEqual(deps.delivery.paste.firstCall.args[1], 6);

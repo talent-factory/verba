@@ -1,11 +1,12 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
+import type { StartTarget } from '../../startTarget';
 
 import { DEFAULT_TEMPLATES, type Template } from '@verba/core';
 
 import { loadConfig } from '../../config/verbaConfig';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
-import { resolveAutoSelectTemplate, selectTemplate, type DictationTarget } from '../../templateSelection';
+import { resolveAutoSelectTemplate, agentRuleOnly, selectTemplate, type DictationTarget } from '../../templateSelection';
 import { createDeps } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
 
@@ -77,9 +78,10 @@ suite('templateSelection: selectTemplate', () => {
 		}
 	});
 
-	test('a continuous dictation target (detect_surface: no app, no file) only knows agents', () => {
-		assert.strictEqual(choose({ class: 'editor' }), ACTIVE);
-		assert.strictEqual(choose({ class: 'agent', agent: 'claude' }), 'Agent Instruction');
+	test('a continuous dictation only knows agents, whatever app or file is in front', () => {
+		assert.strictEqual(choose(agentRuleOnly({ class: 'generic', bundleId: 'com.apple.mail' })), ACTIVE);
+		assert.strictEqual(choose(agentRuleOnly({ class: 'editor', fileExts: ['java'] })), ACTIVE);
+		assert.strictEqual(choose(agentRuleOnly({ class: 'agent', agent: 'claude' })), 'Agent Instruction');
 	});
 });
 
@@ -102,7 +104,7 @@ suite('templateSelection: autoSelectTemplate', () => {
 suite('templateSelection: DictationController', () => {
 	useUiLanguage('en');
 
-	function make(preview: () => Promise<string>, extra: Partial<ControllerDeps> = {}) {
+	function make(preview: (target: StartTarget | null) => Promise<string>, extra: Partial<ControllerDeps> = {}) {
 		const deps = createDeps();
 		const controller = new DictationController({ ...(deps as unknown as ControllerDeps), template: { preview }, ...extra });
 		return { deps, controller };
@@ -110,7 +112,7 @@ suite('templateSelection: DictationController', () => {
 	const shown = (deps: ReturnType<typeof createDeps>): string[] => deps.ui.showTemplate.getCalls().map((c) => c.args[0] as string);
 
 	test('the choice is shown while recording, after the recording state', async () => {
-		const { deps, controller } = make(async () => 'E-Mail');
+		const { deps, controller } = make(async (target) => target?.bundleId === 'com.apple.TextEdit' ? 'E-Mail' : 'wrong target');
 
 		await controller.handleHotkey();
 		await tick();
@@ -148,7 +150,7 @@ suite('templateSelection: DictationController', () => {
 		assert.deepStrictEqual(shown(deps), []);
 	});
 
-	test('the app in front at cleanup time decides: shown and recorded in the history', async () => {
+	test('the choice at cleanup replaces the preview: shown and recorded in the history', async () => {
 		const record = sinon.stub().resolves();
 		const { deps, controller } = make(async () => 'E-Mail', {
 			history: { captureTarget: async () => ({ bundleId: 'x', name: 'X', secureInput: false }), record },

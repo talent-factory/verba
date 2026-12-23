@@ -33,7 +33,7 @@ export interface DeliveryPorts {
 	 * Enter via `pane send-keys`. Resolves `'delivered'` when the text landed
 	 * (Enter also succeeded, or submit wasn't requested), or
 	 * `'delivered-not-submitted'` when the text landed but the Enter step
-	 * failed. Rejects ONLY when the pane's agent has quit or send-text itself
+	 * failed. Rejects ONLY when herdr confirms no agent in the pane or send-text itself
 	 * failed — i.e. nothing landed in the pane — which is the sole condition under which the caller may
 	 * safely fall back to pasting (falling back after a successful send-text
 	 * would double-deliver the text).

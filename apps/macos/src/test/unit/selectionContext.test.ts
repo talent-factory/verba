@@ -5,8 +5,8 @@ import { buildCleanupPrompt, cleanupContextFor, DEFAULT_TEMPLATES, ObjectConfigP
 
 import { loadConfig } from '../../config/verbaConfig';
 import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
-import { applySelectionRules, needsSelection, resolveSelectionContext, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
-import { selectTemplate } from '../../templateSelection';
+import { applySelectionRules, createSelectionPort, needsSelection, protectsBeforeTemplate, resolveSelectionContext, type SelectionCapture, type SelectionMeta } from '../../selectionContext';
+import { selectTemplate, templateForCleanup } from '../../templateSelection';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
 import { createDeps } from './controller.test';
 import { useUiLanguage } from './uiLanguageHook';
@@ -52,11 +52,50 @@ suite('selectionContext: template rules', () => {
 		assert.deepStrictEqual(DEFAULT_TEMPLATES.filter(needsSelection).map((t) => t.name), ['Transform Selection']);
 	});
 
-	test('a selection is protected from the raw transcript, except under Freitext', () => {
-		assert.strictEqual(apply(TRANSFORM, SELECTED).protectSelection, true);
-		assert.strictEqual(apply(template('JavaDoc'), SELECTED).protectSelection, true);
-		assert.strictEqual(apply(template('Freitext'), SELECTED).protectSelection, false);
-		assert.strictEqual(apply(template('JavaDoc'), { kind: 'none' }).protectSelection, false);
+	test('marked text, also when not usable, is protected from the raw transcript under every template', () => {
+		for (const name of ['Transform Selection', 'JavaDoc', 'Freitext']) {
+			assert.strictEqual(apply(template(name), SELECTED).protectSelection, true, name);
+		}
+		for (const [kind, expected] of [['too-long', true], ['withheld', true], ['none', false], ['terminal', false], ['off', false], ['no-permission', false]] as const) {
+			assert.strictEqual(apply(template('JavaDoc'), { kind }).protectSelection, expected, kind);
+		}
+	});
+
+	test('before a template is chosen, a terminal (maybe an agent pane) or the feature off blocks nothing', () => {
+		assert.strictEqual(protectsBeforeTemplate(SELECTED, false), true);
+		assert.strictEqual(protectsBeforeTemplate({ kind: 'too-long' }, false), true);
+		assert.strictEqual(protectsBeforeTemplate({ kind: 'none' }, true), true);
+		assert.strictEqual(protectsBeforeTemplate({ kind: 'none' }, false), false);
+		assert.strictEqual(protectsBeforeTemplate({ kind: 'terminal' }, true), false);
+		assert.strictEqual(protectsBeforeTemplate({ kind: 'off' }, true), false);
+	});
+
+	test('the port reads nothing unless opted in', async () => {
+		const invoke = sinon.stub().resolves(SELECTED);
+		const config = { selectionContext: false, terminalApps: ['com.apple.Terminal'], activeTemplate: TRANSFORM };
+		const port = createSelectionPort(invoke as never, () => config);
+
+		assert.deepStrictEqual(await port.capture(), { kind: 'off' });
+		assert.strictEqual(invoke.called, false);
+
+		config.selectionContext = true;
+		assert.deepStrictEqual(await port.capture(), SELECTED);
+		assert.deepStrictEqual(invoke.args, [['selected_text', { terminalApps: ['com.apple.Terminal'] }]]);
+
+		assert.strictEqual(port.required(), true);
+		config.activeTemplate = template('Freitext');
+		assert.strictEqual(port.required(), false);
+	});
+
+	test('templateForCleanup reports the template and refuses one without its selection', () => {
+		const config = { templates: DEFAULT_TEMPLATES, activeTemplate: TRANSFORM, autoSelectTemplate: true };
+		const onTemplate = sinon.stub();
+		const meta: CleanupMeta = { selection: SELECTED, onTemplate };
+		assert.strictEqual(templateForCleanup(config, { class: 'generic' }, meta), TRANSFORM);
+		assert.strictEqual(meta.templateName, 'Transform Selection');
+		assert.strictEqual(meta.protectSelection, true);
+		assert.deepStrictEqual(onTemplate.args, [['Transform Selection']]);
+		assert.throws(() => templateForCleanup(config, { class: 'generic' }, { selection: { kind: 'none' } }), /none could be read/);
 	});
 
 	test('a template that needs a selection fails without one, says why, and still protects', () => {
@@ -71,6 +110,10 @@ suite('selectionContext: template rules', () => {
 			assert.throws(() => applySelectionRules(TRANSFORM, meta), reason);
 			assert.strictEqual(meta.protectSelection, true);
 		}
+		// Nothing can be pasted: the delivery shows the Accessibility onboarding.
+		const meta: SelectionMeta = { selection: { kind: 'no-permission' } };
+		assert.throws(() => applySelectionRules(TRANSFORM, meta), /Accessibility/);
+		assert.strictEqual(meta.protectSelection, false);
 	});
 
 	test('without a read selection (continuous dictation) nothing changes', () => {
@@ -106,10 +149,10 @@ suite('selectionContext: DictationController', () => {
 		await controller.handleHotkey();
 	}
 
-	/** A cleanup that applies the rules for `t` like `wiring.ts`, then runs `answer`. */
+	/** A cleanup with `t` active, choosing the template as `wiring.ts` does, then running `answer`. */
 	const cleanupWith = (t: Template, answer: () => Promise<string>): ControllerDeps['cleanup'] => ({
 		process: async (_transcript, _context, _signal, meta?: CleanupMeta) => {
-			if (meta) { applySelectionRules(t, meta); }
+			templateForCleanup({ templates: DEFAULT_TEMPLATES, activeTemplate: t, autoSelectTemplate: true }, { class: 'generic' }, meta);
 			return answer();
 		},
 	});
@@ -186,15 +229,36 @@ suite('selectionContext: DictationController', () => {
 		assert.deepStrictEqual(nothingSelected.deps.delivery.paste.args, [['raw transcript']]);
 	});
 
-	test('under Freitext the raw transcript still replaces the selection', async () => {
-		const { deps, controller } = make(async () => SELECTED, {
-			cleanup: cleanupWith(template('Freitext'), () => Promise.reject(new Error('HTTP 500'))),
+	test('a selection that is too long is announced, and protected when the cleanup fails', async () => {
+		const run = make(async () => ({ kind: 'too-long' }), {
+			cleanup: cleanupWith(template('E-Mail'), () => Promise.reject(new Error('HTTP 500'))),
 		});
-		await dictate(controller);
-		assert.deepStrictEqual(deps.delivery.paste.args, [['raw transcript']]);
+		await dictate(run.controller);
+		assertNotPasted(run);
+		assert.strictEqual(run.deps.notifier.warn.calledWithMatch(/longer than 6,000/), true);
 	});
 
-	test('Esc or a failed start drops the selection: the next dictation uses its own', async () => {
+	test('the warning carries the reason: the setting when off, the slow provider on a timeout', async () => {
+		const off = make(async () => ({ kind: 'off' }), { required: true, cleanup: cleanupWith(TRANSFORM, async () => 'garbage') });
+		await dictate(off.controller);
+		assertNotPasted(off);
+		assert.strictEqual(off.deps.notifier.warn.calledWithMatch(/"selectionContext": true/), true);
+
+		const slow = make(async () => SELECTED, { cleanup: cleanupWith(TRANSFORM, () => never<string>()), cleanupTimeoutMs: 20 });
+		await dictate(slow.controller);
+		assert.strictEqual(slow.deps.notifier.warn.calledWithMatch(/Claude did not answer in time/), true);
+	});
+
+	test('a missing key in an agent pane still delivers, although Transform Selection is active', async () => {
+		const run = make(async () => ({ kind: 'terminal' }), {
+			required: true, cleanup: { process: sinon.stub(), prepareApiKey: () => Promise.reject(new Error('no key')) },
+		});
+		run.deps.delivery.detectSurface.resolves({ class: 'agent', agent: 'claude', paneId: 'p1' });
+		await dictate(run.controller);
+		assert.deepStrictEqual(run.deps.delivery.herdrSend.args, [['p1', 'raw transcript', false]]);
+	});
+
+	test('after Esc or a failed start the next dictation uses its own selection', async () => {
 		const batch = (): (() => Promise<SelectionCapture>) => {
 			const texts = ['stale', 'fresh'];
 			return async () => ({ kind: 'text', text: texts.shift() ?? '' });

@@ -4,7 +4,7 @@ import type { DictationState } from './visualization/statePresentation';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { t } from './i18n';
-import { NO_SELECTION, type SelectionCapture, type SelectionMeta } from './selectionContext';
+import { NO_SELECTION, protectsBeforeTemplate, type SelectionCapture, type SelectionMeta } from './selectionContext';
 
 export type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -774,8 +774,11 @@ export class DictationController {
 			]);
 			if (this.deps.selection) {
 				cleanupMeta.selection = selection;
+				const required = this.deps.selection.required();
 				// Until the host has chosen the template (`applySelectionRules`).
-				cleanupMeta.protectSelection = selection.kind === 'text' || this.deps.selection.required();
+				cleanupMeta.protectSelection = protectsBeforeTemplate(selection, required);
+				// A template that needs the selection fails with this reason itself.
+				if (selection.kind === 'too-long' && !required) { this.deps.notifier.warn(t('notify.selectionTooLong')); }
 			}
 			let transcription: { text: string; detectedLanguage?: string; mixedLanguages?: true; offlineFallback?: boolean };
 			try {
@@ -797,10 +800,10 @@ export class DictationController {
 			let cleanupStatus: CleanupStatus = 'cleaned';
 			/** The raw transcript must not replace the selected text (VERBA-89): shown, not pasted. */
 			let keepSelection = false;
-			const cleanupFailed = (status: CleanupStatus, err: unknown, rawFallbackText: string): void => {
+			const cleanupFailed = (status: CleanupStatus, reason: string, rawFallbackText: string): void => {
 				cleanupStatus = status;
 				keepSelection = cleanupMeta.protectSelection === true;
-				this.deps.notifier.warn(keepSelection ? t('notify.selectionKept', { error: errText(err) }) : rawFallbackText);
+				this.deps.notifier.warn(keepSelection ? t('notify.selectionKept', { error: reason }) : rawFallbackText);
 			};
 			const recordAs = (delivery: HistoryDelivery): void => {
 				historyEntry = {
@@ -829,7 +832,7 @@ export class DictationController {
 					);
 				} catch (err) {
 					cleanupKeyReady = false;
-					cleanupFailed('skipped', err, t('notify.cleanupSkipped', { error: errText(err) }));
+					cleanupFailed('skipped', errText(err), t('notify.cleanupSkipped', { error: errText(err) }));
 				}
 			}
 			if (cleanupKeyReady) {
@@ -865,9 +868,14 @@ export class DictationController {
 						// benign cancelled key prompt — surface it distinctly so a
 						// degraded service is noticeable rather than looking like a skip.
 						// The local model (selected, or Claude's offline fallback) is not Claude.
-						cleanupFailed('raw-fallback', err, t(cleanupMeta.cleanedBy === 'local' ? 'notify.cleanupTimeoutLocal' : 'notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }));
+						const local = cleanupMeta.cleanedBy === 'local';
+						cleanupFailed(
+							'raw-fallback',
+							t(local ? 'error.cleanupTimeoutLocal' : 'error.cleanupTimeout'),
+							t(local ? 'notify.cleanupTimeoutLocal' : 'notify.cleanupTimeout', { ms: this.cleanupTimeoutMs }),
+						);
 					} else {
-						cleanupFailed('raw-fallback', err, t('notify.cleanupSkipped', { error: errText(err) }));
+						cleanupFailed('raw-fallback', errText(err), t('notify.cleanupSkipped', { error: errText(err) }));
 					}
 				} finally {
 					progress.stop();

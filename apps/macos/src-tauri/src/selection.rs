@@ -17,6 +17,7 @@
 //! secret-looking file. Never stored, never sent to the transcription; the log
 //! gets the outcome and a length.
 use crate::context_hints::ax::{self, SelectedText};
+use crate::context_hints::Withheld;
 
 /// Longest selection used. Its answer must fit the cleanup's 4096 output
 /// tokens and 30 s, and the local model's 8k context holds both.
@@ -32,12 +33,16 @@ pub enum Selection {
     TooLong,
     /// Secure Input, a secure text field or a secret-looking file.
     Withheld,
+    /// A terminal is in front: not read, and nothing there could be replaced.
+    Terminal,
+    /// No Accessibility permission, so nothing can be pasted either.
+    NoPermission,
 }
 
 fn from_ax(read: SelectedText) -> Selection {
     match read {
-        SelectedText::Secure | SelectedText::SecretFile => Selection::Withheld,
-        SelectedText::Unavailable => Selection::None,
+        SelectedText::Withheld(Withheld::Secure | Withheld::SecretFile) => Selection::Withheld,
+        SelectedText::Withheld(Withheld::Unlabeled) | SelectedText::Unavailable => Selection::None,
         SelectedText::Text(text) if text.trim().is_empty() => Selection::None,
         SelectedText::Text(text) if text.chars().count() > MAX_SELECTION_CHARS => Selection::TooLong,
         SelectedText::Text(text) => Selection::Text { text },
@@ -57,20 +62,25 @@ fn read_guarded(secure_input: impl Fn() -> bool, read: impl FnOnce() -> Selected
     selection
 }
 
-fn collect(terminal_apps: &[String]) -> (Selection, &'static str) {
-    if !crate::paste::has_accessibility_permission() {
-        return (Selection::None, "no Accessibility permission");
+/// Why nothing is read at all, before any Accessibility call. `front` is the
+/// frontmost app's bundle ID, `None` for Verba itself or no app.
+fn skipped(trusted: bool, front: Option<&str>, terminal_apps: &[String]) -> Option<Selection> {
+    match front {
+        _ if !trusted => Some(Selection::NoPermission),
+        None => Some(Selection::None),
+        Some(app) if terminal_apps.iter().any(|t| t == app) => Some(Selection::Terminal),
+        Some(_) => None,
     }
-    if crate::focus::verba_is_frontmost() {
-        return (Selection::None, "Verba is in front");
+}
+
+fn collect(terminal_apps: &[String]) -> Selection {
+    let front = crate::detect::frontmost_app().filter(|f| f.pid != std::process::id() as i32);
+    let trusted = crate::paste::has_accessibility_permission();
+    match (skipped(trusted, front.as_ref().map(|f| f.bundle_id.as_str()), terminal_apps), front) {
+        (Some(selection), _) => selection,
+        (None, Some(front)) => read_guarded(crate::paste::secure_event_input_enabled, || ax::selected_text(front.pid)),
+        (None, None) => Selection::None,
     }
-    let Some(front) = crate::detect::frontmost_app() else {
-        return (Selection::None, "no frontmost app");
-    };
-    if terminal_apps.contains(&front.bundle_id) {
-        return (Selection::None, "terminal");
-    }
-    (read_guarded(crate::paste::secure_event_input_enabled, || ax::selected_text(front.pid)), "read")
 }
 
 /// Tauri command: the text selected in the frontmost app. Never fails; runs
@@ -78,17 +88,20 @@ fn collect(terminal_apps: &[String]) -> (Selection, &'static str) {
 #[tauri::command]
 pub async fn selected_text(terminal_apps: Vec<String>) -> Selection {
     let started = std::time::Instant::now();
-    let (selection, note) = tauri::async_runtime::spawn_blocking(move || collect(&terminal_apps))
-        .await
-        .unwrap_or((Selection::None, "task panicked"));
+    let selection = tauri::async_runtime::spawn_blocking(move || collect(&terminal_apps)).await.unwrap_or_else(|err| {
+        eprintln!("[Verba] selected text task panicked: {err}");
+        Selection::None
+    });
     let outcome = match &selection {
         // The length only: the text is the user's.
         Selection::Text { text } => format!("{} chars", text.chars().count()),
         Selection::None => "none".into(),
         Selection::TooLong => format!("over {MAX_SELECTION_CHARS} chars, not used"),
         Selection::Withheld => "withheld (secure input or secret-looking file)".into(),
+        Selection::Terminal => "skipped (terminal)".into(),
+        Selection::NoPermission => "skipped (no Accessibility permission)".into(),
     };
-    eprintln!("[Verba] selected text: {outcome} in {} ms ({note})", started.elapsed().as_millis());
+    eprintln!("[Verba] selected text: {outcome} in {} ms", started.elapsed().as_millis());
     selection
 }
 
@@ -123,8 +136,18 @@ mod tests {
 
     #[test]
     fn secure_fields_and_secret_files_are_withheld() {
-        assert_eq!(from_ax(SelectedText::Secure), Selection::Withheld);
-        assert_eq!(from_ax(SelectedText::SecretFile), Selection::Withheld);
+        assert_eq!(from_ax(SelectedText::Withheld(Withheld::Secure)), Selection::Withheld);
+        assert_eq!(from_ax(SelectedText::Withheld(Withheld::SecretFile)), Selection::Withheld);
+        assert_eq!(from_ax(SelectedText::Withheld(Withheld::Unlabeled)), Selection::None);
+    }
+
+    #[test]
+    fn terminals_verba_itself_and_a_missing_permission_are_skipped() {
+        let terminals = vec!["com.apple.Terminal".to_string()];
+        assert_eq!(skipped(true, Some("com.apple.TextEdit"), &terminals), None);
+        assert_eq!(skipped(true, Some("com.apple.Terminal"), &terminals), Some(Selection::Terminal));
+        assert_eq!(skipped(true, None, &terminals), Some(Selection::None));
+        assert_eq!(skipped(false, Some("com.apple.TextEdit"), &terminals), Some(Selection::NoPermission));
     }
 
     #[test]
@@ -147,5 +170,7 @@ mod tests {
         assert_eq!(json(Selection::None), r#"{"kind":"none"}"#);
         assert_eq!(json(Selection::TooLong), r#"{"kind":"too-long"}"#);
         assert_eq!(json(Selection::Withheld), r#"{"kind":"withheld"}"#);
+        assert_eq!(json(Selection::Terminal), r#"{"kind":"terminal"}"#);
+        assert_eq!(json(Selection::NoPermission), r#"{"kind":"no-permission"}"#);
     }
 }

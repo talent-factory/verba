@@ -108,10 +108,10 @@ Then choose **Transform Selection** under **Vorlage**, select a paragraph, and d
 
 - **Other templates** get the selected text as well: *JavaDoc* sees the selected method, *E-Mail* the selected message. With *Freitext* the dictated text simply replaces the selection.
 - **Read once, when the recording starts.** The result goes wherever the cursor or selection is when it is ready, so leave the text selected while you dictate.
-- **Your text is safe if the cleanup fails:** if Claude (or Ollama) fails, times out or cuts its answer off, Verba does not paste the spoken instruction over your selection. The transcript is shown in the Verba window instead, and the HUD says "Markierung unverändert" / "Selection unchanged". Only with *Freitext* is the raw transcript pasted, as without a selection. *Transform Selection* also pastes nothing when Verba could not read a selection.
-- **Limit:** 6,000 characters. A longer selection is not used at all (never cut), since the answer replaces the whole selection.
+- **Your text is safe if the cleanup fails:** if Claude (or Ollama) fails, times out or cuts its answer off, Verba does not paste the spoken instruction over your selection. The transcript is shown in the Verba window instead, and the HUD says "Markierung unverändert" / "Selection unchanged". This holds for every template. *Transform Selection* also pastes nothing when Verba could not read a selection.
+- **Limit:** 6,000 characters. A longer selection is not used at all (never cut), since the answer replaces the whole selection; Verba says so.
 - **Where it works:** in apps that report their selection through the Accessibility API. VS Code, Cursor and other Electron apps usually do not, unless their accessibility support is on; in VS Code use the Verba extension. Not in the terminals from `terminalApps`: pasting cannot replace a selection there.
-- **Privacy:** the selected text goes only to the cleanup provider (Anthropic, or Ollama on your Mac), never to Deepgram, and it is neither logged nor stored. The [history](history-schema.md) keeps the transcript and the *result* as for every dictation, and a result may repeat parts of the selected text (a translation, for example). Nothing is read under Secure Input, from password fields, or from a window whose title or document names a secret-looking file (`.env`, key files, `credentials`).
+- **Privacy:** the selected text goes only to the cleanup provider (Anthropic, or Ollama on your Mac), never to Deepgram, and it is neither logged nor stored. The [history](history-schema.md) keeps the transcript and the *result* as for every dictation, and a result may repeat parts of the selected text (a translation, for example). Nothing is read under Secure Input, from password fields, from a window whose title or document names a secret-looking file (`.env`, key files, `credentials`), or from a window without a readable title.
 - **Why it is off by default:** text from any app — a mail, a chat, a contract — would otherwise go to Anthropic whenever a dictation happens to start over a selection. Same rule as for the [context hints](#context-hints-identifiers-from-the-screen).
 - Continuous dictation does not use the selected text.
 
@@ -128,7 +128,7 @@ Accessibility reads need the real app and its permission, so check this on a bui
 7. Choose *Freitext*, select a sentence and dictate a new one: it replaces the sentence.
 8. Set the key to `false`: *Transform Selection* names the setting and pastes nothing.
 
-The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms (read)`.
+The app logs one line per dictation, with the length only: `[Verba] selected text: 212 chars in 9 ms`.
 
 ## Pasting the last dictation again
 

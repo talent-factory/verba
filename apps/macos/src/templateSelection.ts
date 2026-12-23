@@ -1,5 +1,5 @@
 import { AGENT_INSTRUCTION_TEMPLATE_NAME, type DetectedSurface, type ResolvedConfig, type Template } from '@verba/core';
-import { needsSelection } from './selectionContext';
+import { applySelectionRules, needsSelection, type SelectionMeta } from './selectionContext';
 
 /**
  * Automatic template choice by target (VERBA-88): the app and, in an editor,
@@ -93,6 +93,25 @@ export function selectTemplate(
 		found = named(APP_TEMPLATES[target.bundleId]);
 	}
 	return found ?? config.activeTemplate;
+}
+
+/**
+ * The template for one cleanup: chosen, reported through `meta` (HUD, history)
+ * and checked against the dictation's selection, all before anything is sent.
+ * Throws like `applySelectionRules`.
+ */
+export function templateForCleanup(
+	config: Parameters<typeof selectTemplate>[0],
+	target: DictationTarget,
+	meta: (SelectionMeta & { templateName?: string; onTemplate?: (name: string) => void }) | undefined,
+): Template {
+	const template = selectTemplate(config, target);
+	if (meta) {
+		meta.onTemplate?.(template.name);
+		meta.templateName = template.name;
+		applySelectionRules(template, meta);
+	}
+	return template;
 }
 
 /**

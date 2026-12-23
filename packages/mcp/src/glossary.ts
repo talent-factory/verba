@@ -1,6 +1,9 @@
 import * as path from 'node:path';
 
-import { mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, type GlossaryTerm } from '@verba/core';
+import {
+	generateGlossaryCandidates, glossaryCapacity, mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE,
+	type GlossaryCapacity, type GlossaryScanHost, type GlossaryTerm,
+} from '@verba/core';
 
 import type { ReadText } from './configFile';
 
@@ -9,6 +12,10 @@ export interface GlossaryResult {
 	global: string[];
 	project: string[];
 	merged: string[];
+	/** The project terms with their `important` flag, in file order. */
+	projectEntries: GlossaryTerm[];
+	/** Why an existing project file could not be used; also in `warnings`. */
+	projectFileProblem?: string;
 	warnings: string[];
 }
 
@@ -18,7 +25,7 @@ export interface GlossaryResult {
  * invalid project file; that becomes a warning.
  */
 export async function loadGlossary(globalTerms: readonly GlossaryTerm[], projectRoot: string | undefined, read: ReadText): Promise<GlossaryResult> {
-	const warnings: string[] = [];
+	let projectFileProblem: string | undefined;
 	let project: GlossaryTerm[] = [];
 	if (projectRoot !== undefined) {
 		if (!path.isAbsolute(projectRoot)) {
@@ -28,12 +35,10 @@ export async function loadGlossary(globalTerms: readonly GlossaryTerm[], project
 		try {
 			const parsed = parseGlossaryFile(await read(file));
 			project = parsed.entries;
-			if (parsed.warning) {
-				warnings.push(parsed.warning);
-			}
+			projectFileProblem = parsed.warning;
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-				warnings.push(`could not read ${file}: ${(err as Error)?.message ?? String(err)}`);
+				projectFileProblem = `could not read ${file}: ${(err as Error)?.message ?? String(err)}`;
 			}
 		}
 	}
@@ -41,6 +46,47 @@ export async function loadGlossary(globalTerms: readonly GlossaryTerm[], project
 		global: prioritizeGlossary(globalTerms),
 		project: prioritizeGlossary(project),
 		merged: mergeGlossary(project, globalTerms),
-		warnings,
+		projectEntries: project,
+		projectFileProblem,
+		warnings: projectFileProblem ? [projectFileProblem] : [],
 	};
+}
+
+/** Warning for a project glossary over its limit, else none. The file is never shortened here. */
+export function capacityWarnings({ existing, sent, limit }: GlossaryCapacity): string[] {
+	return existing > limit
+		? [`${PROJECT_GLOSSARY_FILE} has ${existing} terms, more than the limit of ${limit}; ${sent} of them are sent to Deepgram, the cleanup sees all. Do not shorten the file on your own: tell the user, who decides which terms to remove or to mark important.`]
+		: [];
+}
+
+export interface GlossarySuggestion {
+	/** New terms, most important first. */
+	candidates: string[];
+	existing: number;
+	limit: number;
+	free: number;
+	warnings: string[];
+}
+
+/** Terms the project glossary in `projectRoot` could gain, and how many of them fit. Writes nothing. */
+export async function suggestGlossary(
+	globalTerms: readonly GlossaryTerm[],
+	projectRoot: string,
+	read: ReadText,
+	host: GlossaryScanHost,
+): Promise<GlossarySuggestion> {
+	const glossary = await loadGlossary(globalTerms, projectRoot, read);
+	if (glossary.projectFileProblem) {
+		throw new Error(`${glossary.projectFileProblem}. The file exists but cannot be used: do not overwrite it, ask the user to repair it first.`);
+	}
+	const scan = await generateGlossaryCandidates(host, glossary.merged);
+	const capacity = glossaryCapacity(glossary.projectEntries, globalTerms, scan.candidates);
+	const warnings = capacityWarnings(capacity);
+	if (scan.truncated) {
+		warnings.push('The repository exceeds a scan limit (files, size or time); the candidates come from a part of it.');
+	}
+	if (scan.skippedFiles > 0) {
+		warnings.push(`${scan.skippedFiles} files were skipped (too large, unreadable, or links that may not be followed).`);
+	}
+	return { candidates: scan.candidates, existing: capacity.existing, limit: capacity.limit, free: capacity.free, warnings };
 }

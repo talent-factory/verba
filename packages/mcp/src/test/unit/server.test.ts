@@ -39,7 +39,7 @@ suite('createServer', () => {
 			await client.close();
 			return res.result.tools.map((t: { name: string }) => t.name).sort();
 		};
-		assert.deepStrictEqual(await names(deps()), [TOOL_NAMES.glossary, TOOL_NAMES.listTemplates, TOOL_NAMES.transcribe].sort());
+		assert.deepStrictEqual(await names(deps()), [TOOL_NAMES.glossary, TOOL_NAMES.suggestGlossary, TOOL_NAMES.listTemplates, TOOL_NAMES.transcribe].sort());
 		const history: HistoryReader = { list: async () => ({ entries: [] }), search: async () => ({ entries: [] }) };
 		assert.ok((await names(deps({ history }))).includes(TOOL_NAMES.searchHistory));
 	});
@@ -86,6 +86,21 @@ suite('createServer', () => {
 		const bad = await callTool(client, TOOL_NAMES.glossary, { projectRoot: '/bad' });
 		assert.strictEqual(bad.isError, false);
 		assert.match(bad.json.warnings.join(), /JSON array/);
+	});
+
+	test('verba_get_glossary reports what is sent and warns over the limit (VERBA-96)', async () => {
+		const file = (n: number): Record<string, string> => ({ '/p/.verba-glossary.json': JSON.stringify(Array.from({ length: n }, (_, i) => `T${i}`)) });
+		const small = (await callTool(await connect(createServer(deps({}, {}, file(40)))), TOOL_NAMES.glossary, { projectRoot: '/p' })).json;
+		assert.deepStrictEqual([small.projectTermsSent, small.projectTermLimit, small.warnings], [40, 40, []]);
+		const big = (await callTool(await connect(createServer(deps({}, {}, file(190)))), TOOL_NAMES.glossary, { projectRoot: '/p' })).json;
+		assert.strictEqual(big.project.length, 190, 'nothing is cut');
+		assert.ok(big.projectTermsSent < 190);
+		assert.match(big.warnings.join(), /190 terms, more than the limit of 40.*Do not shorten/);
+	});
+
+	test('verba_get_glossary without projectRoot answers as before', async () => {
+		const r = await callTool(await connect(createServer(deps({}, { glossary: ['Global'] }))), TOOL_NAMES.glossary);
+		assert.deepStrictEqual(r.json, { global: ['Global'], project: [], merged: ['Global'], warnings: [] });
 	});
 
 	test('verba_get_glossary rejects a relative projectRoot', async () => {

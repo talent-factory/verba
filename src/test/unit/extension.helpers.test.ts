@@ -255,17 +255,17 @@ suite('resolveWorkspaceGlossary', () => {
 suite('mergeGeneratedTerms', () => {
 	test('keeps existing entries as written, including important marks (VERBA-70)', () => {
 		const r = mergeGeneratedTerms(['b', { term: 'Star', important: true }], ['a', 'Star', 'b']);
-		assert.deepStrictEqual(r, { entries: ['a', 'b', { term: 'Star', important: true }], added: 1 });
+		assert.deepStrictEqual(r, { entries: ['b', { term: 'Star', important: true }, 'a'], added: 1 });
 	});
 
 	test('a later important entry for the same term wins over an earlier plain one', () => {
 		const r = mergeGeneratedTerms(['Star', 'Foo', { term: 'Star', important: true }], ['Star']);
-		assert.deepStrictEqual(r, { entries: ['Foo', { term: 'Star', important: true }], added: 0 });
+		assert.deepStrictEqual(r, { entries: [{ term: 'Star', important: true }, 'Foo'], added: 0 });
 	});
 
 	test('counts only generated terms that were not there before, despite duplicates in the file', () => {
 		const r = mergeGeneratedTerms(['x', 'x', '  ', ' x '], ['x', 'Bar', 'Bar']);
-		assert.deepStrictEqual(r, { entries: ['Bar', 'x'], added: 1 });
+		assert.deepStrictEqual(r, { entries: ['x', 'Bar'], added: 1 });
 	});
 
 	test('drops unsafe existing entries from the rewritten file (VERBA-85)', () => {

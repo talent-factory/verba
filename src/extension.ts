@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, generateGlossaryCandidates, glossaryCapacity, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -18,7 +18,7 @@ import { CostOverviewPanel } from './costOverviewPanel';
 import { HistoryManager, HistoryRecord } from './historyManager';
 import { buildHistoryItems, buildActionItems, HistoryQuickPickItem, ActionQuickPickItem } from './historyCommands';
 import { getWavDurationSec } from './wavDuration';
-import { GlossaryGenerator } from './glossaryGenerator';
+import { workspaceScanHost } from './glossaryScanHost';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
@@ -972,35 +972,12 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const generateGlossaryCommand = vscode.commands.registerCommand('dictation.generateGlossary', async () => {
 		try {
-			const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-			if (!workspaceRoot) {
+			const folder = vscode.workspace.workspaceFolders?.[0];
+			if (!folder) {
 				vscode.window.showWarningMessage('Verba: Open a workspace to generate glossary.');
 				return;
 			}
-
-			const generator = new GlossaryGenerator();
-			const suggestions = await vscode.window.withProgress(
-				{ location: vscode.ProgressLocation.Notification, title: 'Verba: Scanning project for glossary terms...' },
-				() => generator.generate(workspaceRoot, currentGlossary),
-			);
-
-			if (suggestions.length === 0) {
-				vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
-				return;
-			}
-
-			const items = suggestions.map(term => ({ label: term, picked: true }));
-			const selected = await vscode.window.showQuickPick(items, {
-				canPickMany: true,
-				placeHolder: `${suggestions.length} terms found — deselect any you don't want`,
-				title: 'Verba: Review Glossary Suggestions',
-			});
-
-			if (!selected || selected.length === 0) {
-				return;
-			}
-
-			const selectedTerms = selected.map(s => s.label);
+			const workspaceRoot = folder.uri.fsPath;
 
 			// Load existing glossary file
 			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
@@ -1027,9 +1004,43 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			}
 
-			// Merge, deduplicate, sort. Existing entries are kept as written, so a
-			// term marked {"term", "important": true} keeps its mark (VERBA-70).
-			const { entries: merged, added } = mergeGeneratedTerms(existing, selectedTerms);
+			const { candidates, truncated } = await vscode.window.withProgress(
+				{ location: vscode.ProgressLocation.Notification, title: 'Verba: Scanning project for glossary terms...' },
+				() => generateGlossaryCandidates(workspaceScanHost(folder), currentGlossary),
+			);
+
+			if (candidates.length === 0) {
+				vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
+				return;
+			}
+
+			// Preselect only what Deepgram will still get (VERBA-96).
+			const globalEntries = resolvedVerbaConfig().glossaryEntries;
+			const { existing: existingCount, limit, free } = glossaryCapacity(parseGlossaryEntries(existing), globalEntries, candidates);
+			const items = candidates.map((term, i) => ({ label: term, picked: i < free }));
+			const selected = await vscode.window.showQuickPick(items, {
+				canPickMany: true,
+				placeHolder: `${existingCount} of at most ${limit} terms in the project glossary, ${Math.min(free, candidates.length)} preselected (most important first)`,
+				title: `Verba: Review Glossary Suggestions${truncated ? ' (large project, scanned in part)' : ''}`,
+			});
+
+			if (!selected || selected.length === 0) {
+				return;
+			}
+
+			// Existing entries are kept as written, so a term marked
+			// {"term", "important": true} keeps its mark (VERBA-70). New ones
+			// follow in the order of the ranking, not of the clicks.
+			const labels = new Set(selected.map(s => s.label));
+			const { entries: merged, added } = mergeGeneratedTerms(existing, candidates.filter(term => labels.has(term)));
+			const result = glossaryCapacity(parseGlossaryEntries(merged), globalEntries);
+			if (result.existing > result.limit) {
+				const action = await vscode.window.showWarningMessage(
+					`Verba: The project glossary would have ${result.existing} terms, more than the limit of ${result.limit}. Deepgram would get ${result.sent} of them; the rest only guide the cleanup.`,
+					'Save Anyway', 'Cancel',
+				);
+				if (action !== 'Save Anyway') { return; }
+			}
 			try {
 				fs.writeFileSync(glossaryPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 			} catch (writeErr: unknown) {

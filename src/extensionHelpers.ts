@@ -70,8 +70,9 @@ export function resolveWorkspaceGlossary(
 }
 
 /**
- * Adds generated terms to the entries of an existing `.verba-glossary.json`
- * and sorts the result by term. Existing entries are kept as written; when a
+ * Appends generated terms to the entries of an existing `.verba-glossary.json`.
+ * The order is kept, because it decides which terms reach Deepgram when the
+ * list is cut (VERBA-96). Existing entries are kept as written; when a
  * term occurs more than once, an entry that marks it important wins, so the
  * command never drops an important mark (VERBA-70). A generated term already
  * present (as a string or an object) is not added again. `added` counts the
@@ -93,10 +94,7 @@ export function mergeGeneratedTerms(
 	existing.forEach(keep);
 	const before = byTerm.size;
 	generated.forEach(keep);
-	const entries = [...byTerm.entries()]
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([, entry]) => entry);
-	return { entries, added: byTerm.size - before };
+	return { entries: [...byTerm.values()], added: byTerm.size - before };
 }
 
 /**

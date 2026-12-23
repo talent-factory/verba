@@ -16,7 +16,8 @@ dictation in the hosts.
 |------|--------------|
 | `verba_transcribe` | Transcribes an audio file with Deepgram Nova-3 and cleans it up with Claude using a Verba template. Input: `path` (absolute; `.wav`, `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.flac`, `.webm`; max 100 MB; the timeout grows with the file size, and a timed-out Deepgram request cannot be cancelled, so it may still be billed), optional `template`, `cleanup` (`false` = raw transcript), `language` (e.g. `de`, `es-419`, or `multi`/`auto` to detect it; for transcription and cleanup; overrides `language`/`transcription.language` in `config.json`), `projectRoot` (adds that project's `.verba-glossary.json`). Returns `text`, `rawTranscript`, `cleaned`, `template`, `detectedLanguage` (the language Deepgram found; for a recording that mixes languages the one with the most words; absent when none was reported), `warnings`. |
 | `verba_list_templates` | Lists the templates from `~/.config/verba/config.json` (or the bundled defaults) and the active one. |
-| `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (global first, important terms of either source before both). |
+| `verba_get_glossary` | Global terms from `config.json` plus the project terms from `.verba-glossary.json` in `projectRoot`, merged (global first, important terms of either source before both). With `projectRoot` also `projectTermsSent` (how many project terms Deepgram gets), `projectTermLimit` (40, or the number that fits when not all are sent), and a warning when the file is over that limit. |
+| `verba_suggest_glossary` | Scans the project in `projectRoot` and returns `candidates` for its `.verba-glossary.json` (most important first, without terms the glossary has), `existing`, `limit` (at most 40) and `free` (how many may be added). Writes nothing; the agent writes the file. No API keys, no network, no cost. |
 | `verba_list_history` | *Opt-in, macOS.* Recent dictations from the macOS app's history, newest first (`limit` ≤ 100, `offset`). |
 | `verba_search_history` | *Opt-in, macOS.* Full-text search over raw and cleaned text (substring match, taken literally). If the system `sqlite3` cannot read the app's full-text index (macOS before 14 ships sqlite3 < 3.42), it searches without the index and says so in `notice`; that search, like any query under 3 characters, ignores case only for A–Z and Latin-1 letters (Ä/ä, É/é), so it can miss entries the index would find. |
 
@@ -248,6 +249,30 @@ generated `.verba-glossary.json` no longer pushes them out; the project terms
 at the end are dropped instead. Mark the project terms that must survive with
 `"important": true` ([important terms](concepts/glossary.md#important-terms));
 they are sent first.
+
+### Create a project glossary
+
+> Create a Verba glossary for this repository.
+
+The agent calls `verba_suggest_glossary` with `projectRoot`, picks at most
+`free` of the `candidates`, writes them to `.verba-glossary.json` behind the
+existing entries and calls `verba_get_glossary` to check that
+`projectTermsSent` equals the number of project terms:
+
+```text
+candidates: ["Verba", "CleanupService", "Deepgram", "truncateKeyterms", …]
+existing:   0
+limit:      40
+free:       40
+```
+
+`limit` is lower than 40 when the terms are long or your global glossary uses
+up much of Deepgram's budget ([how the limit works](concepts/glossary.md#adaptive-dictionary-generator)).
+The scan reads only files inside the project: files ignored by Git, links that
+lead outside, files that look like they hold secrets and files over 512 KB are
+left out. If `projectRoot` is not a Git repository, the server walks the
+directory instead and skips hidden and build directories. It stops after 5000
+source files or 10 seconds and says so in `warnings`.
 
 ### Find an earlier dictation
 

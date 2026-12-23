@@ -118,13 +118,15 @@ fn send(
     pane_id: &str,
     text: &str,
     submit: bool,
-    agent_runs_in: impl FnOnce(&str) -> bool,
+    agent_runs_in: impl FnOnce(&str) -> Option<bool>,
     run: impl Fn(&[String]) -> Result<(), String>,
 ) -> Result<HerdrOutcome, String> {
     // The pane is the one the dictation started in (VERBA-97), so its agent
     // may have quit meanwhile.
-    if !agent_runs_in(pane_id) {
-        return Err(format!("herdr confirms no agent in pane {pane_id}"));
+    match agent_runs_in(pane_id) {
+        Some(true) => {}
+        Some(false) => return Err(format!("herdr confirms no agent in pane {pane_id}")),
+        None => return Err(format!("herdr did not say whether an agent runs in pane {pane_id}")),
     }
     let argvs = herdr_argvs(pane_id, text, submit);
     run(&argvs[0])?;
@@ -162,9 +164,10 @@ mod tests {
     fn nothing_is_sent_where_herdr_confirms_no_agent() {
         let sent = std::cell::Cell::new(0);
         let run = |_: &[String]| { sent.set(sent.get() + 1); Ok(()) };
-        assert!(send("p1", "rm x", true, |_| false, run).is_err());
+        assert!(send("p1", "rm x", true, |_| Some(false), run).unwrap_err().contains("no agent"));
+        assert!(send("p1", "rm x", true, |_| None, run).unwrap_err().contains("did not say"));
         assert_eq!(sent.get(), 0);
-        assert_eq!(send("p1", "hi", true, |p| p == "p1", run), Ok(HerdrOutcome::Delivered));
+        assert_eq!(send("p1", "hi", true, |p| Some(p == "p1"), run), Ok(HerdrOutcome::Delivered));
         assert_eq!(sent.get(), 2, "text and Enter");
     }
 

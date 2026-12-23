@@ -35,21 +35,15 @@ pub(crate) fn pane_repo_root(
 pub(crate) fn focused_herdr_agent_from_json(snapshot: &str) -> Option<HerdrAgent> {
     let v: serde_json::Value = serde_json::from_str(snapshot).ok()?;
     let agents = v.get("result")?.get("snapshot")?.get("agents")?.as_array()?;
-    for a in agents {
-        if a.get("focused").and_then(|f| f.as_bool()).unwrap_or(false) {
-            let agent = a.get("agent")?.as_str()?.to_string();
-            let status = a
-                .get("agent_status")
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_string());
-            let pane_id = a.get("pane_id").and_then(|p| p.as_str()).map(|s| s.to_string());
-            let cwd = a.get("cwd").and_then(|c| c.as_str());
-            let foreground_cwd = a.get("foreground_cwd").and_then(|c| c.as_str());
-            let repo_root = pane_repo_root(Some(&agent), cwd, foreground_cwd);
-            return Some(HerdrAgent { agent, status, pane_id, repo_root });
-        }
-    }
-    None
+    herdr_agent(agents.iter().find(|a| a.get("focused").and_then(|f| f.as_bool()).unwrap_or(false))?)
+}
+
+fn herdr_agent(a: &serde_json::Value) -> Option<HerdrAgent> {
+    let agent = text_of(a, "agent")?;
+    let cwd = a.get("cwd").and_then(|c| c.as_str());
+    let foreground_cwd = a.get("foreground_cwd").and_then(|c| c.as_str());
+    let repo_root = pane_repo_root(Some(&agent), cwd, foreground_cwd);
+    Some(HerdrAgent { status: text_of(a, "agent_status"), pane_id: text_of(a, "pane_id"), agent, repo_root })
 }
 
 fn text_of(value: &serde_json::Value, key: &str) -> Option<String> {
@@ -123,7 +117,7 @@ fn has_agent(snapshot: &serde_json::Value, pane: &str) -> bool {
 
 /// Compares `pane` with herdr's focused pane now. Blocking.
 pub(crate) fn pane_now(pane: &str) -> PaneNow {
-    ask_herdr().map_or(PaneNow::Other, |out| pane_now_from_json(&out.stdout, pane))
+    ask_herdr_twice().map_or(PaneNow::Other, |out| pane_now_from_json(&out.stdout, pane))
 }
 
 /// Whether herdr confirms an agent in `pane`. Without one (it quit, the pane was
@@ -133,8 +127,9 @@ fn agent_runs_from_json(snapshot: &str, pane: &str) -> bool {
     has_agent(&v["result"]["snapshot"], pane)
 }
 
-pub(crate) fn agent_runs_in(pane: &str) -> bool {
-    ask_herdr().is_some_and(|out| agent_runs_from_json(&out.stdout, pane))
+/// `None` when herdr did not answer.
+pub(crate) fn agent_runs_in(pane: &str) -> Option<bool> {
+    ask_herdr_twice().map(|out| agent_runs_from_json(&out.stdout, pane))
 }
 
 /// Whether the focused window's title names an agent, for a target recognised
@@ -236,6 +231,11 @@ pub(crate) fn herdr_program() -> Option<std::path::PathBuf> {
 
 fn ask_herdr() -> Option<HerdrOutput> {
     herdr_snapshot(herdr_program()?.as_os_str())
+}
+
+/// Once more after a timeout: without an answer a dictation cannot be delivered.
+fn ask_herdr_twice() -> Option<HerdrOutput> {
+    ask_herdr().or_else(ask_herdr)
 }
 
 /// The focused agent of the running herdr, or `None` when herdr is not running
@@ -354,6 +354,8 @@ pub(crate) fn focused_window_title(pid: i32) -> Option<String> {
     use core_foundation::base::CFType;
     use core_foundation::string::CFString;
     let app = AXUIElement::application(pid);
+    // A hung app must not hold up the start or, at delivery, the front.
+    crate::context_hints::ax::bounded(&app);
     // The crate has no typed `focused_window` accessor; build the attribute by name.
     let focused = AXAttribute::<CFType>::new(&CFString::from_static_string("AXFocusedWindow"));
     let window = match app.attribute(&focused) {
@@ -363,6 +365,7 @@ pub(crate) fn focused_window_title(pid: i32) -> Option<String> {
             return None;
         }
     };
+    crate::context_hints::ax::bounded(&window);
     match window.attribute(&AXAttribute::title()) {
         Ok(title) => Some(title.to_string()),
         Err(e) => {
@@ -466,9 +469,7 @@ fn surface_of(front: Option<FrontApp>, agent_markers: &[String], terminal_apps: 
     let (herdr, pane) = match herdr_host(terminal.pid, terminal_apps) {
         HerdrHost::Nowhere | HerdrHost::Elsewhere => (None, StartPane::NoHerdr),
         HerdrHost::Here | HerdrHost::Unknown => {
-            let ask = |program: &std::path::PathBuf| herdr_snapshot(program.as_os_str());
-            // Once more after a timeout: without an answer the text cannot be pasted.
-            start_pane(herdr_program().map(|program| ask(&program).or_else(|| ask(&program))))
+            start_pane(herdr_program().map(|_| ask_herdr_twice()))
         }
     };
     (classify(front, herdr, title, agent_markers, terminal_apps, editor_apps), pane)
@@ -497,11 +498,12 @@ fn start_pane(answer: Option<Option<HerdrOutput>>) -> (Option<HerdrAgent>, Start
         Some(Some(output)) => output,
     };
     let snapshot: serde_json::Value = serde_json::from_str(&output.stdout).unwrap_or_default();
-    let Some(pane) = focused_pane_id(&snapshot["result"]["snapshot"]) else {
+    let snapshot = &snapshot["result"]["snapshot"];
+    let Some(pane) = focused_pane_id(snapshot) else {
         return (None, StartPane::Unresolved);
     };
-    // `focused` may be set once per tab: only the agent of the focused pane counts.
-    let agent = agent_from_snapshot(&output.stdout).filter(|a| a.pane_id.as_ref() == Some(&pane));
+    // By id: `focused` may be set once per tab, so on several agents.
+    let agent = list_of(snapshot, "agents").iter().find(|a| text_of(a, "pane_id").as_ref() == Some(&pane)).and_then(herdr_agent);
     (agent, StartPane::Pane(pane))
 }
 
@@ -893,6 +895,9 @@ mod tests {
         );
         assert_eq!(answer(&snapshot("p1")), (Some("p1".into()), StartPane::Pane("p1".into())));
         assert_eq!(answer(&snapshot("p2")), (None, StartPane::Pane("p2".into())), "the agent of another tab");
+        let two = r#"{"result":{"snapshot":{"focused_pane_id":"p2","agents":[
+            {"pane_id":"p1","agent":"claude","focused":true},{"pane_id":"p2","agent":"codex","focused":true}]}}}"#;
+        assert_eq!(answer(two), (Some("p2".into()), StartPane::Pane("p2".into())), "one focused agent per tab");
         assert_eq!(answer("{}"), (None, StartPane::Unresolved));
         assert_eq!(answer(r#"{"error":{"code":"server_not_running"}}"#), (None, StartPane::Untracked));
         assert_eq!(start_pane(Some(None)).1, StartPane::Unresolved, "timeout");

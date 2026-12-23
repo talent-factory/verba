@@ -65,9 +65,12 @@ impl Window {
         self.0.as_CFType() == other.0.as_CFType()
     }
 
-    /// Whether the window still exists: a closed one answers no attribute.
+    /// Whether the window still exists. Any other error, such as a timeout of a
+    /// busy app, does not mean closed; bringing it to the front then decides.
     fn exists(&self) -> bool {
-        self.0.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string("AXRole"))).is_ok()
+        const INVALID_ELEMENT: i32 = -25202; // kAXErrorInvalidUIElement
+        let role = self.0.attribute(&AXAttribute::<CFType>::new(&CFString::from_static_string("AXRole")));
+        !matches!(role, Err(code) if code == INVALID_ELEMENT)
     }
 
     fn raise(&self) {
@@ -91,9 +94,24 @@ struct Place {
 }
 
 impl Place {
+    /// `None` while the focused window cannot be read.
+    fn front(&self) -> Option<bool> {
+        if front_pid() != Some(self.pid) {
+            return Some(false);
+        }
+        self.window.as_ref().map_or(Some(true), |w| Window::focused(self.pid).map(|now| now.is(w)))
+    }
+
+    /// One look, for callers that ask again themselves.
     fn is_front(&self) -> bool {
-        front_pid() == Some(self.pid)
-            && self.window.as_ref().is_none_or(|w| Window::focused(self.pid).is_some_and(|now| now.is(w)))
+        self.front() == Some(true)
+    }
+
+    /// Asks again while unreadable: a single read can fail in a busy app.
+    fn is_front_for_sure(&self) -> bool {
+        let mut front = None;
+        wait_until(CHECK_TIMEOUT, POLL, || { front = self.front(); front.is_some() });
+        front == Some(true)
     }
 
     /// Asks for the front; whether it worked is for the caller to check.
@@ -283,7 +301,8 @@ trait Desktop {
     fn bring_to_front(&mut self) -> bool;
     /// herdr's focused pane compared with the one at the start; without a pane,
     /// whether the window still shows an agent.
-    fn pane(&mut self) -> PaneNow;
+    /// The latter matters only for Enter, so it is read only on `submit`.
+    fn pane(&mut self, submit: bool) -> PaneNow;
     fn paste(&mut self) -> Result<PasteOutcome, String>;
     fn press_enter(&mut self) -> Result<(), String>;
     /// Leaves the text on the clipboard.
@@ -322,7 +341,7 @@ fn paste_in_front(desktop: &mut impl Desktop, submit: bool) -> Result<TargetOutc
         desktop.copy()?;
         return Ok(TargetOutcome::SecureInput);
     }
-    let pane = desktop.pane();
+    let pane = desktop.pane(submit);
     if pane == PaneNow::Other {
         eprintln!("[Verba] herdr's start pane is not in front or not certain; text left on the clipboard");
         desktop.copy()?;
@@ -390,7 +409,7 @@ impl Desktop for Mac<'_> {
     }
 
     fn target_in_front(&mut self) -> bool {
-        self.target.place.is_front()
+        self.target.place.is_front_for_sure()
     }
 
     fn target_exists(&mut self) -> bool {
@@ -413,17 +432,19 @@ impl Desktop for Mac<'_> {
         ok
     }
 
-    fn pane(&mut self) -> PaneNow {
-        pane_state(&self.target.pane, detect::pane_now, || self.shows_agent())
+    fn pane(&mut self, submit: bool) -> PaneNow {
+        pane_state(&self.target.pane, detect::pane_now, || submit && self.shows_agent())
     }
 
     fn paste(&mut self) -> Result<PasteOutcome, String> {
         let target = &self.target.place;
         crate::paste::paste_checked(self.text, || {
+            // First, since it may take a moment; Secure Input has the last word.
+            let front = target.is_front_for_sure();
             if crate::paste::secure_event_input_enabled() {
                 Some(PasteOutcome::SecureInput)
             } else {
-                (crate::menu_shortcut::menu_open_now() || !target.is_front()).then_some(PasteOutcome::FocusChanged)
+                (crate::menu_shortcut::menu_open_now() || !front).then_some(PasteOutcome::FocusChanged)
             }
         })
     }
@@ -499,7 +520,7 @@ mod tests {
             self.in_front = self.comes_to_front;
             self.comes_to_front
         }
-        fn pane(&mut self) -> PaneNow {
+        fn pane(&mut self, _submit: bool) -> PaneNow {
             self.pane
         }
         fn paste(&mut self) -> Result<PasteOutcome, String> {

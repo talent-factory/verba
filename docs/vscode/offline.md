@@ -50,7 +50,10 @@ By default, Verba sends recorded audio to the Deepgram Nova-3 API for transcript
     }
     ```
 
-An unknown `localModel` or `provider` value never switches to Deepgram: every dictation stops with a message naming the wrong value and the valid ones until you correct the setting (no restart needed).
+An unknown `localModel` or `provider` value never switches to Deepgram: every dictation stops with a message naming the wrong value and the valid ones until you correct the setting (no restart needed). A continuous dictation that is already running is not stopped.
+
+!!! warning "Continuous dictation always uses Deepgram"
+    `provider: "local"` applies to single dictation only. Continuous dictation (`dictation.startContinuous`) streams audio to Deepgram even with a valid `local` setting.
 
 ### Where Verba looks for whisper-cli
 

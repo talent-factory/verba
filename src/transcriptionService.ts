@@ -28,7 +28,13 @@ export class TranscriptionService {
 		this.deepgramProvider = new DeepgramProvider(
 			secretStorage,
 			(source: string) => fs.readFileSync(source),
-			() => this.promptForApiKey(),
+			async () => {
+				const key = await this.promptForApiKey();
+				// The prompt can stay open for long; the setting may have become
+				// invalid meanwhile. Throws before the recording is read or sent.
+				this.assertNotBlocked();
+				return key;
+			},
 		);
 		this.localProvider = new LocalWhisperProvider();
 	}

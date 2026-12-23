@@ -69,9 +69,11 @@ export class StatusBarManager {
 		const suffix = this._provider === 'local' ? ' (local)' : '';
 		this.item.text = `$(loading~spin) Transcribing${suffix}...`;
 		this.item.backgroundColor = undefined;
-		this.item.tooltip = this._provider === 'local'
-			? 'Transcribing audio via whisper.cpp...'
-			: 'Transcribing audio via Deepgram Nova-3...';
+		this.item.tooltip = {
+			deepgram: 'Transcribing audio via Deepgram Nova-3...',
+			local: 'Transcribing audio via whisper.cpp...',
+			invalid: 'Invalid transcription setting',
+		}[this._provider];
 	}
 
 	/** Shows a spinner during Claude post-processing, optionally with a live character count. */

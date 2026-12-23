@@ -390,6 +390,20 @@ suite('TranscriptionService', () => {
 			});
 		}
 
+		test('a block set while the key prompt is open stops the upload', async () => {
+			secretStorage.get.resolves(undefined);
+			promptApiKeyStub.callsFake(async () => {
+				service.block('Unknown model "bsae"');
+				return 'dg-new-key';
+			});
+			const readFile = sinon.stub(fs, 'readFileSync').returns(Buffer.from('fake-wav'));
+
+			await assert.rejects(service.process('/tmp/test.wav'), /Unknown model "bsae"/);
+			assert.ok(promptApiKeyStub.calledOnce);
+			assert.ok(fakeClient.listen.prerecorded.transcribeFile.notCalled);
+			assert.ok(readFile.notCalled);
+		});
+
 		test('a corrected setting works again without a new service', async () => {
 			secretStorage.get.resolves('dg-test-key');
 			fakeClient.listen.prerecorded.transcribeFile.resolves(deepgramResponse('Hello'));

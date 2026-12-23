@@ -595,6 +595,8 @@ export function activate(context: vscode.ExtensionContext) {
 						return;
 					}
 				}
+				// The setting may have become invalid while a picker was open.
+				transcriptionService.assertNotBlocked();
 				await recorder.start(audioDevice);
 				statusBar.setRecording();
 				vscode.window.showInformationMessage(
@@ -1302,6 +1304,8 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Get Deepgram API key
 			const deepgramApiKey = await getDeepgramApiKey(context.secrets);
+			// The setting may have become invalid while the picker or key prompt was open.
+			transcriptionService.assertNotBlocked();
 
 			// Create recorder
 			continuousRecorder = new ContinuousRecorder(deepgramApiKey);

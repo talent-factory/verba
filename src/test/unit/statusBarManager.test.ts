@@ -77,6 +77,8 @@ suite('StatusBarManager (unit)', () => {
 		manager.setProvider('invalid');
 		manager.setIdle();
 		assert.strictEqual(mockStatusBarItem.tooltip, 'Provider: Invalid setting — Click to start dictation');
+		manager.setTranscribing();
+		assert.strictEqual(mockStatusBarItem.tooltip, 'Invalid transcription setting');
 	});
 
 	suite('setRecordingContinuous', () => {

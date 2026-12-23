@@ -80,9 +80,12 @@ suite('Extension', () => {
 				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
 				await set('localModel', localModel);
 				await set('provider', provider);
+				assert.strictEqual(showError.callCount, 1, 'no message when the setting changed');
+				assert.match(String(showError.firstCall.args[0]), expected);
 
 				for (const command of ['dictation.start', 'dictation.startContinuous']) {
 					showError.resetHistory();
+					assert.ok(vscode.window.activeTextEditor, 'no active editor: continuous would hand over to dictation.start');
 					await vscode.commands.executeCommand(command);
 					assert.strictEqual(showError.callCount, 1, command);
 					assert.match(String(showError.firstCall.args[0]), expected);
@@ -99,5 +102,23 @@ suite('Extension', () => {
 				assert.ok(quickPick.calledOnce);
 			});
 		}
+
+		// Last: choosing a template here makes later runs skip the picker.
+		test('continuous dictation stops if the setting becomes invalid while the key prompt is open', async () => {
+			const showError = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+			sinon.stub(vscode.window, 'showQuickPick').callsFake((async (items: any) => (await items)[0]) as any);
+			const inputBox = sinon.stub(vscode.window, 'showInputBox').callsFake(async () => {
+				await set('provider', 'lokal');
+				showError.resetHistory();
+				return 'dg-not-a-real-key';
+			});
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: '' }));
+
+			await vscode.commands.executeCommand('dictation.startContinuous');
+
+			assert.ok(inputBox.calledOnce, 'the key prompt did not open');
+			assert.strictEqual(showError.callCount, 1);
+			assert.match(String(showError.firstCall.args[0]), /Unknown transcription provider "lokal"/);
+		});
 	});
 });

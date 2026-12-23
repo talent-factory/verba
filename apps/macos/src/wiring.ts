@@ -387,7 +387,7 @@ export async function createDictationController(): Promise<{
 		projectGlossary,
 		keyterms: (sessionGlossary) => {
 			const glossary = sessionGlossary ?? configState.current.glossary;
-			const keyterms = glossary.length ? truncateKeyterms(glossary) : [];
+			const keyterms = glossary.length ? truncateKeyterms(glossary, configState.current.transcriptionLanguage) : [];
 			return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
 		},
 		language: () => configState.current.transcriptionLanguage,

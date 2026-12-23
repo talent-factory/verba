@@ -128,7 +128,7 @@ pub async fn deepgram_transcribe(
     // request id it runs unmediated, exactly as before. The VERBA-78 and
     // VERBA-82 retries run inside, so a cancel stops them too.
     let work = async {
-        let known = REJECTED_KEYTERMS.lock().ok().and_then(|g| *g);
+        let known = REJECTED_KEYTERMS.lock().ok().and_then(|g| known_rejection(g.as_ref(), &language));
         let mut plan = RetryPlan::new(keyterms, fallback_keyterms, pinned, known);
         if plan.known_to_fail {
             eprintln!(
@@ -156,7 +156,7 @@ pub async fn deepgram_transcribe(
                     // Remembered at once (not after the retry), so a cancel or a
                     // failed retry does not make the next dictation upload twice.
                     if let Ok(mut guard) = REJECTED_KEYTERMS.lock() {
-                        *guard = Some(remember);
+                        *guard = Some((language.clone(), remember));
                     }
                     eprintln!(
                         "[Verba] deepgram_transcribe: Deepgram rejected {rejected} keyterms as over its limit ({message}); retrying once with {sending}"
@@ -227,8 +227,14 @@ fn hash_terms(terms: &[String]) -> u64 {
     hasher.finish()
 }
 
-/// See [`RejectedKeyterms`].
-static REJECTED_KEYTERMS: std::sync::Mutex<Option<RejectedKeyterms>> = std::sync::Mutex::new(None);
+/// See [`RejectedKeyterms`]; with the language it was rejected in, because
+/// Deepgram counts keyterm tokens differently per language (VERBA-83).
+static REJECTED_KEYTERMS: std::sync::Mutex<Option<(String, RejectedKeyterms)>> = std::sync::Mutex::new(None);
+
+/// The remembered rejection, if it happened in `language`.
+fn known_rejection(remembered: Option<&(String, RejectedKeyterms)>, language: &str) -> Option<RejectedKeyterms> {
+    remembered.filter(|(rejected_in, _)| rejected_in == language).map(|(_, rejected)| *rejected)
+}
 
 /// The retries one transcription may still take: each at most once, so a
 /// transcription makes at most three requests (VERBA-78 version pin, VERBA-82
@@ -796,6 +802,15 @@ mod tests {
         let plan = RetryPlan::new(next.clone(), None, false, Some(remember));
         assert!(!plan.known_to_fail);
         assert_eq!(plan.keyterms, next);
+    }
+
+    #[test]
+    fn a_rejection_counts_only_for_its_language() {
+        // VERBA-83: a list too long for `multi` may fit with `de`.
+        let remembered = ("multi".to_string(), RejectedKeyterms::of(&terms(50), 30));
+        assert_eq!(known_rejection(Some(&remembered), "multi"), Some(remembered.1));
+        assert_eq!(known_rejection(Some(&remembered), "de"), None);
+        assert_eq!(known_rejection(None, "multi"), None);
     }
 
     #[test]

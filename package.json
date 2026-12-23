@@ -281,7 +281,7 @@
               }
             ]
           },
-          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. An entry is a string or {\"term\": \"…\", \"important\": true}; important terms are sent first. Deepgram gets as many as fit its keyterm token limit (about 25–60, depending on term length); the rest are dropped from the end, unimportant ones first. The cleanup always sees all terms."
+          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. An entry is a string or {\"term\": \"…\", \"important\": true}; important terms are sent first. Deepgram gets as many as fit its keyterm token limit (roughly 20–100, depending on term length and transcription language); the rest are dropped from the end, unimportant ones first. The cleanup always sees all terms."
         },
         "verba.expansions": {
           "type": "array",

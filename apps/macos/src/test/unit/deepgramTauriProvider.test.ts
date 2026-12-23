@@ -140,6 +140,18 @@ suite('DeepgramTauriProvider', () => {
 		assert.ok(fallbackKeyterms(primary).length < primary.length);
 	});
 
+	test('sends more terms with a fixed language than with multi (VERBA-83)', async () => {
+		invoke.resolves({ text: 'hi' });
+
+		provider.setLanguage('de');
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const { keyterms, fallbackKeyterms: fallback } = invoke.firstCall.args[1];
+		assert.deepStrictEqual(keyterms, truncateKeyterms(glossary, 'de'));
+		assert.ok(keyterms.length > truncateKeyterms(glossary, 'multi').length);
+		assert.deepStrictEqual(fallback, fallbackKeyterms(keyterms));
+	});
+
 	test('always sends the full list with its fallback; Rust remembers a rejection (VERBA-82)', async () => {
 		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): Bad Request: Keyterm limit exceeded. Remove or shorten glossary terms.'));
 		invoke.resolves({ text: 'hi', audioDurationSec: 2 });

@@ -173,6 +173,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 	applyTranscriptionProvider();
 
+	let transcriptionLanguage = 'auto';
 	function applyLanguageSetting(): string {
 		const override = transcriptionLanguageOverride();
 		if (override !== undefined) {
@@ -180,6 +181,7 @@ export function activate(context: vscode.ExtensionContext) {
 			// this host expresses as 'auto'.
 			const language = overrideTranscriptionLanguage(override);
 			transcriptionService.setLanguage(language);
+			transcriptionLanguage = language;
 			console.log(`[Verba] Transcription language (transcription.language): ${language}`);
 			return language;
 		}
@@ -194,6 +196,7 @@ export function activate(context: vscode.ExtensionContext) {
 			language = 'auto';
 		}
 		transcriptionService.setLanguage(language);
+		transcriptionLanguage = language;
 		console.log(`[Verba] Transcription language: ${language === 'auto' ? 'multi (auto-detect)' : language}`);
 		return language;
 	}
@@ -205,8 +208,16 @@ export function activate(context: vscode.ExtensionContext) {
 		if (currentGlossary.length > 0) {
 			console.log(`[Verba] Glossary loaded: ${currentGlossary.length} terms`);
 		}
-		const sent = currentGlossary.length > 0 ? truncateKeyterms(currentGlossary).length : 0;
-		if (sent < currentGlossary.length) {
+		warnIfKeytermsTruncated();
+	}
+
+	/** How many terms fit depends on the glossary and the transcription language (VERBA-83). */
+	let keytermsSent = 0;
+	function warnIfKeytermsTruncated(onlyIfChanged = false): void {
+		const sent = truncateKeyterms(currentGlossary, transcriptionLanguage).length;
+		const changed = sent !== keytermsSent;
+		keytermsSent = sent;
+		if (sent < currentGlossary.length && (changed || !onlyIfChanged)) {
 			vscode.window.showWarningMessage(
 				`Verba: Deepgram's keyterm limit takes only the first ${sent} of ${currentGlossary.length} glossary terms; the rest still guide the cleanup. Put the terms Deepgram must hear first or mark them important.`
 			);
@@ -763,12 +774,6 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 
 	const settingsWatcher = vscode.workspace.onDidChangeConfiguration((e) => {
-		if (e.affectsConfiguration('verba.glossary')) {
-			try { applyGlossary(); } catch (err) {
-				console.error('[Verba] Failed to reload glossary from settings:', err);
-				vscode.window.showWarningMessage('Verba: Failed to reload glossary from settings. Changes may not take effect until VS Code is restarted.');
-			}
-		}
 		if (e.affectsConfiguration('verba.expansions')) {
 			try { applyExpansions(); } catch (err) {
 				console.error('[Verba] Failed to reload expansions from settings:', err);
@@ -791,6 +796,15 @@ export function activate(context: vscode.ExtensionContext) {
 				console.error('[Verba] Failed to reload language setting:', err);
 				vscode.window.showWarningMessage('Verba: Failed to reload language setting. Changes may not take effect until VS Code is restarted.');
 			}
+		}
+		// After the language: the number of terms that fit depends on it (VERBA-83).
+		if (e.affectsConfiguration('verba.glossary')) {
+			try { applyGlossary(); } catch (err) {
+				console.error('[Verba] Failed to reload glossary from settings:', err);
+				vscode.window.showWarningMessage('Verba: Failed to reload glossary from settings. Changes may not take effect until VS Code is restarted.');
+			}
+		} else if (e.affectsConfiguration('verba.transcription') || e.affectsConfiguration('verba.language')) {
+			warnIfKeytermsTruncated(true);
 		}
 	});
 	context.subscriptions.push(settingsWatcher);

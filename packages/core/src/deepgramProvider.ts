@@ -121,7 +121,8 @@ export const KEYTERM_TOKEN_BUDGET = 480;
 /**
  * Estimate of the tokens one keyterm costs against
  * {@link DEEPGRAM_KEYTERM_TOKEN_LIMIT}, fitted to real glossaries (VERBA-82):
- * 5 tokens per term, 0.4 per ASCII letter or digit, 1 per other UTF-8 byte.
+ * 5 tokens per term, 0.4 per ASCII letter or digit, 1 per other UTF-8 byte;
+ * less per term for a fixed, measured `language` (VERBA-83, see below).
  *
  * Deepgram does not publish its tokenizer. Measured against the live
  * pre-recorded API (Nova-3, `language=multi`, 2026-12-21; largest prefix of
@@ -142,10 +143,41 @@ export const KEYTERM_TOKEN_BUDGET = 480;
  * and every Deepgram path sends it once more with {@link fallbackKeyterms}.
  * Never loosen this further without re-measuring: every rejection uploads the
  * audio twice.
+ *
+ * The numbers above are for the unpinned `multi` model (streaming, or after a
+ * refused {@link DEEPGRAM_MULTI_BATCH_VERSION}), whose tokenizer costs most for
+ * real words and identifiers (digits, long uppercase strings and CJK cost more
+ * with `de` and `es`). For {@link MEASURED_KEYTERM_LANGUAGES} the estimate is
+ * 2 tokens per term, 0.45 per ASCII letter or digit and 1 per other byte
+ * (VERBA-83, live 2026-12-22; streaming maxima spot-checked for `de` and `en`,
+ * identical): above the cost of real terms, below that of random strings.
+ * Sent / measured maximum for `de`, `en` (other lists than above; on these,
+ * `multi` sends 40, 46, 22, 55 and 18):
+ *
+ * - this repository's `.verba-glossary.json`: 46 / 69, 81;
+ * - camelCase identifiers: 59 / 73, 94; long snake_case names: 24 / 29, 35;
+ * - English dictionary words: 76 / 108, 125; multi-word headings: 20 / 32, 37;
+ * - the 102 acronyms: all / all.
+ *
+ * Every other `language` (`multi`, `auto`, unmeasured or absent) keeps the
+ * `multi` estimate.
  */
-export function estimateKeytermTokens(term: string): number {
+export function estimateKeytermTokens(term: string, language?: string): number {
 	const { alphanumeric, otherBytes } = countKeytermChars(term);
-	return 5 + Math.ceil(alphanumeric * 0.4) + otherBytes;
+	return isMeasuredKeytermLanguage(language)
+		? 2 + Math.ceil(alphanumeric * 0.45) + otherBytes
+		: 5 + Math.ceil(alphanumeric * 0.4) + otherBytes;
+}
+
+/**
+ * Languages whose keyterm cost was measured (VERBA-83). `de-CH`, `en-US` and
+ * `en-GB` measured the same as `de` and `en`; regions of `es` and `fr` are
+ * assumed to behave alike, so only the base language counts.
+ */
+const MEASURED_KEYTERM_LANGUAGES: ReadonlySet<string> = new Set(['de', 'en', 'es', 'fr']);
+
+function isMeasuredKeytermLanguage(language: string | undefined): boolean {
+	return language !== undefined && MEASURED_KEYTERM_LANGUAGES.has(language.split('-')[0].toLowerCase());
 }
 
 /**
@@ -165,8 +197,12 @@ export function estimateKeytermTokens(term: string): number {
  * - punctuation, emoji and other non-ASCII text cost up to about 1 token per
  *   UTF-8 byte (`a.-/@+_#:`: 39 fit; a letter + 30 punctuation: 15; `äöü` + 7
  *   letters: 44, like 10 ASCII letters);
- * - `language=multi` costs the most: the same 10-letter list fits 44 times
- *   with `multi`, 58–61 times with `de`/`en`. Deepgram dedupes repeated terms.
+ * - `language=multi` without a version pin costs the most for letters: the same 10-letter
+ *   list fits 44 times, 58–61 times with `de`/`en` and 63 times with the
+ *   pinned `multi` model (VERBA-83). Deepgram dedupes repeated terms.
+ *
+ * Not split by language: for `de`, `en`, `es` and `fr` it stays at or below
+ * every measured maximum too (tightest: 40 digits with `es`, 12 / 12).
  */
 export function estimateKeytermTokensConservative(term: string): number {
 	const { alphanumeric, otherBytes } = countKeytermChars(term);
@@ -201,6 +237,9 @@ function utf8Length(char: string): number {
  * Terms are kept in the given order (the glossary lists important terms first,
  * VERBA-70), so the first term that no longer fits ends the list.
  *
+ * `language` is the transcription language sent to Deepgram; a fixed, measured
+ * one fits more terms (VERBA-83).
+ *
  * Terms are passed as they are: Nova-3's `keyterm` takes no weight or
  * intensifier, and a suffix such as `:2` would be read as part of the term.
  * Priority is the only lever, which is why the order matters.
@@ -210,8 +249,8 @@ function utf8Length(char: string): number {
  * `DeepgramTauriProvider`) shares the exact same truncation logic instead of
  * maintaining a hand-copied duplicate that can silently drift.
  */
-export function truncateKeyterms(glossary: string[]): string[] {
-	const { keyterms, tokenCount } = fillKeytermBudget(glossary, estimateKeytermTokens);
+export function truncateKeyterms(glossary: string[], language?: string): string[] {
+	const { keyterms, tokenCount } = fillKeytermBudget(glossary, (term) => estimateKeytermTokens(term, language));
 	if (keyterms.length < glossary.length) {
 		console.log(
 			`[Verba] Glossary truncated: ${keyterms.length}/${glossary.length} terms sent as keyterms (${tokenCount} estimated tokens, budget ${KEYTERM_TOKEN_BUDGET})`
@@ -386,7 +425,8 @@ export class DeepgramProvider implements TranscriptionBackend {
 	private _pinRefused = false;
 	/**
 	 * The last keyterm list Deepgram rejected as over its limit (VERBA-82),
-	 * joined by newlines: the same list is then sent as its fallback at once.
+	 * with its language (VERBA-83), joined by newlines: the same list is then
+	 * sent as its fallback at once.
 	 */
 	private _rejectedKeyterms: string | undefined;
 	private readonly secretStorage: SecretStore;
@@ -418,7 +458,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 		// No `detect_language` with `multi`: detection overrides `language` and
 		// collapses a code-switching recording to one language (VERBA-74).
 		const language = this._language === 'auto' ? 'multi' : this._language;
-		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
+		const keyterms = glossary?.length ? truncateKeyterms(glossary, language) : [];
 
 		let response: any;
 		try {
@@ -478,7 +518,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 	 * Sends the request with `keyterms`; if Deepgram rejects them as over its
 	 * limit ({@link isKeytermLimitError}), sends it once more with
 	 * {@link fallbackKeyterms} (VERBA-82). A rejected list is remembered, so
-	 * later dictations with the same glossary send the fallback at once instead
+	 * later dictations with the same glossary and language send the fallback at once instead
 	 * of uploading the audio twice. Each attempt may also take the version
 	 * retry (VERBA-78), but that one happens once per provider, so a
 	 * transcription makes at most three requests. Only the last request's
@@ -490,7 +530,7 @@ export class DeepgramProvider implements TranscriptionBackend {
 		language: string,
 		keyterms: string[]
 	): Promise<any> {
-		const signature = keyterms.join('\n');
+		const signature = [language, ...keyterms].join('\n');
 		const knownToFail = keyterms.length > 0 && this._rejectedKeyterms === signature;
 		const send = (terms: string[]) => this.requestWithVersionFallback(client, audio, this.options(language, terms));
 		if (keyterms.length === 0 || knownToFail) {

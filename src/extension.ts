@@ -18,7 +18,7 @@ import { CostOverviewPanel } from './costOverviewPanel';
 import { HistoryManager, HistoryRecord } from './historyManager';
 import { buildHistoryItems, buildActionItems, HistoryQuickPickItem, ActionQuickPickItem } from './historyCommands';
 import { getWavDurationSec } from './wavDuration';
-import { workspaceScanHost } from './glossaryScanHost';
+import { glossaryWriteTarget, workspaceScanHost } from './glossaryScanHost';
 import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
@@ -1051,6 +1051,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const workspaceRoot = folder.uri.fsPath;
 
 			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
+			glossaryWriteTarget(workspaceRoot); // refuse before the scan and the dialogs
 			const readGlossaryFile = (): string | undefined => {
 				try {
 					return fs.readFileSync(glossaryPath, 'utf-8');
@@ -1135,7 +1136,7 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 			const { entries: merged, added } = result;
 			try {
-				fs.writeFileSync(glossaryPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
+				fs.writeFileSync(glossaryWriteTarget(workspaceRoot), JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 			} catch (writeErr: unknown) {
 				const detail = writeErr instanceof Error ? writeErr.message : String(writeErr);
 				console.error('[Verba] Failed to write glossary file:', writeErr);

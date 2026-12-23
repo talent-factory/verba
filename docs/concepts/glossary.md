@@ -57,7 +57,7 @@ These rules keep a term on one visible line; they do not judge what it says. A s
 
 ### Adaptive dictionary generator
 
-Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. Verba can scan a project for candidates in two ways:
+Typing every project-specific term into `.verba-glossary.json` by hand doesn't scale. Verba can scan a project for candidates in two ways (the VS Code command does not write through a `.verba-glossary.json` that is a link to a file outside the workspace):
 
 - **VS Code:** the **`dictation.generateGlossary`** command ("Verba: Generate Glossary") shows the candidates in a multi-select Quick Pick, most important first, so you can review before anything is written. Only as many as fit are preselected; if you select more, it asks before saving.
 - **Any agent, without VS Code:** the tool [`verba_suggest_glossary`](../mcp-server.md#create-a-project-glossary) of the MCP server returns the candidates and the number of free places; the agent writes the file.

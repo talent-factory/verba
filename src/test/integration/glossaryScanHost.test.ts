@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { isGlossarySourceFile } from '@verba/core';
 
-import { workspaceScanHost } from '../../glossaryScanHost';
+import { glossaryWriteTarget, workspaceScanHost } from '../../glossaryScanHost';
 
 suite('workspaceScanHost (VERBA-96)', () => {
 	let root: string;
@@ -23,5 +23,30 @@ suite('workspaceScanHost (VERBA-96)', () => {
 		assert.deepStrictEqual([...files].sort(), [...wanted].sort());
 		assert.ok(files.every(isGlossarySourceFile));
 		assert.strictEqual(truncated, false);
+	});
+
+	test('the glossary is never written through a link that leaves the workspace', () => {
+		const file = path.join(root, '.verba-glossary.json');
+		assert.strictEqual(glossaryWriteTarget(root), file, 'no file yet');
+		fs.writeFileSync(file, '[]');
+		assert.strictEqual(glossaryWriteTarget(root), file, 'a regular file');
+
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'verba-outside-'));
+		try {
+			fs.writeFileSync(path.join(outside, 'x.json'), '[]');
+			for (const target of [path.join(outside, 'x.json'), path.join(outside, 'missing.json')]) {
+				fs.rmSync(file);
+				fs.symlinkSync(target, file);
+				assert.throws(() => glossaryWriteTarget(root), /outside the workspace/);
+			}
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+
+		fs.mkdirSync(path.join(root, 'config'));
+		fs.writeFileSync(path.join(root, 'config', 'glossary.json'), '[]');
+		fs.rmSync(file);
+		fs.symlinkSync(path.join('config', 'glossary.json'), file);
+		assert.strictEqual(glossaryWriteTarget(root), fs.realpathSync(path.join(root, 'config', 'glossary.json')));
 	});
 });

@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { captureProjectGlossary, MAX_PROJECT_BYTES, MAX_PROJECT_TERMS, mergeProjectGlossary } from '../../projectGlossary';
+import { inspect } from 'util';
+import { captureProjectGlossary, MAX_PROJECT_BYTES, MAX_PROJECT_TERMS, mergeProjectGlossary, streamKeyterms } from '../../projectGlossary';
 import { DictationController, type ControllerDeps, type InvokeFn } from '../../controller';
 import { cleanupContextFor, loadConfig } from '../../config/verbaConfig';
 import { createDeps } from './controller.test';
@@ -58,7 +59,7 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 			mergeProjectGlossary('hunterTwo', []);
 			mergeProjectGlossary('[{"name":"hunterTwo"}]', []);
 			mergeProjectGlossary(JSON.stringify(Array.from({ length: MAX_PROJECT_TERMS + 3 }, (_, i) => `hunter${i}`)), []);
-			const out = JSON.stringify(spies.flatMap((s) => s.args));
+			const out = inspect(spies.flatMap((s) => s.args), { depth: 5 });
 			assert.ok(out.includes('1 terms') && !out.includes('hunter'), out);
 			assert.ok(out.includes('no usable terms') && out.includes('3 terms over the limit'), out);
 		} finally {
@@ -71,7 +72,20 @@ suite('projectGlossary: merge (VERBA-87)', () => {
 		const invoke = sinon.stub().resolves('["p"]');
 		assert.deepStrictEqual(await captureProjectGlossary(invoke as unknown as InvokeFn, config), ['g', 'p']);
 		sinon.assert.calledOnceWithExactly(invoke, 'project_glossary', { editorApps: ['ed'], terminalApps: ['term'], targetPid: undefined });
+		await captureProjectGlossary(invoke as unknown as InvokeFn, config, 42);
+		assert.strictEqual(invoke.secondCall.args[1].targetPid, 42, 'a continuous session names its target app');
 		assert.strictEqual(await captureProjectGlossary(sinon.stub().resolves(null) as unknown as InvokeFn, config), null);
+	});
+
+	test('a continuous session streams its own glossary, else the global one, cut for the language', () => {
+		const config = { glossary: ['global'], transcriptionLanguage: 'multi' };
+		assert.deepStrictEqual(streamKeyterms(['repoTerm'], config).keyterms, ['repoTerm']);
+		assert.deepStrictEqual(streamKeyterms(null, config).keyterms, ['global']);
+		assert.deepStrictEqual(streamKeyterms([], config), { keyterms: [], fallback: null });
+		const many = Array.from({ length: 200 }, (_, i) => `term${i}`);
+		const multi = streamKeyterms(many, config);
+		assert.ok(streamKeyterms(many, { ...config, transcriptionLanguage: 'de' }).keyterms.length > multi.keyterms.length);
+		assert.ok(multi.fallback!.length < multi.keyterms.length);
 	});
 });
 

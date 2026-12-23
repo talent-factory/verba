@@ -104,11 +104,11 @@ suite('ContinuousSession (VERBA-65)', () => {
 		s.handleUtterance(utterance(0, 'eins'));
 		s.handleUtterance(utterance(1, 'zwei'));
 		await tick(); await tick();
+		await s.toggle();
+		assert.strictEqual(deps.cleanup.process.callCount, 2);
 		for (const call of deps.cleanup.process.getCalls()) {
 			assert.deepStrictEqual(call.args[1], { detectedLanguage: 'de', glossary: ['Verba', 'repoTerm'] });
 		}
-		await s.toggle();
-		assert.strictEqual(deps.cleanup.process.callCount, 2);
 	});
 
 	test('a project glossary that rejects or never settles starts the session with the global one (VERBA-87)', async () => {

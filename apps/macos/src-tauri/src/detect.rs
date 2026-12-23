@@ -93,7 +93,8 @@ pub(crate) fn focused_pane_dir_from_json(snapshot: &str) -> Option<String> {
 /// What herdr says about its focused pane.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HerdrPane {
-    /// herdr is certainly absent: not installed or no server running.
+    /// herdr is certainly absent: no herdr process of this user runs, and it is
+    /// not installed or has no server.
     NoHerdr,
     /// herdr may run, but gave no directory for its focused pane (also a
     /// timeout or an unknown answer). Callers must not fall back to the
@@ -119,10 +120,44 @@ pub(crate) fn herdr_pane_from_output(output: &HerdrOutput) -> HerdrPane {
 pub(crate) fn focused_herdr_pane() -> HerdrPane {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    match find_herdr(&path, home.as_deref()) {
-        Some(program) => herdr_snapshot(program.as_os_str()).map_or(HerdrPane::Unresolved, |o| herdr_pane_from_output(&o)),
+    let answer = find_herdr(&path, home.as_deref()).map(|program| herdr_snapshot(program.as_os_str()));
+    decide_herdr_pane(answer, herdr_process_running)
+}
+
+/// `answer`: `None` without a herdr binary, `Some(None)` when it did not answer.
+///
+/// `server_not_running` speaks only for the default session: a herdr started
+/// with `--session` or `--remote` has another socket. So the terminal's window
+/// may stand in only when no herdr process runs either.
+fn decide_herdr_pane(answer: Option<Option<HerdrOutput>>, process_running: impl FnOnce() -> bool) -> HerdrPane {
+    let pane = match answer {
         None => HerdrPane::NoHerdr,
+        Some(None) => HerdrPane::Unresolved,
+        Some(Some(output)) => herdr_pane_from_output(&output),
+    };
+    if pane == HerdrPane::NoHerdr && process_running() {
+        return HerdrPane::Unresolved;
     }
+    pane
+}
+
+/// Whether this user runs herdr (client or server); `true` when unknown.
+fn herdr_process_running() -> bool {
+    match std::process::Command::new("/bin/ps").args(["-xo", "ppid=,ucomm="]).output() {
+        Ok(out) if out.status.success() => lists_herdr(&String::from_utf8_lossy(&out.stdout), std::process::id()),
+        _ => {
+            eprintln!("[Verba] process list unavailable; assuming herdr runs");
+            true
+        }
+    }
+}
+
+/// `ps` lines `<ppid> <name>`. Verba's own children do not count: they are the
+/// short `herdr api …` calls of the other lookups.
+fn lists_herdr(ps: &str, own_pid: u32) -> bool {
+    ps.lines()
+        .filter_map(|line| line.trim().split_once(' '))
+        .any(|(ppid, name)| name.trim() == "herdr" && ppid.parse() != Ok(own_pid))
 }
 
 /// The herdr binary on `path` or in the usual install directories: an app
@@ -549,6 +584,7 @@ mod tests {
                 {{"agent":null,"focused":true,"pane_id":"w2:p1","cwd":"/home","foreground_cwd":"/repo/ratum"}},
                 {{"focused":false,"pane_id":"w3:p1"}},
                 {{"agent":null,"focused":false,"pane_id":"w4:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
+                {{"agent":null,"agent_session":{{"id":"s"}},"focused":false,"pane_id":"w6:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}},
                 {{"agent":null,"display_agent":"new-cli","focused":false,"pane_id":"w5:p1","cwd":"/repo/verba","foreground_cwd":"/repo/mcp"}}
             ]}}}}}}"#);
         let dir = |focused: &str| focused_pane_dir_from_json(&snapshot(focused));
@@ -557,6 +593,7 @@ mod tests {
         assert_eq!(dir("\"w3:p1\""), None, "a pane without directories");
         assert_eq!(dir("\"w4:p1\"").as_deref(), Some("/repo/verba"), "listed as an agent without a name");
         assert_eq!(dir("\"w5:p1\"").as_deref(), Some("/repo/verba"), "agent known only by its display name");
+        assert_eq!(dir("\"w6:p1\"").as_deref(), Some("/repo/verba"), "agent known only by its session");
         assert_eq!(dir("\"gone\""), None, "never another pane's repo");
         assert_eq!(dir("null"), None, "no id and two panes marked focused: not certain");
         // The shell pane stays no agent: template and delivery do not change.
@@ -577,6 +614,27 @@ mod tests {
         for (out, err) in [("", ""), ("not json", ""), (r#"{"result":{"renamed":{}}}"#, ""), ("", r#"{"error":{"code":"protocol_mismatch"}}"#), ("", "panic")] {
             assert_eq!(pane(out, err), HerdrPane::Unresolved, "{out:?} {err:?}");
         }
+    }
+
+    #[test]
+    fn the_window_stands_in_only_when_no_herdr_runs() {
+        let no_server = || HerdrOutput { stderr: r#"{"error":{"code":"server_not_running"}}"#.into(), ..Default::default() };
+        assert_eq!(decide_herdr_pane(Some(Some(no_server())), || false), HerdrPane::NoHerdr);
+        assert_eq!(decide_herdr_pane(None, || false), HerdrPane::NoHerdr, "not installed");
+        // `herdr --session x` / `--remote`: the default session has no server.
+        assert_eq!(decide_herdr_pane(Some(Some(no_server())), || true), HerdrPane::Unresolved);
+        assert_eq!(decide_herdr_pane(None, || true), HerdrPane::Unresolved, "installed elsewhere");
+        assert_eq!(decide_herdr_pane(Some(None), || false), HerdrPane::Unresolved, "timeout");
+        let ok = r#"{"result":{"snapshot":{"focused_pane_id":"p","panes":[{"pane_id":"p","cwd":"/repo"}]}}}"#;
+        let answer = HerdrOutput { stdout: ok.into(), ..Default::default() };
+        assert_eq!(decide_herdr_pane(Some(Some(answer)), || true), HerdrPane::Dir("/repo".into()));
+    }
+
+    #[test]
+    fn herdr_processes_other_than_verbas_own_calls_count() {
+        assert!(lists_herdr("    1 launchd\n  812 herdr           \n", 99));
+        assert!(!lists_herdr("   99 herdr\n    1 herdr-helper\n    1 zsh\n", 99));
+        assert!(!lists_herdr("", 99));
     }
 
     #[test]

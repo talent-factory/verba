@@ -1,4 +1,4 @@
-import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, truncateKeyterms, fallbackKeyterms, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
+import { CleanupService, DEFAULT_ACTIVATION, LocalCleanupService, type DetectedSurface, type ShortcutsConfig } from '@verba/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { TauriSecretStore } from './adapters/secretStore';
 import { EnvAwareSecretStore } from './adapters/envAwareSecretStore';
@@ -13,7 +13,7 @@ import { CleanupSwitch, syncLocalCleanup as applyLocalCleanup } from './cleanupS
 import { createOllamaTauriTransport } from './ollamaTauriTransport';
 import { createAnthropicTauriFetch, type FetchStreamEvent } from './adapters/anthropicTauriFetch';
 import { mergeTerms } from './contextHints';
-import { captureProjectGlossary } from './projectGlossary';
+import { captureProjectGlossary, streamKeyterms } from './projectGlossary';
 import { hideWindow, setPhase, showAccessibilityOnboarding, showKeyForm, showTranscript } from './ui';
 import { KeyPromptCoordinator } from './keyPrompt';
 import { CleanupKeyGate } from './cleanupKey';
@@ -385,11 +385,7 @@ export async function createDictationController(): Promise<{
 		liveApiKey: (signal) => provider.liveApiKey(signal),
 		rejectApiKey: (usedKey) => provider.rejectApiKey(usedKey),
 		projectGlossary,
-		keyterms: (sessionGlossary) => {
-			const glossary = sessionGlossary ?? configState.current.glossary;
-			const keyterms = glossary.length ? truncateKeyterms(glossary, configState.current.transcriptionLanguage) : [];
-			return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
-		},
+		keyterms: (sessionGlossary) => streamKeyterms(sessionGlossary, configState.current),
 		language: () => configState.current.transcriptionLanguage,
 		cleanup: cleanupPort,
 		delivery,

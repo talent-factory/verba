@@ -264,6 +264,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_directory_never_yields_the_outer_repo() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Temp::new("denied");
+        let sub = t.repo().join("inner");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mode = |m| std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let top = repo_top(&sub);
+        mode(0o755);
+        assert!(top.is_err(), "{top:?}");
+    }
+
+    #[test]
     fn repo_top_from_file_subdirectory_and_worktree() {
         let t = Temp::new("top");
         let repo = t.repo();

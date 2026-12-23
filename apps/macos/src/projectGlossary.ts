@@ -1,4 +1,4 @@
-import { mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, type ResolvedConfig } from '@verba/core';
+import { fallbackKeyterms, mergeGlossary, parseGlossaryFile, prioritizeGlossary, PROJECT_GLOSSARY_FILE, truncateKeyterms, type ResolvedConfig } from '@verba/core';
 import type { InvokeFn } from './controller';
 
 /**
@@ -68,4 +68,14 @@ export async function captureProjectGlossary(
 ): Promise<string[] | null> {
 	const content = await invoke<string | null>('project_glossary', { editorApps: config.editorApps, terminalApps: config.terminalApps, targetPid });
 	return typeof content === 'string' ? mergeProjectGlossary(content, config.glossaryEntries) : null;
+}
+
+/** Keyterms of a continuous session: its merged glossary, or the global one for `null`. */
+export function streamKeyterms(
+	sessionGlossary: string[] | null,
+	config: Pick<ResolvedConfig, 'glossary' | 'transcriptionLanguage'>,
+): { keyterms: string[]; fallback: string[] | null } {
+	const glossary = sessionGlossary ?? config.glossary;
+	const keyterms = glossary.length ? truncateKeyterms(glossary, config.transcriptionLanguage) : [];
+	return { keyterms, fallback: keyterms.length ? fallbackKeyterms(keyterms) : null };
 }

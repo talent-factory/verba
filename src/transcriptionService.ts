@@ -30,9 +30,12 @@ export class TranscriptionService {
 			(source: string) => fs.readFileSync(source),
 			async () => {
 				const key = await this.promptForApiKey();
-				// The prompt can stay open for long; the setting may have become
-				// invalid meanwhile. Throws before the recording is read or sent.
+				// The prompt can stay open for long; the setting may have changed
+				// meanwhile. Throws before the recording is read or sent.
 				this.assertNotBlocked();
+				if (this._provider !== 'deepgram') {
+					throw new Error('The transcription provider was changed while the API key prompt was open. Nothing was sent to Deepgram; please dictate again.');
+				}
 				return key;
 			},
 		);

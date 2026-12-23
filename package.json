@@ -331,7 +331,7 @@
             "deepgram",
             "local"
           ],
-          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (requires whisper-cpp installed)."
+          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (macOS, Linux, Windows; requires whisper.cpp installed)."
         },
         "verba.transcription.localModel": {
           "type": "string",
@@ -344,6 +344,12 @@
             "large-v3-turbo"
           ],
           "description": "Whisper model to use for local transcription. Larger models are more accurate but slower. Run 'Verba: Download Whisper Model' to download a model."
+        },
+        "verba.transcription.whisperPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the whisper.cpp binary (whisper-cli, on Windows whisper-cli.exe) for local transcription. Empty: Verba looks in the usual install locations and in PATH. User setting only: a workspace cannot set it."
         },
         "verba.transcription.language": {
           "type": "string",

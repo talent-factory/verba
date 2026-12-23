@@ -15,6 +15,7 @@ All Verba settings are configured in VS Code's `settings.json`. Two related conc
 | `verba.language` | String | `"auto"` | Language for post-processing. `auto` uses Deepgram's detected language to hint Claude about the transcript's language (no hint when a recording mixes languages). A fixed code is also only the main-language hint: sentences spoken in another language stay untranslated (VERBA-77); for a fixed output language set `outputLanguage` on the template. |
 | `verba.transcription.provider` | String | `"deepgram"` | Transcription provider: `deepgram` (API) or `local` (whisper.cpp). See [Offline Transcription](offline.md). |
 | `verba.transcription.localModel` | String | `"base"` | Whisper model for local transcription: `tiny`, `base`, `small`, `medium`, `large-v3-turbo`. |
+| `verba.transcription.whisperPath` | String | `""` | Absolute path to the whisper.cpp binary (`whisper-cli`, `whisper-cli.exe`). Empty = automatic search in the usual install locations and `PATH`. Machine setting: a workspace cannot set it. |
 | `verba.transcription.language` | String | `"multi"` | Transcription language. `multi` uses Deepgram's multilingual model. For single dictation it is pinned to the 10-language version `2026-01-27.9107` (`en`, `es`, `fr`, `de`, `hi`, `ru`, `pt`, `ja`, `it`, `nl`), which keeps every language of a recording that switches languages (the newer 55-language model dropped a part); for a language outside these 10, set its code. Continuous dictation is not pinned. A fixed code (e.g. `de`) forces that language on the current model. |
 | `verba.contextSearch.provider` | String | `"auto"` | Context search provider: `auto`, `grepai`, or `openai`. |
 | `verba.contextSearch.maxResults` | Number | `5` | Number of context snippets per dictation (1-20). |
@@ -49,7 +50,7 @@ By default, Verba uses the system default microphone. To select a specific devic
 
 ## Offline Transcription
 
-Switch `verba.transcription.provider` to `"local"` to transcribe entirely on-device via whisper.cpp — no audio leaves your machine, and there's no per-minute API cost. Currently macOS-only. See [Offline Transcription](offline.md) for setup, model choices, and how the strategy pattern behind `TranscriptionService` selects the backend.
+Switch `verba.transcription.provider` to `"local"` to transcribe entirely on-device via whisper.cpp — no audio leaves your machine, and there's no per-minute API cost. Works on macOS, Linux and Windows. See [Offline Transcription](offline.md) for setup, model choices, and how the strategy pattern behind `TranscriptionService` selects the backend.
 
 ## Context Search Provider
 

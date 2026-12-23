@@ -1,3 +1,8 @@
+# Evaluations
+
+- [Cleanup quality](#cleanup-quality-local-models-vs-claude-verba-15): `run-cleanup-eval.mjs`
+- [Transcription quality and latency](#transcription-whispercpp-vs-deepgram-verba-86): `run-transcription-eval.mjs`
+
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
 A fixed testset (`cleanup-testset.json`, 32 synthetic German/English
@@ -40,3 +45,26 @@ hint (not for a custom Freitext prompt or a main language other than de/en). Cla
 (32 in all) checks that a glossary next to a transcript without its terms
 changes nothing. Keep the examples in `localCleanup.ts` unlike the testset.
 Result: `qwen3:4b-instruct` 28/32 (6 of 7 mixed cases), Claude 32/32.
+
+# Transcription: whisper.cpp vs. Deepgram (VERBA-86)
+
+`transcription-testset.json` holds 12 reference texts (German and English)
+and a glossary. The runner speaks them once with macOS `say` into
+`results/audio/` (git-ignored), sends each recording through the VS Code
+extension's production providers without and with the glossary, and prints
+word error rate, glossary terms spelled right and latency. Case, punctuation
+and hyphens are ignored; transcripts are in `results/`.
+
+```bash
+npm run compile
+# Deepgram needs DEEPGRAM_API_KEY (or VERBA_DEEPGRAM_API_KEY) and is billed (about 3 min of audio).
+node packages/core/eval/run-transcription-eval.mjs deepgram /path/to/ggml-base.bin /path/to/ggml-small.bin
+```
+
+Set `WHISPER_CLI` to test a binary outside the usual locations. Run backends
+one after another on an otherwise idle machine. No request is
+repeated within a run, because Deepgram answered an immediately repeated
+one about three times faster; leave some minutes between two Deepgram runs.
+The macOS measurement in `docs/macos/usage.md` used one private recording
+that is not in the repository, so it could not be reused.
+Results 2026-12-22: `docs/vscode/offline.md` → "Measured Quality and Latency".

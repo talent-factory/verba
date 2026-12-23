@@ -107,6 +107,14 @@ suite('resolveConfig', () => {
 		assert.strictEqual(c.audioDevice, 'Mic 1');
 	});
 
+	test('a transcription provider that is present but unusable never becomes Deepgram (VERBA-96)', () => {
+		for (const transcription of ['local', null, ['local'], { provider: ['local'] }, { provider: '' }, { provider: null }, { provider: 'Local' }]) {
+			assert.notStrictEqual(resolve({ transcription }).provider, 'deepgram', JSON.stringify(transcription));
+		}
+		assert.strictEqual(resolve({ transcription: { provider: ' local ' } }).provider, 'local');
+		assert.strictEqual(resolve({ transcription: { language: 'de' } }).provider, 'deepgram');
+	});
+
 	test('reads the cleanup provider and local model (VERBA-15)', () => {
 		const c = resolve({ cleanup: { provider: ' local ', localModel: 'gemma3:4b' } });
 		assert.strictEqual(c.cleanupProvider, 'local');

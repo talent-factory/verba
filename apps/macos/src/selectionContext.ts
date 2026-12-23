@@ -11,7 +11,8 @@ import { t } from './i18n';
 
 /** Outcome of reading the selection; mirrors `Selection` in `selection.rs`, plus `off` (not opted in). */
 export type SelectionCapture =
-	| { kind: 'text'; text: string }
+	/** `pid`: the app the text is from. */
+	| { kind: 'text'; text: string; pid: number }
 	| { kind: 'none' | 'too-long' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
 
 /** For a read that failed or stalled: text may be marked all the same. */
@@ -76,6 +77,18 @@ export function protectsBeforeTemplate(selection: SelectionCapture, required: bo
 }
 
 /**
+ * The selection as it counts for the app the result goes to. Text marked in
+ * another app is dropped: the user switched while recording, and what a mail or
+ * web page says must not end up in the prompt for an agent pane. An unknown app
+ * counts as another one. In the new app something may be marked; an agent pane
+ * holds nothing that could be replaced.
+ */
+export function selectionForTarget(selection: SelectionCapture | undefined, target: { class: string; pid?: number }): SelectionCapture | undefined {
+	if (selection?.kind !== 'text' || selection.pid === target.pid) { return selection; }
+	return target.class === 'agent' ? { kind: 'terminal' } : UNREADABLE_SELECTION;
+}
+
+/**
  * Applies the chosen template to a dictation's selection, before anything is
  * sent. Throws when the template needs a selection and there is none.
  */
@@ -100,14 +113,16 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 
 /**
  * The cleanup context for the chosen template. Freitext only replaces the
- * selection, so its text is not sent (unless the user's own prompt names it);
+ * selection, so its text is not sent (unless the user's own prompt names it); nor is
+ * one {@link selectionForTarget} dropped;
  * core still has to refuse an empty or partial answer wherever text may be marked.
  */
 export function withSelectionRules(
 	context: PipelineContext | undefined, template: Pick<Template, 'name' | 'prompt'>, meta: SelectionMeta | undefined,
 ): PipelineContext {
 	const { selectedText, ...rest } = context ?? {};
-	const unused = template.name === PLAIN_CLEANUP_TEMPLATE_NAME && !needsSelection(template);
+	const dropped = meta?.selection !== undefined && meta.selection.kind !== 'text';
+	const unused = dropped || (template.name === PLAIN_CLEANUP_TEMPLATE_NAME && !needsSelection(template));
 	return {
 		...rest,
 		...(selectedText !== undefined && !unused && { selectedText }),

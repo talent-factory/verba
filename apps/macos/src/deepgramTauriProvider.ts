@@ -137,7 +137,7 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		const apiKey = this.preparedApiKey
 			?? await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
 		this.preparedApiKey = undefined;
-		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
+		const keyterms = glossary?.length ? truncateKeyterms(glossary, this.language) : [];
 		// Rust sends `fallbackKeyterms` once if Deepgram rejects `keyterms` as over
 		// its limit, and remembers the rejection itself (VERBA-82).
 		const fallback = keyterms.length ? fallbackKeyterms(keyterms) : null;

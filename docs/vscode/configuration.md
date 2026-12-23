@@ -10,7 +10,7 @@ All Verba settings are configured in VS Code's `settings.json`. Two related conc
 | `verba.templates` | Array | 9 built-in templates | Prompt templates for post-processing. See [Templates](../concepts/templates.md). |
 | `verba.autoSelectTemplate` | Boolean | `true` | Automatically select a matching template based on the active file's language (e.g. JavaDoc for `.java`). |
 | `verba.terminal.executeCommand` | Boolean | `false` | If `true`, sends Enter after inserting text into the terminal. |
-| `verba.glossary` | Array | `[]` | Terms preserved during transcription and cleanup (Deepgram gets about 25–60 of them, depending on length; see the concept page). See [Glossary & Expansions](../concepts/glossary.md). |
+| `verba.glossary` | Array | `[]` | Terms preserved during transcription and cleanup (Deepgram gets roughly 20–100 of them, depending on length and transcription language; see the concept page). See [Glossary & Expansions](../concepts/glossary.md). |
 | `verba.expansions` | Array | `[]` | Abbreviations automatically expanded during post-processing. See [Glossary & Expansions](../concepts/glossary.md#expansions-abbreviation-shorthand). |
 | `verba.language` | String | `"auto"` | Language for post-processing. `auto` uses Deepgram's detected language to hint Claude about the transcript's language (no hint when a recording mixes languages). A fixed code is also only the main-language hint: sentences spoken in another language stay untranslated (VERBA-77); for a fixed output language set `outputLanguage` on the template. |
 | `verba.transcription.provider` | String | `"deepgram"` | Transcription provider: `deepgram` (API) or `local` (whisper.cpp). See [Offline Transcription](offline.md). |

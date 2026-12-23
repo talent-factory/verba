@@ -4,6 +4,7 @@ import type { StartTarget } from './startTarget';
 import type { CleanupMeta, ControllerDeps, CostPort, InvokeFn } from './controller';
 import type { CleanupStatus, HistoryDelivery, HistoryEntryInput, TargetApp } from './history/historyEntry';
 import { HUD_MESSAGES, type HudMessage } from './visualization/messagePresentation';
+import type { KeytermsSent } from './keytermNotice';
 import { PreviewThrottle, previewTail } from './visualization/livePreview';
 import { t } from './i18n';
 
@@ -41,6 +42,12 @@ export interface SessionSummary {
 	utterances: number;
 }
 
+/** Reply of `continuous_start` (`Started` in `streaming.rs`). */
+export interface StartReply {
+	sessionId: number;
+	keytermsSent: number;
+}
+
 /** HUD and tray while a session runs (implemented in `wiring.ts`). */
 export interface ContinuousUi {
 	/** HUD/tray show the running session and how it ends. */
@@ -71,7 +78,12 @@ export interface ContinuousDeps {
 	 * as over its limit (VERBA-82; `null` = no retry). `glossary`: the session's
 	 * list from {@link projectGlossary}, `null` = the global one.
 	 */
-	keyterms(glossary: string[] | null): { keyterms: string[]; fallback: string[] | null };
+	keyterms(glossary: string[] | null): {
+		keyterms: string[];
+		fallback: string[] | null;
+		/** Told how many of them the accepted stream carries (VERBA-84). */
+		onSent?: KeytermsSent;
+	};
 	/**
 	 * See {@link ControllerDeps.projectGlossary} (VERBA-87). Read once at start,
 	 * from the target app: its keyterms are fixed with the stream's URL.
@@ -318,17 +330,18 @@ export class ContinuousSession {
 				return;
 			}
 			run.glossary = await glossaryRead;
-			const { keyterms, fallback } = this.deps.keyterms(run.glossary);
-			const id = await this.deps.invoke<number>('continuous_start', {
+			const { keyterms, fallback, onSent } = this.deps.keyterms(run.glossary);
+			const { sessionId, keytermsSent } = await this.deps.invoke<StartReply>('continuous_start', {
 				apiKey,
 				keyterms,
 				fallbackKeyterms: fallback,
 				language: this.deps.language(),
 			});
-			run.id = id;
+			run.id = sessionId;
 			this.phase = 'running';
 			this.deps.ui.showContinuous();
 			this.deps.notifier.info(t('notify.continuousStarted'));
+			onSent?.(keytermsSent);
 			const early = this.early;
 			this.early = { utterances: [], ended: [] };
 			for (const u of early.utterances) { this.handleUtterance(u); }

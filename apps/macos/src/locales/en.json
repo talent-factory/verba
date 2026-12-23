@@ -48,6 +48,7 @@
   "notify.cleanupTimeout": "Verba: cleanup timed out after {ms}ms — Claude may be unreachable; using raw transcript.",
   "notify.cleanupTimeoutLocal": "Verba: local cleanup timed out after {ms}ms — Ollama answered too slowly (the model may still be loading); using raw transcript.",
   "notify.localCleanupNotReady": "Verba: local cleanup not ready — {error}",
+  "notify.glossaryTruncated": "Verba: Deepgram got only the first {sent} of {total} glossary terms (keyterm limit). Put the most important ones first or mark them with \"important\": true.",
   "notify.focusNotReturned": "Verba: could not return focus to your app after the API key prompt — the transcript is shown in the Verba window; copy it from there.",
   "notify.secureInput": "Verba: Terminal blocked the paste (Secure Input) — transcript left on the clipboard, press ⌘V to insert.",
   "notify.focusChanged": "Verba: a menu was still open — transcript left on the clipboard, press ⌘V to insert.",

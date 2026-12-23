@@ -59,6 +59,11 @@ pub struct TranscriptionResult {
     /// (billed) response; `None` if the header is unusable.
     #[serde(rename = "audioDurationSec", skip_serializing_if = "Option::is_none")]
     audio_duration_sec: Option<f64>,
+    /// How many keyterms the answered request carried (VERBA-84): fewer than
+    /// the frontend passed after a keyterm fallback (VERBA-82). `None` until
+    /// the request loop fills it in.
+    #[serde(rename = "keytermsSent", skip_serializing_if = "Option::is_none")]
+    keyterms_sent: Option<usize>,
 }
 
 /// Duration in seconds of a PCM WAV file: the `data` chunk size divided by the
@@ -164,8 +169,7 @@ pub async fn deepgram_transcribe(
                 }
             }
         };
-        // Only the kept response carries the duration, so the cost is counted once.
-        outcome.map(|result| TranscriptionResult { audio_duration_sec, ..result })
+        plan.complete(outcome, audio_duration_sec)
     };
 
     match run_cancellable(&registry, request_id.as_deref(), work).await {
@@ -261,6 +265,18 @@ impl RetryPlan {
             }
         }
         Self { keyterms, fallback, pinned, known_to_fail: false }
+    }
+
+    /// Adds to the kept response what only the loop knows: the duration (so the
+    /// cost is counted once) and the number of keyterms that request carried
+    /// (VERBA-84; call it after the last attempt).
+    fn complete(
+        &self,
+        outcome: Result<TranscriptionResult, String>,
+        audio_duration_sec: Option<f64>,
+    ) -> Result<TranscriptionResult, String> {
+        let keyterms_sent = Some(self.keyterms.len());
+        outcome.map(|result| TranscriptionResult { audio_duration_sec, keyterms_sent, ..result })
     }
 
     fn can_retry(&self) -> bool {
@@ -500,6 +516,7 @@ fn parse_transcription(body: &serde_json::Value) -> TranscriptionResult {
         detected_language: majority_language(&languages),
         mixed_languages: languages.len() > 1,
         audio_duration_sec: None,
+        keyterms_sent: None,
     }
 }
 
@@ -720,6 +737,22 @@ mod tests {
     }
 
     #[test]
+    fn the_result_counts_the_keyterms_of_the_answered_request() {
+        let done = || Ok(parse_transcription(&json!({ "results": { "channels": [{}] } })));
+        let sent = |plan: &RetryPlan| plan.complete(done(), Some(2.0)).unwrap().keyterms_sent;
+
+        let mut plan = RetryPlan::new(terms(50), Some(terms(30)), false, None);
+        assert_eq!(sent(&plan), Some(50));
+        plan.next(keyterm_limit());
+        assert_eq!(sent(&plan), Some(30), "after the fallback");
+
+        let known = RejectedKeyterms::of(&terms(50), 30);
+        let plan = RetryPlan::new(terms(50), Some(terms(30)), false, Some(known));
+        assert_eq!(sent(&plan), Some(30), "fallback sent at once");
+        assert_eq!(plan.complete(Err("boom".into()), None), Err("boom".into()));
+    }
+
+    #[test]
     fn no_retry_without_a_shorter_fallback() {
         for fallback in [None, Some(terms(50)), Some(terms(60))] {
             let mut plan = RetryPlan::new(terms(50), fallback, false, None);
@@ -875,6 +908,7 @@ mod tests {
                 detected_language: Some("en".to_string()),
                 mixed_languages: false,
                 audio_duration_sec: None,
+                keyterms_sent: None,
             }
         );
     }
@@ -934,8 +968,8 @@ mod tests {
 
     #[test]
     fn the_duration_is_serialized_for_the_frontend() {
-        let r = TranscriptionResult { text: "x".into(), detected_language: None, mixed_languages: false, audio_duration_sec: Some(2.0) };
-        assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0 }));
+        let r = TranscriptionResult { text: "x".into(), detected_language: None, mixed_languages: false, audio_duration_sec: Some(2.0), keyterms_sent: Some(30) };
+        assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "text": "x", "audioDurationSec": 2.0, "keytermsSent": 30 }));
     }
 
     #[test]

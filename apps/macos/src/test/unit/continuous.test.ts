@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import type { StartTarget } from '../../startTarget';
-import { ContinuousSession, type ContinuousDeps, type PreviewEvent, type SessionSummary, type UtteranceEvent } from '../../continuous';
+import { ContinuousSession, type ContinuousDeps, type PreviewEvent, type SessionSummary, type StartReply, type UtteranceEvent } from '../../continuous';
 import type { CleanupMeta } from '../../controller';
 import type { HistoryEntryInput, TargetApp } from '../../history/historyEntry';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
@@ -23,7 +23,7 @@ function utterance(index: number, text: string): UtteranceEvent {
 
 function createDeps() {
 	const invoke = sinon.stub();
-	invoke.withArgs('continuous_start').resolves(7);
+	invoke.withArgs('continuous_start').resolves({ sessionId: 7, keytermsSent: 2 });
 	invoke.withArgs('continuous_stop').callsFake(async () => summary());
 	invoke.withArgs('continuous_cancel').callsFake(async () => summary({ reason: 'cancelled' }));
 	invoke.withArgs('continuous_hold_text').resolves(undefined);
@@ -122,6 +122,14 @@ suite('ContinuousSession (VERBA-65)', () => {
 			sinon.assert.calledOnce(invoke.withArgs('continuous_start'));
 			await s.toggle();
 		}
+	});
+
+	test('reports the keyterms the accepted stream carries, not those passed (VERBA-84)', async () => {
+		const { deps, invoke } = createDeps();
+		invoke.withArgs('continuous_start').resolves({ sessionId: 7, keytermsSent: 1 });
+		const onSent = sinon.stub();
+		await session({ ...deps, keyterms: () => ({ keyterms: ['a', 'b'], fallback: ['a'], onSent }) } as unknown as typeof deps).toggle();
+		sinon.assert.calledOnceWithExactly(onSent, 1);
 	});
 
 	test('start resolves the key first, then opens the stream with glossary and language', async () => {
@@ -313,13 +321,13 @@ suite('ContinuousSession (VERBA-65)', () => {
 
 	test('Esc during the start ends the session as soon as it runs', async () => {
 		const { deps, invoke } = createDeps();
-		let release!: (id: number) => void;
-		invoke.withArgs('continuous_start').returns(new Promise<number>((r) => { release = r; }));
+		let release!: (reply: StartReply) => void;
+		invoke.withArgs('continuous_start').returns(new Promise<StartReply>((r) => { release = r; }));
 		const s = session(deps);
 		const starting = s.toggle();
 		await tick();
 		await s.cancel();
-		release(7);
+		release({ sessionId: 7, keytermsSent: 2 });
 		await starting;
 		sinon.assert.calledWith(invoke, 'continuous_cancel');
 		assert.strictEqual(s.isActive(), false);

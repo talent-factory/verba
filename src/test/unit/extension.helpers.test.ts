@@ -6,7 +6,7 @@ import * as os from 'os';
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
 	mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary, parseExpansionsFile,
-	resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget,
+	resolveTranscriptionSetup, transcribeWithRetry, isSameInsertTarget, skippedExpansionsWarning,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
 import { TranscriptionSettingsError } from '../../transcriptionService';
@@ -269,8 +269,16 @@ suite('parseExpansionsFile', () => {
 		]);
 	});
 
-	test('throws on invalid JSON', () => {
-		assert.throws(() => parseExpansionsFile('broken'), /Unexpected token/);
+	test('invalid JSON: a warning that does not quote the file (VERBA-94)', () => {
+		const result = parseExpansionsFile('SECRET');
+		assert.deepStrictEqual(result.valid, []);
+		assert.match(result.warning ?? '', /invalid JSON/);
+		assert.ok(!result.warning!.includes('SECRET'));
+	});
+
+	test('the notice for skipped entries names count, source and the documented limits', () => {
+		const message = skippedExpansionsWarning(2, 'verba.expansions');
+		assert.match(message, /^2 expansion\(s\) in verba\.expansions .*at most 64 .*at most 500 /);
 	});
 });
 

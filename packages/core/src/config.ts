@@ -406,7 +406,7 @@ function resolveStringArray(v: unknown): string[] {
 function resolveExpansionArray(v: unknown): Expansion[] {
 	const { valid, skipped } = parseExpansions(v);
 	if (skipped > 0) {
-		console.warn(`[Verba] Ignored ${skipped} ${skipped === 1 ? 'expansion' : 'expansions'}: malformed, with an invalid character, or too long (abbreviation over ${MAX_ABBREVIATION_LENGTH} or expansion over ${MAX_EXPANSION_LENGTH} characters)`);
+		console.warn(`[Verba] Ignored ${skipped} ${skipped === 1 ? 'expansion' : 'expansions'}: blank or malformed, with an invalid character, or too long (abbreviation over ${MAX_ABBREVIATION_LENGTH} or expansion over ${MAX_EXPANSION_LENGTH} characters)`);
 	}
 	return valid;
 }

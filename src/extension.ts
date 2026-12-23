@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, MAX_ABBREVIATION_LENGTH, MAX_EXPANSION_LENGTH, Notifier, resolveTemplateOutputLanguage, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, truncateKeyterms, type GlossaryEntry } from '@verba/core';
 import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
 import { insertText, InsertionResult } from './insertText';
@@ -24,6 +24,7 @@ import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 	cleanupFile, mergeGeneratedTerms, resolveTranscriptionSetup, resolveWorkspaceGlossary,
 	isSameInsertTarget, transcribeWithRetry, mergeExpansions, parseExpansionsFile,
+	skippedExpansionsWarning,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -216,36 +217,35 @@ export function activate(context: vscode.ExtensionContext) {
 	applyGlossary();
 
 	function loadExpansions(): Expansion[] {
+		const warnSkipped = (skipped: number, source: string): void => {
+			if (skipped === 0) { return; }
+			const message = skippedExpansionsWarning(skipped, source);
+			console.warn(`[Verba] ${message}`);
+			vscode.window.showWarningMessage(`Verba: ${message}`);
+		};
+
 		const globalExpansions = resolvedVerbaConfig().expansions;
+		// The resolved config only holds the usable entries; count the others for the user.
+		warnSkipped(parseExpansions(vscode.workspace.getConfiguration('verba').get('expansions')).skipped, 'verba.expansions');
 
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		let workspaceExpansions: Expansion[] = [];
 		if (workspaceRoot) {
 			const expansionsPath = path.join(workspaceRoot, '.verba-expansions.json');
 			try {
-				const content = fs.readFileSync(expansionsPath, 'utf-8');
-				const { valid, skipped, warning } = parseExpansionsFile(content);
+				const { valid, skipped, warning } = parseExpansionsFile(fs.readFileSync(expansionsPath, 'utf-8'));
 				workspaceExpansions = valid;
 				if (warning) {
-					console.warn('[Verba] .verba-expansions.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-expansions.json must be a JSON array of {abbreviation, expansion} objects. Workspace expansions ignored.'
-					);
-				} else if (skipped > 0) {
-					console.warn(`[Verba] Skipped ${skipped} invalid entries in .verba-expansions.json`);
-					vscode.window.showWarningMessage(
-						`Verba: ${skipped} expansion(s) in .verba-expansions.json were skipped (each entry needs a non-empty "abbreviation" of at most ${MAX_ABBREVIATION_LENGTH} and "expansion" of at most ${MAX_EXPANSION_LENGTH} characters, without control or invisible characters).`
-					);
+					console.warn(`[Verba] ${warning}, ignoring`);
+					vscode.window.showWarningMessage(`Verba: ${warning}. Workspace expansions ignored.`);
 				}
+				warnSkipped(skipped, '.verba-expansions.json');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
-					// Only `detail`: a SyntaxError's own message quotes the file's content.
-					console.warn(`[Verba] Failed to read .verba-expansions.json: ${detail}`);
+					const detail = err instanceof Error ? err.message : String(err);
+					console.warn('[Verba] Failed to read .verba-expansions.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-expansions.json (${detail}). Workspace expansions will not be applied.`
 					);

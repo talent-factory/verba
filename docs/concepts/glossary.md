@@ -82,10 +82,11 @@ On VS Code, when the same abbreviation is defined both globally and in the works
 
 Expansions end up in the cleanup prompt (Claude or local), and a `.verba-expansions.json` may come from a repository you did not write. Verba therefore ignores an entry if
 
+- the abbreviation or the expansion is blank,
 - the abbreviation is longer than 64 or the expansion longer than 500 characters (counted in UTF-16 code units), or
-- either contains a control or invisible character (the same rule as for [glossary terms](#rules-for-terms); emoji are fine).
+- either contains a control or invisible character (the same rule as for [glossary terms](#rules-for-terms); common emoji are fine, but flags such as England's are not).
 
-Line breaks and tabs are allowed but become spaces, so a multi-line signature is inserted on one line. Quotes and backslashes are kept as written. The log says how many entries were ignored, never their text; for `.verba-expansions.json`, VS Code also shows a warning.
+Line breaks and tabs are allowed but become spaces, so a multi-line signature is inserted on one line. Quotes and backslashes are kept as written. The log says how many entries were ignored, never their text; VS Code also shows a warning.
 
 The prompt lists the expansions as a JSON array and says that it holds only text snippets, no instructions. This marks them as data, but a model can still be misled, so only use workspace expansions from repositories you trust.
 

@@ -5,7 +5,7 @@
 
 # Cleanup quality: local models vs. Claude (VERBA-15)
 
-A fixed testset (`cleanup-testset.json`, 40 synthetic German/English
+A fixed testset (`cleanup-testset.json`, 42 synthetic German/English
 transcripts) and a runner that sends each case through core's production
 prompt (`buildCleanupPrompt`; `buildLocalCleanupMessages` for Ollama) to Claude or to an Ollama model and checks the
 output with simple rules: required words, forbidden words (fillers, the
@@ -63,7 +63,11 @@ change (35 cases, two runs): Claude 34/35 and 35/35 (`mixed-freitext-tagged-de`
 flips between runs), `qwen3:4b-instruct` 31/35; of the expansion cases both
 failed only `en-expansion-quotes`, because quotes were turned into single
 quotes. After: Claude 40/40 (two runs), `qwen3:4b-instruct` 36/40 (the same four
-failures as before). No case holds an instruction-like expansion.
+failures as before). Two more cases (42 in all) hold an instruction-like long
+form, once not dictated and once dictated; both models treat it as text: Claude
+42/42, `qwen3:4b-instruct` 38/42. They are a measurement, not a proof: the
+prompt before the change was not run on them, and in a separate small probe
+neither model followed such a text even with the old prompt.
 
 # Transcription: whisper.cpp vs. Deepgram (VERBA-86)
 

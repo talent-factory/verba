@@ -9,6 +9,7 @@
  */
 
 import { SecretStore, AudioBytesReader, deleteApiKeyIfUnchanged } from './adapters';
+import { keytermTruncation } from './keytermTruncation';
 import { TranscriptionBackend, TranscriptionResult, validateTranscript } from './transcription';
 
 /** Keychain/secret-store key the Deepgram API key is persisted under. */
@@ -461,8 +462,9 @@ export class DeepgramProvider implements TranscriptionBackend {
 		const keyterms = glossary?.length ? truncateKeyterms(glossary, language) : [];
 
 		let response: any;
+		let keytermsSent: number;
 		try {
-			response = await this.requestWithKeytermFallback(client, audioBuffer, language, keyterms);
+			({ response, keytermsSent } = await this.requestWithKeytermFallback(client, audioBuffer, language, keyterms));
 		} catch (err: unknown) {
 			// A 403 refusing the model (the retry, or a fixed language) is not a bad key (VERBA-78).
 			if (err instanceof Error && ((err as any).status === 401 || (err as any).status === 403) && !isVersionRejection(err)) {
@@ -493,10 +495,12 @@ export class DeepgramProvider implements TranscriptionBackend {
 		const detectedLanguage = detectedLanguageOf(channel);
 		console.log(`[Verba] Deepgram raw response (${rawText.length} chars, lang=${detectedLanguage ?? 'unknown'}): ${rawText.substring(0, 200)}`);
 
+		const truncation = keytermTruncation(keytermsSent, glossary?.length ?? 0);
 		return {
 			text: validateTranscript(rawText),
 			detectedLanguage,
 			...(mixesLanguages(channel) ? { mixedLanguages: true as const } : {}),
+			...(truncation ? { keytermTruncation: truncation } : {}),
 		};
 	}
 
@@ -522,28 +526,32 @@ export class DeepgramProvider implements TranscriptionBackend {
 	 * of uploading the audio twice. Each attempt may also take the version
 	 * retry (VERBA-78), but that one happens once per provider, so a
 	 * transcription makes at most three requests. Only the last request's
-	 * response is returned, so the cost is counted at most once.
+	 * response is returned, so the cost is counted at most once, together with
+	 * the number of keyterms that request carried (VERBA-84).
 	 */
 	private async requestWithKeytermFallback(
 		client: any,
 		audio: Uint8Array,
 		language: string,
 		keyterms: string[]
-	): Promise<any> {
+	): Promise<{ response: any; keytermsSent: number }> {
 		const signature = [language, ...keyterms].join('\n');
 		const knownToFail = keyterms.length > 0 && this._rejectedKeyterms === signature;
-		const send = (terms: string[]) => this.requestWithVersionFallback(client, audio, this.options(language, terms));
+		const send = async (terms: string[]) => ({
+			response: await this.requestWithVersionFallback(client, audio, this.options(language, terms)),
+			keytermsSent: terms.length,
+		});
 		if (keyterms.length === 0 || knownToFail) {
 			return send(knownToFail ? fallbackKeyterms(keyterms) : keyterms);
 		}
 
 		let rejection: unknown;
 		try {
-			const response = await send(keyterms);
-			if (!isKeytermLimitError(response?.error)) {
-				return response;
+			const sent = await send(keyterms);
+			if (!isKeytermLimitError(sent.response?.error)) {
+				return sent;
 			}
-			rejection = response.error;
+			rejection = sent.response.error;
 		} catch (err: unknown) {
 			if (!isKeytermLimitError(err)) {
 				throw err;

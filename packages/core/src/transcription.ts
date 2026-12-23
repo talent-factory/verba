@@ -1,3 +1,4 @@
+import type { KeytermTruncation } from './keytermTruncation';
 import type { PipelineContext } from './pipeline';
 
 /**
@@ -16,6 +17,8 @@ export interface TranscriptionResult {
 	detectedLanguage?: string;
 	/** Set when the recording mixes languages; see {@link cleanupLanguageContext}. */
 	mixedLanguages?: true;
+	/** Set when Deepgram did not get every term of the `glossary` argument as a keyterm (VERBA-84). */
+	keytermTruncation?: KeytermTruncation;
 }
 
 /**

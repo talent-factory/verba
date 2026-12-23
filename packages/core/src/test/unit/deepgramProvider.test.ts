@@ -781,6 +781,38 @@ suite('DeepgramProvider.transcribe', () => {
 		assert.deepStrictEqual(transcribeFile.thirdCall.args[1].keyterm, short);
 	});
 
+	test('the result names how many terms were sent, only when some were cut (VERBA-84)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.resolves(okResponse('hallo', 'de'));
+		const long = Array.from({ length: 200 }, (_, i) => `term${i}`);
+
+		const { value } = await quietly(async () => [
+			await provider.transcribe('audio.wav', long),
+			await provider.transcribe('audio.wav', ['Verba']),
+			await provider.transcribe('audio.wav'),
+		]);
+
+		assert.deepStrictEqual(value[0].keytermTruncation, { sent: truncateKeyterms(long, 'de').length, total: 200 });
+		assert.ok(!('keytermTruncation' in value[1]));
+		assert.ok(!('keytermTruncation' in value[2]));
+	});
+
+	test('after a rejection the result counts the fallback list, also when it is sent at once (VERBA-84)', async () => {
+		const { provider, transcribeFile } = makeProvider();
+		provider.setLanguage('de');
+		transcribeFile.onFirstCall().resolves({ result: null, error: apiError(400, KEYTERM_LIMIT) });
+		transcribeFile.resolves(okResponse('hallo', 'de'));
+
+		const { value } = await quietly(async () => [
+			await provider.transcribe('audio.wav', glossary),
+			await provider.transcribe('audio.wav', glossary),
+		]);
+
+		const expected = { sent: fallbackKeyterms(truncateKeyterms(glossary, 'de')).length, total: glossary.length };
+		assert.deepStrictEqual(value.map((v) => v.keytermTruncation), [expected, expected]);
+	});
+
 	test('a rejected fallback list is reported, without a third request (VERBA-82)', async () => {
 		const { provider, transcribeFile } = makeProvider();
 		provider.setLanguage('de');

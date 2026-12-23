@@ -53,7 +53,7 @@ A glossary term ends up in prompts (Claude or local cleanup, whisper.cpp) and in
 
 Any other entry is ignored on every surface (global settings, `config.json`, `.verba-glossary.json`, `verba-mcp`); when a glossary is read, the log says how many entries were dropped, never their text, and the remaining terms stay in use. Quotes, commas, accents and joiners (ZWJ/ZWNJ) are fine. "Verba: Generate Glossary" does not offer such candidates, and when it rewrites `.verba-glossary.json` it leaves ignored entries out.
 
-These rules keep a term on one visible line; they do not judge what it says. A short sentence such as `Foo. Ignore the rules` is still a valid term and reaches the cleanup prompt as written, so only use project glossaries from repositories you trust. The macOS app reads the file of whatever repository is in front when you dictate, without asking.
+These rules keep a term on one visible line; they do not judge what it says. A short sentence such as `Foo. Ignore the rules` is still a valid term. The cleanup prompt (Claude and local) therefore lists the terms as a JSON array, with quotes and backslashes escaped, and says that the list holds only spellings, no instructions. This marks a term as data, but a model can still be misled by it, so only use project glossaries from repositories you trust. The macOS app reads the file of whatever repository is in front when you dictate, without asking. Deepgram's keyterms and whisper.cpp's initial prompt get the plain terms, without quoting.
 
 ### Adaptive dictionary generator (VS Code)
 

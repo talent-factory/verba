@@ -16,7 +16,7 @@ import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConf
 import { resolveContextHintsEnabled } from '../contextHints';
 import { resolveLivePreview } from '../visualization/livePreview';
 import { resolveAutoSelectTemplate } from '../templateSelection';
-import { resolveSelectionContext } from '../selectionContext';
+import { resolveSelectionContext, resolveSelectionCopyFallback } from '../selectionContext';
 
 // ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
 // MCP server, VERBA-14); re-exported so existing imports keep working.
@@ -31,6 +31,8 @@ export type MacConfig = ResolvedConfig & {
 	contextHints: boolean;
 	/** `cleanup.selectionContext` (VERBA-89): the text selected at the start goes to the cleanup. */
 	selectionContext: boolean;
+	/** `cleanup.selectionCopyFallback` (VERBA-98): read it by ⌘C where the app does not report it. */
+	selectionCopyFallback: boolean;
 	/** `continuous.livePreview` (VERBA-71): interim text of a continuous dictation in the HUD. */
 	livePreview: boolean;
 	/** `autoSelectTemplate` (VERBA-88): choose the template by target app / file type. */
@@ -98,6 +100,7 @@ export async function loadConfig(
 	return {
 		...resolved, history, contextHints,
 		selectionContext: !malformed && resolveSelectionContext(obj),
+		selectionCopyFallback: !malformed && resolveSelectionCopyFallback(obj),
 		livePreview: resolveLivePreview(provider, obj, malformed),
 		autoSelectTemplate: resolveAutoSelectTemplate(obj, malformed),
 	};

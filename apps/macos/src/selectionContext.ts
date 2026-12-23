@@ -7,13 +7,18 @@ import { t } from './i18n';
  * dictation starts (`selection.rs`) goes to the cleanup as `<selection>`, and
  * ⌘V then replaces it with the result. It never reaches the transcription,
  * the history or a log.
+ *
+ * Many apps do not report their selection. With `cleanup.selectionCopyFallback`
+ * it is then copied by ⌘C once the recording has stopped (VERBA-98,
+ * `selection_copy.rs`).
  */
 
 /** Outcome of reading the selection; mirrors `Selection` in `selection.rs`, plus `off` (not opted in). */
 export type SelectionCapture =
 	/** `pid`: the app the text is from. */
 	| { kind: 'text'; text: string; pid: number }
-	| { kind: 'none' | 'too-long' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
+	/** `whole-line`, `clipboard-in-use` and `not-copied`: only by ⌘C, see {@link SelectionPort.copy}. */
+	| { kind: 'none' | 'too-long' | 'whole-line' | 'clipboard-in-use' | 'not-copied' | 'withheld' | 'unreadable' | 'terminal' | 'no-permission' | 'off' };
 
 /** For a read that failed or stalled: text may be marked all the same. */
 export const UNREADABLE_SELECTION: SelectionCapture = { kind: 'unreadable' };
@@ -27,22 +32,49 @@ export function resolveSelectionContext(config: Record<string, unknown>): boolea
 	return resolveOptIn(config, 'cleanup', 'selectionContext', 'selected text as context');
 }
 
+/**
+ * `cleanup.selectionCopyFallback` (macOS only, VERBA-98). An opt-in of its own:
+ * clipboard managers and other devices see the copied text. Without
+ * `selectionContext` it does nothing.
+ */
+export function resolveSelectionCopyFallback(config: Record<string, unknown>): boolean {
+	return resolveOptIn(config, 'cleanup', 'selectionCopyFallback', 'copying the selected text');
+}
+
 /** Whether a template works on the selection (as VS Code decides it): its prompt names `<selection>`. */
 export function needsSelection(template: Pick<Template, 'prompt'>): boolean {
 	return template.prompt.includes('<selection>');
 }
 
-/** The controller's `selection` port, for the app in front or the one with `pid`: reads nothing unless `cleanup.selectionContext` is on. */
+/** The controller's `selection` port; reads nothing unless `cleanup.selectionContext` is on. */
+export interface SelectionPort {
+	/** What the app in front, or the one with `pid`, reports as selected. */
+	capture(pid?: number): Promise<SelectionCapture>;
+	/** Whether the active template works on the selection. */
+	required(): boolean;
+	/** Whether {@link copy} should run after `capture` gave `selection`. */
+	needsCopy(selection: SelectionCapture): boolean;
+	/** The selection of the start target by ⌘C; the clipboard is put back. */
+	copy(targetId: number): Promise<SelectionCapture>;
+}
+
 export function createSelectionPort(
 	invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-	config: () => Pick<ResolvedConfig, 'terminalApps' | 'activeTemplate'> & { selectionContext: boolean },
-): { capture(pid?: number): Promise<SelectionCapture>; required(): boolean } {
+	config: () => Pick<ResolvedConfig, 'terminalApps' | 'activeTemplate'> & { selectionContext: boolean; selectionCopyFallback: boolean },
+): SelectionPort {
+	const required = (): boolean => needsSelection(config().activeTemplate);
 	return {
 		capture: async (pid) => {
 			const { selectionContext, terminalApps } = config();
 			return selectionContext ? invoke<SelectionCapture>('selected_text', { terminalApps, ...(pid !== undefined && { pid }) }) : { kind: 'off' };
 		},
-		required: () => needsSelection(config().activeTemplate),
+		required,
+		// An empty selection counts too: some apps report one whatever is marked.
+		needsCopy: ({ kind }) => {
+			const { selectionContext, selectionCopyFallback } = config();
+			return selectionContext && selectionCopyFallback && required() && (kind === 'none' || kind === 'unreadable');
+		},
+		copy: (targetId) => invoke<SelectionCapture>('copy_selected_text', { terminalApps: config().terminalApps, targetId }),
 	};
 }
 
@@ -64,7 +96,7 @@ export interface SelectionMeta {
  */
 function protects(selection: SelectionCapture, needed: boolean): boolean {
 	if (selection.kind === 'no-permission') { return false; }
-	return needed || ['text', 'too-long', 'withheld', 'unreadable'].includes(selection.kind);
+	return needed || ['text', 'too-long', 'whole-line', 'clipboard-in-use', 'not-copied', 'withheld', 'unreadable'].includes(selection.kind);
 }
 
 /**
@@ -105,6 +137,9 @@ export function applySelectionRules(template: Pick<Template, 'name' | 'prompt'>,
 		unreadable: 'error.selectionNone',
 		terminal: 'error.selectionNone',
 		'too-long': 'error.selectionTooLong',
+		'whole-line': 'error.selectionWholeLine',
+		'clipboard-in-use': 'error.selectionClipboardInUse',
+		'not-copied': 'error.selectionNotCopied',
 		withheld: 'error.selectionWithheld',
 		'no-permission': 'error.selectionNoPermission',
 		off: 'error.selectionOff',

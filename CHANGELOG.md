@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.8.0](https://github.com/talent-factory/verba/compare/verba-v0.7.1...verba-v0.8.0) (2026-12-24)
+
+
+### Added
+
+* Start-target dictation, offline transcription on Linux and Windows, MCP server ([#127](https://github.com/talent-factory/verba/issues/127)) ([6db7c17](https://github.com/talent-factory/verba/commit/6db7c176f1af5cfe8dc181fa15ec412221c437ab))
+
 ## [Unreleased]
 
 ### Added

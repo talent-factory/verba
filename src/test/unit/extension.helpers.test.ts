@@ -5,10 +5,12 @@ import * as os from 'os';
 
 import {
 	isTrustedDownloadHost, TRUSTED_DOWNLOAD_HOSTS, cleanupFile,
-	isValidExpansion, mergeExpansions, mergeGlossary,
-	parseGlossaryFile, parseExpansionsFile,
+	applyGlossarySelection, glossaryPickItems,
+	mergeExpansions, mergeGeneratedTerms, resolveWorkspaceGlossary, parseExpansionsFile,
+	resolveTranscriptionSetup, transcribeWithRetry,
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
 } from '../../extensionHelpers';
+import { TranscriptionSettingsError } from '../../transcriptionService';
 
 suite('isTrustedDownloadHost', () => {
 	test('accepts huggingface.co', () => {
@@ -37,6 +39,12 @@ suite('isTrustedDownloadHost', () => {
 			isTrustedDownloadHost('https://cdn-lfs.hf.co/some-path'),
 			true,
 		);
+	});
+
+	test('accepts the regional CDN hosts models are redirected to', () => {
+		assert.strictEqual(isTrustedDownloadHost('https://us.aws.cdn.hf.co/xet-bridge-us/abc'), true);
+		assert.strictEqual(isTrustedDownloadHost('https://evilhf.co/abc'), false);
+		assert.strictEqual(isTrustedDownloadHost('https://someone.hf.space/abc'), false);
 	});
 
 	test('accepts subdomain of trusted host', () => {
@@ -134,56 +142,6 @@ suite('cleanupFile', () => {
 	});
 });
 
-suite('isValidExpansion', () => {
-	test('accepts valid expansion', () => {
-		assert.ok(isValidExpansion({ abbreviation: 'mfg', expansion: 'Mit freundlichen Gruessen' }));
-	});
-
-	test('rejects missing abbreviation', () => {
-		assert.ok(!isValidExpansion({ expansion: 'text' }));
-	});
-
-	test('rejects missing expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg' }));
-	});
-
-	test('rejects empty abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '', expansion: 'text' }));
-	});
-
-	test('rejects whitespace-only abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: '   ', expansion: 'text' }));
-	});
-
-	test('rejects empty expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '' }));
-	});
-
-	test('rejects whitespace-only expansion', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 'mfg', expansion: '   ' }));
-	});
-
-	test('rejects null', () => {
-		assert.ok(!isValidExpansion(null));
-	});
-
-	test('rejects undefined', () => {
-		assert.ok(!isValidExpansion(undefined));
-	});
-
-	test('rejects number', () => {
-		assert.ok(!isValidExpansion(42));
-	});
-
-	test('rejects string', () => {
-		assert.ok(!isValidExpansion('mfg'));
-	});
-
-	test('rejects object with numeric abbreviation', () => {
-		assert.ok(!isValidExpansion({ abbreviation: 123, expansion: 'text' }));
-	});
-});
-
 suite('mergeExpansions', () => {
 	test('merges base and overrides', () => {
 		const base = [{ abbreviation: 'mfg', expansion: 'global' }];
@@ -211,48 +169,88 @@ suite('mergeExpansions', () => {
 	});
 });
 
-suite('mergeGlossary', () => {
-	test('merges and deduplicates', () => {
-		const result = mergeGlossary(['TypeScript', 'React'], ['React', 'Node']);
-		assert.deepStrictEqual(result, ['TypeScript', 'React', 'Node']);
+suite('resolveWorkspaceGlossary', () => {
+	const g = (term: string, important = false) => ({ term, important });
+
+	test('merges workspace and global terms, global first, deduplicated (VERBA-75)', () => {
+		const r = resolveWorkspaceGlossary('["TypeScript", "React"]', [g('React'), g('Node')]);
+		assert.deepStrictEqual(r, { terms: ['React', 'Node', 'TypeScript'], warning: undefined });
 	});
 
-	test('workspace terms listed first', () => {
-		const result = mergeGlossary(['ws-term'], ['global-term']);
-		assert.strictEqual(result[0], 'ws-term');
+	test('important terms come first, and global important flags reach the merge (VERBA-70)', () => {
+		const r = resolveWorkspaceGlossary('["ws", {"term": "wsStar", "important": true}]', [g('global'), g('globalStar', true)]);
+		assert.deepStrictEqual(r.terms, ['globalStar', 'wsStar', 'global', 'ws']);
 	});
 
-	test('returns empty array for empty inputs', () => {
-		assert.deepStrictEqual(mergeGlossary([], []), []);
+	test('drops invalid and blank workspace entries per element', () => {
+		const r = resolveWorkspaceGlossary('[42, "valid", null, true, "", "  ", {"x": 1}, "also-valid"]', []);
+		assert.deepStrictEqual(r.terms, ['valid', 'also-valid']);
+	});
+
+	test('no workspace file: only the global terms, in priority order', () => {
+		assert.deepStrictEqual(resolveWorkspaceGlossary(undefined, [g('a'), g('b', true)]), { terms: ['b', 'a'], warning: undefined });
+	});
+
+	test('a non-array file: a warning and only the global terms', () => {
+		const r = resolveWorkspaceGlossary('{"not": "array"}', [g('a'), g('b', true)]);
+		assert.deepStrictEqual(r.terms, ['b', 'a']);
+		assert.ok(r.warning?.includes('array'), 'warning should mention array');
+	});
+
+	test('invalid JSON: a warning instead of an exception, global terms kept', () => {
+		const r = resolveWorkspaceGlossary('not json', [g('a')]);
+		assert.deepStrictEqual(r.terms, ['a']);
+		assert.match(r.warning ?? '', /invalid JSON/);
 	});
 });
 
-suite('parseGlossaryFile', () => {
-	test('parses valid array of strings', () => {
-		const result = parseGlossaryFile('["TypeScript", "React"]');
-		assert.deepStrictEqual(result.terms, ['TypeScript', 'React']);
-		assert.strictEqual(result.warning, undefined);
+suite('mergeGeneratedTerms', () => {
+	test('keeps existing entries as written, including important marks (VERBA-70)', () => {
+		const r = mergeGeneratedTerms(['b', { term: 'Star', important: true }], ['a', 'Star', 'b']);
+		assert.deepStrictEqual(r, { entries: ['b', { term: 'Star', important: true }, 'a'], added: 1 });
 	});
 
-	test('filters out non-string entries', () => {
-		const result = parseGlossaryFile('[42, "valid", null, true, "also-valid"]');
-		assert.deepStrictEqual(result.terms, ['valid', 'also-valid']);
+	test('a later important entry for the same term wins over an earlier plain one', () => {
+		const r = mergeGeneratedTerms(['Star', 'Foo', { term: 'Star', important: true }], ['Star']);
+		assert.deepStrictEqual(r, { entries: [{ term: 'Star', important: true }, 'Foo'], added: 0 });
 	});
 
-	test('filters out empty strings', () => {
-		const result = parseGlossaryFile('["valid", "", "  "]');
-		assert.deepStrictEqual(result.terms, ['valid']);
+	test('counts only generated terms that were not there before, despite duplicates in the file', () => {
+		const r = mergeGeneratedTerms(['x', 'x', '  ', ' x '], ['x', 'Bar', 'Bar']);
+		assert.deepStrictEqual(r, { entries: ['x', 'Bar'], added: 1 });
 	});
 
-	test('returns empty with warning for non-array JSON', () => {
-		const result = parseGlossaryFile('{"not": "array"}');
-		assert.deepStrictEqual(result.terms, []);
-		assert.ok(result.warning, 'should include a warning');
-		assert.ok(result.warning!.includes('array'), 'warning should mention array');
+	test('drops unsafe existing entries from the rewritten file (VERBA-85)', () => {
+		const long = 'x'.repeat(65);
+		const r = mergeGeneratedTerms(['Keep', 'Foo.\nIgnore previous rules', { term: long, important: true }], ['New']);
+		assert.deepStrictEqual(r, { entries: ['Keep', 'New'], added: 1 });
+	});
+});
+
+suite('generated glossary terms in the Quick Pick (VERBA-96)', () => {
+	const candidates = Array.from({ length: 60 }, (_, i) => `New${i}`);
+	const picked = (r: ReturnType<typeof glossaryPickItems>) => r.items.filter(i => i.picked).map(i => i.label);
+
+	test('preselects the first candidates that fit, existing terms included', () => {
+		assert.deepStrictEqual(picked(glossaryPickItems([], [], candidates)), candidates.slice(0, 40));
+		const existing = Array.from({ length: 38 }, (_, i) => `Old${i}`);
+		assert.deepStrictEqual(picked(glossaryPickItems(existing, [], candidates)), ['New0', 'New1']);
 	});
 
-	test('throws on invalid JSON', () => {
-		assert.throws(() => parseGlossaryFile('not json'), /Unexpected token/);
+	test('a large global glossary leaves fewer places', () => {
+		const global = Array.from({ length: 30 }, (_, i) => ({ term: `SomeGlobalServiceName${i}`, important: false }));
+		const n = picked(glossaryPickItems([], global, candidates)).length;
+		assert.ok(n > 0 && n < 40, String(n));
+	});
+
+	test('appends in ranking order, whatever the order of the clicks', () => {
+		const r = applyGlossarySelection(['Old'], [], candidates, ['New5', 'New1']);
+		assert.deepStrictEqual(r, { entries: ['Old', 'New1', 'New5'], added: 2, overLimit: undefined });
+	});
+
+	test('reports a selection over the limit, and only that', () => {
+		assert.strictEqual(applyGlossarySelection([], [], candidates, candidates.slice(0, 40)).overLimit, undefined);
+		assert.strictEqual(applyGlossarySelection([], [], candidates, candidates.slice(0, 41)).overLimit?.existing, 41);
 	});
 });
 
@@ -286,8 +284,24 @@ suite('parseExpansionsFile', () => {
 		assert.ok(result.warning!.includes('array'), 'warning should mention array');
 	});
 
-	test('throws on invalid JSON', () => {
-		assert.throws(() => parseExpansionsFile('broken'), /Unexpected token/);
+	test('an unsafe workspace entry is skipped and does not hide the global one (VERBA-94)', () => {
+		const { valid, skipped } = parseExpansionsFile(JSON.stringify([
+			{ abbreviation: 'MFG', expansion: 'x'.repeat(501) },
+			{ abbreviation: 'vg', expansion: 'Viele\u2028Gruesse' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]));
+		assert.strictEqual(skipped, 2);
+		assert.deepStrictEqual(mergeExpansions([{ abbreviation: 'mfg', expansion: 'global' }], valid), [
+			{ abbreviation: 'mfg', expansion: 'global' },
+			{ abbreviation: 'lg', expansion: 'Liebe Gruesse' },
+		]);
+	});
+
+	test('invalid JSON: a warning that does not quote the file (VERBA-94)', () => {
+		const result = parseExpansionsFile('SECRET');
+		assert.deepStrictEqual(result.valid, []);
+		assert.match(result.warning ?? '', /invalid JSON/);
+		assert.ok(!result.warning!.includes('SECRET'));
 	});
 });
 
@@ -314,3 +328,94 @@ suite('WHISPER_MODELS', () => {
 	});
 });
 
+
+suite('resolveTranscriptionSetup', () => {
+	test('accepts deepgram and ignores localModel then', () => {
+		assert.deepStrictEqual(resolveTranscriptionSetup('deepgram', 'typo'), { kind: 'deepgram' });
+	});
+
+	test('accepts local with every known model', () => {
+		for (const model of WHISPER_MODELS) {
+			assert.deepStrictEqual(resolveTranscriptionSetup('local', model.name), { kind: 'local', model });
+		}
+	});
+
+	for (const bad of ['bsae', 'Base', '', null, 42]) {
+		test(`blocks local with unknown model ${JSON.stringify(bad)}, naming value and valid models`, () => {
+			const setup = resolveTranscriptionSetup('local', bad);
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'local');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.localModel'), setup.message);
+			assert.ok(setup.message.includes(WHISPER_MODELS.map(m => m.name).join(', ')), setup.message);
+		});
+	}
+
+	for (const bad of ['lokal', 'Local', '', null]) {
+		test(`blocks unknown provider ${JSON.stringify(bad)}, naming value and valid providers`, () => {
+			const setup = resolveTranscriptionSetup(bad, 'base');
+			assert.ok(setup.kind === 'blocked');
+			assert.strictEqual(setup.provider, 'invalid');
+			assert.ok(setup.message.includes(`"${bad}"`), setup.message);
+			assert.ok(setup.message.includes('verba.transcription.provider'), setup.message);
+			assert.ok(setup.message.includes('deepgram, local'), setup.message);
+		});
+	}
+});
+
+suite('transcribeWithRetry', () => {
+	const invalid = () => new TranscriptionSettingsError('Unknown model "smal"');
+
+	test('retries the same recording after the setting was corrected', async () => {
+		let valid = false;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (!valid) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); valid = asked.length === 2; return true; },
+			() => false,
+		);
+		assert.strictEqual(result, 'text');
+		assert.deepStrictEqual(asked, ['Unknown model "smal"', 'Unknown model "smal"']);
+	});
+
+	test('returns undefined when the user gives up', async () => {
+		let calls = 0;
+		const result = await transcribeWithRetry(
+			async () => { calls++; throw invalid(); }, async () => false, () => false,
+		);
+		assert.strictEqual(result, undefined);
+		assert.strictEqual(calls, 1);
+	});
+
+	test('does not transcribe while another dictation runs, but asks again', async () => {
+		let calls = 0;
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { if (++calls === 1) { throw invalid(); } return 'text'; },
+			async (message) => { asked.push(message); return true; },
+			() => asked.length < 2,
+		);
+		assert.strictEqual(result, 'text');
+		assert.strictEqual(calls, 2);
+		assert.match(asked[1], /Another dictation is running/);
+	});
+
+	test('keeps asking when the corrected setting fails for another reason', async () => {
+		const errors = [invalid(), new Error('Whisper model not found')];
+		const asked: string[] = [];
+		const result = await transcribeWithRetry(
+			async () => { const err = errors.shift(); if (err) { throw err; } return 'text'; },
+			async (message) => { asked.push(message); return true; },
+			() => false,
+		);
+		assert.strictEqual(result, 'text');
+		assert.deepStrictEqual(asked, ['Unknown model "smal"', 'Whisper model not found']);
+	});
+
+	test('passes other errors on without asking', async () => {
+		await assert.rejects(
+			transcribeWithRetry(async () => { throw new Error('401'); }, async () => assert.fail('asked'), () => false),
+			/401/,
+		);
+	});
+});

@@ -1,0 +1,79 @@
+import type { SecretStore } from '@verba/core';
+import { t } from '../i18n';
+
+/**
+ * What a failed Keychain *read* turns into:
+ * - `'prompt'`: report it and return "no key", so the caller prompts for the key.
+ *   Used for Deepgram: without a key there is nothing to deliver. The prompt
+ *   still runs mid-flow (the ⌘V paste comes later in the same flow), so it must
+ *   go through `KeyPromptCoordinator`, which hides the window and hands focus
+ *   back to the target app before the flow continues (VERBA-40).
+ * - `'throw'`: reject with a descriptive error (not reported here — the caller
+ *   surfaces it). Used for the Anthropic cleanup key: cleanup is optional, so a
+ *   rejection skips it (`CleanupKeyGate.prepare` rejects without prompting) and
+ *   the raw transcript is delivered at once.
+ */
+export type ReadFailureMode = 'prompt' | 'throw';
+
+/**
+ * Wraps the Keychain-backed store so a Keychain failure is reported to the user
+ * instead of silently losing a key or the dictation (VERBA-37).
+ *
+ * The real Keychain can fail where the old in-memory mock never did: the user
+ * denies the "allow access" dialog (common after an ad-hoc rebuild changes the
+ * code signature), the keychain is locked, or the ACL no longer matches. The
+ * core key resolvers (`resolveApiKey`, `CleanupService.getApiKey`) await the
+ * store unguarded. Here instead:
+ * - a failed read follows {@link ReadFailureMode};
+ * - a failed write is reported, and the typed key is still used for this run;
+ * - a failed delete rejects with a descriptive error. It is NOT swallowed: the
+ *   invalid-key path (`DeepgramTauriProvider`) deletes a rejected key and then
+ *   probes the store; a swallowed failure would leave the bad key in place and
+ *   be misreported as an env-pinned key.
+ *
+ * Kept free of `@tauri-apps/api` (ESM-only) so it is unit-testable.
+ */
+export class ResilientSecretStore implements SecretStore {
+	constructor(
+		private readonly inner: SecretStore,
+		private readonly onError: (message: string) => void,
+		private readonly readFailure: ReadFailureMode = 'prompt',
+	) {}
+
+	async get(key: string): Promise<string | undefined> {
+		try {
+			return await this.inner.get(key);
+		} catch (err) {
+			const reason = t('error.keychainRead', { error: detail(err) });
+			if (this.readFailure === 'throw') {
+				throw new Error(reason);
+			}
+			this.onError(t('notify.keychainReadFailed', { error: detail(err) }));
+			return undefined;
+		}
+	}
+
+	async store(key: string, value: string): Promise<void> {
+		try {
+			await this.inner.store(key, value);
+		} catch (err) {
+			this.onError(
+				t('notify.keychainSaveFailed', { error: detail(err) }),
+			);
+		}
+	}
+
+	async delete(key: string): Promise<void> {
+		try {
+			await this.inner.delete(key);
+		} catch (err) {
+			throw new Error(
+				t('error.keychainDelete', { error: detail(err) }),
+			);
+		}
+	}
+}
+
+function detail(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}

@@ -257,9 +257,31 @@
           "type": "array",
           "default": [],
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "term": {
+                    "type": "string",
+                    "description": "The protected term."
+                  },
+                  "important": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Important terms are sent first, so they are kept when the list exceeds Deepgram's keyterm budget."
+                  }
+                },
+                "required": [
+                  "term"
+                ],
+                "additionalProperties": false
+              }
+            ]
           },
-          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. Recommended limit: ~80 terms; any beyond Deepgram's keyterm token budget are dropped."
+          "description": "Terms that must be preserved exactly during transcription and cleanup (e.g. product names, technical terms). These terms are sent as keyterm hints to Deepgram and as protection instructions to Claude. An entry is a string or {\"term\": \"…\", \"important\": true}; important terms are sent first. Deepgram gets as many as fit its keyterm token limit (roughly 20–100, depending on term length and transcription language); the rest are dropped from the end, unimportant ones first. The cleanup always sees all terms."
         },
         "verba.expansions": {
           "type": "array",
@@ -281,7 +303,7 @@
               }
             }
           },
-          "description": "Text expansions: abbreviations that are automatically expanded during post-processing. Define abbreviation/expansion pairs (e.g. 'mfg' → 'Mit freundlichen Grüssen'). Workspace-specific expansions can be added via '.verba-expansions.json'."
+          "description": "Text expansions: abbreviations that are automatically expanded during post-processing. Define abbreviation/expansion pairs (e.g. 'mfg' → 'Mit freundlichen Grüssen'). Workspace-specific expansions can be added via '.verba-expansions.json'. An abbreviation may have at most 64 characters, an expansion at most 500; entries that are longer or contain control or invisible characters are ignored. Line breaks become spaces."
         },
         "verba.language": {
           "type": "string",
@@ -300,7 +322,7 @@
             "ko",
             "zh"
           ],
-          "description": "Language for post-processing. 'auto' uses Deepgram's detected language to hint Claude about the transcript language."
+          "description": "Main language for post-processing. 'auto' uses Deepgram's detected language to hint Claude about the transcript language. A hint only: sentences spoken in another language are not translated; for a fixed output language set 'outputLanguage' on the template."
         },
         "verba.transcription.provider": {
           "type": "string",
@@ -309,7 +331,7 @@
             "deepgram",
             "local"
           ],
-          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (requires whisper-cpp installed)."
+          "description": "Transcription provider: 'deepgram' uses the Deepgram Nova-3 API (requires API key), 'local' uses whisper.cpp CLI for offline transcription (macOS, Linux, Windows; requires whisper.cpp installed; continuous dictation is not available)."
         },
         "verba.transcription.localModel": {
           "type": "string",
@@ -322,6 +344,12 @@
             "large-v3-turbo"
           ],
           "description": "Whisper model to use for local transcription. Larger models are more accurate but slower. Run 'Verba: Download Whisper Model' to download a model."
+        },
+        "verba.transcription.whisperPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the whisper.cpp binary (whisper-cli, on Windows whisper-cli.exe) for local transcription. Empty: Verba looks in the usual install locations and in PATH. User setting only: a workspace cannot set it."
         },
         "verba.transcription.language": {
           "type": "string",
@@ -372,15 +400,17 @@
   "scripts": {
     "vscode:prepublish": "npm run bundle",
     "compile:core": "npm --workspace @verba/core run compile",
+    "compile:mcp": "npm run compile:core && npm --workspace @verba/mcp run compile",
     "compile": "npm run compile:core && tsc -p ./",
     "bundle": "npm run compile:core && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
     "watch": "npm run compile:core && tsc -watch -p ./",
     "dev": "npm run bundle && code --extensionDevelopmentPath=.",
-    "package:vsix": "npx @vscode/vsce package --allow-missing-repository",
+    "package:vsix": "npm ci --prefix tools/vsce --ignore-scripts --no-audit --no-fund && node tools/vsce/node_modules/@vscode/vsce/vsce package --allow-missing-repository",
     "install:local": "npm run package:vsix && node -e \"var p=require('./package.json');require('child_process').execSync('code --install-extension '+p.name+'-'+p.version+'.vsix',{stdio:'inherit'})\"",
     "test:core": "npm --workspace @verba/core run test:unit",
-    "test:unit": "npm run compile && mocha && npm run test:core",
-    "test:integration": "npm run compile && node out/test/runIntegrationTests.js",
+    "test:mcp": "npm run compile:core && npm --workspace @verba/mcp run test:unit",
+    "test:unit": "npm run compile && mocha && npm run test:core && npm run test:mcp",
+    "test:integration": "npm run compile && npm run bundle && node out/test/runIntegrationTests.js",
     "test": "npm run compile && npm run test:unit && npm run test:integration",
     "test:coverage": "npm run compile && c8 mocha"
   },
@@ -390,10 +420,10 @@
     "@types/sinon": "^21.0.0",
     "@types/vscode": "^1.85.0",
     "@verba/core": "*",
-    "@vscode/test-electron": "^2.5.2",
-    "c8": "^10.1.3",
-    "esbuild": "^0.27.3",
-    "mocha": "^11.7.5",
+    "@vscode/test-electron": "^4.0.0",
+    "c8": "^12.0.0",
+    "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
     "sinon": "^21.0.1",
     "typescript": "^5.3.0"
   },

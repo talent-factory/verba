@@ -1,13 +1,14 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as https from 'https';
 import { FfmpegRecorder } from './recorder';
 import { StatusBarManager } from './statusBarManager';
-import { PipelineContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage } from '@verba/core';
+import { PipelineContext, cleanupLanguageContext, CleanupService, Expansion, Notifier, resolveTemplateOutputLanguage, parseExpansions, parseGlossaryEntries, skippedExpansionsWarning, truncateKeyterms, generateGlossaryCandidates, type GlossaryEntry } from '@verba/core';
+import { downloadModelFile } from './modelDownload';
 import { TranscriptionService, TranscriptionProvider, TranscriptionResult } from './transcriptionService';
-import { insertText, InsertionResult } from './insertText';
-import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor, PreEditSelection } from './undoManager';
+import { insertText } from './insertText';
+import { WaitingTargets, undeliveredText, type VerbaTarget } from './dictationTargetHost';
+import { recordDictation, clearLastDictation, computeInsertedRanges, executeUndo, UndoEditor } from './undoManager';
 import { selectTemplate, chooseAutoTemplate, Template } from './templatePicker';
 import { ContextProvider } from './contextProvider';
 import { EmbeddingService } from './embeddingService';
@@ -18,11 +19,12 @@ import { CostOverviewPanel } from './costOverviewPanel';
 import { HistoryManager, HistoryRecord } from './historyManager';
 import { buildHistoryItems, buildActionItems, HistoryQuickPickItem, ActionQuickPickItem } from './historyCommands';
 import { getWavDurationSec } from './wavDuration';
-import { GlossaryGenerator } from './glossaryGenerator';
-import { ContinuousRecorder, TranscriptEvent } from './continuousRecorder';
+import { glossaryWriteTarget, workspaceScanHost } from './glossaryScanHost';
+import { ContinuousRecorder, TranscriptEvent, actionWhenStreamingRefused } from './continuousRecorder';
 import {
 	WHISPER_MODELS, WHISPER_MODEL_BASE_URL,
-	isTrustedDownloadHost, cleanupFile, isValidExpansion,
+	applyGlossarySelection, cleanupFile, glossaryPickItems, resolveTranscriptionSetup, resolveWorkspaceGlossary,
+	transcribeWithRetry, mergeExpansions, parseExpansionsFile,
 } from './extensionHelpers';
 import { resolvedVerbaConfig, transcriptionLanguageOverride, overrideTranscriptionLanguage } from './verbaConfig';
 
@@ -121,6 +123,12 @@ export function activate(context: vscode.ExtensionContext) {
 		statusBar.setRetrying(attempt, maxAttempts);
 	};
 	const costTracker = new CostTracker(context.globalState, notifier);
+	/** Records the last Claude call once; also after a rejected answer, which is billed all the same. */
+	const trackCleanupUsage = (): void => {
+		const usage = cleanupService.lastUsage;
+		cleanupService.lastUsage = undefined;
+		if (usage) { costTracker.trackClaudeUsage(usage.inputTokens, usage.outputTokens); }
+	};
 	const maxHistoryEntries = vscode.workspace.getConfiguration('verba').get<number>('history.maxEntries', 500);
 	const historyManager = new HistoryManager(context.globalState, maxHistoryEntries, notifier);
 	let selectedTemplate: Template | undefined;
@@ -134,45 +142,41 @@ export function activate(context: vscode.ExtensionContext) {
 	let continuousSegmentsInserted = 0;
 	let continuousAbortController: AbortController | null = null;
 	let continuousStopInProgress = false;
+	/** From the command until the session runs; `isRecording` is still false then. */
+	let continuousStarting = false;
+	/** The settings ended the session, not the user (VERBA-95). */
+	let continuousEndedBySettings = false;
+	/** The user gave up on the cleanup while the settings ended the session: hold the rest uncleaned. */
+	let continuousSkipCleanup = false;
 
 	function applyTranscriptionProvider(): void {
 		const config = vscode.workspace.getConfiguration('verba.transcription');
-		const provider = config.get<string>('provider', 'deepgram');
-		const modelName = config.get<string>('localModel', 'base');
+		const setup = resolveTranscriptionSetup(
+			config.get<unknown>('provider', 'deepgram'),
+			config.get<unknown>('localModel', 'base'),
+		);
 
-		if (provider !== 'deepgram' && provider !== 'local') {
-			vscode.window.showErrorMessage(
-				`Verba: Unknown transcription provider "${provider}". Valid values: "deepgram", "local". Falling back to Deepgram.`
-			);
-			transcriptionService.setProvider('deepgram');
-			statusBar.setProvider('deepgram');
+		if (setup.kind === 'blocked') {
+			// Never fall back to Deepgram here (VERBA-93): every dictation fails
+			// with this message until the setting is corrected.
+			transcriptionService.block(setup.message);
+			statusBar.setProvider(setup.provider);
+			console.warn(`[Verba] ${setup.message}`);
+			vscode.window.showErrorMessage(`Verba: ${setup.message}`);
 			return;
 		}
 
-		if (provider === 'local') {
-			const modelInfo = WHISPER_MODELS.find(m => m.name === modelName);
-			if (!modelInfo) {
-				const validNames = WHISPER_MODELS.map(m => m.name).join(', ');
-				vscode.window.showErrorMessage(
-					`Verba: Unknown model "${modelName}". Valid models: ${validNames}. Falling back to Deepgram provider.`
-				);
-				transcriptionService.setProvider('deepgram');
-				return;
-			}
-			transcriptionService.setProvider(provider);
-			statusBar.setProvider(provider);
-			const modelsDir = path.join(context.globalStorageUri.fsPath, 'models');
-			const modelPath = path.join(modelsDir, modelInfo.file);
-			transcriptionService.setModelPath(modelPath);
-			console.log(`[Verba] Transcription provider: local (model: ${modelName})`);
-		} else {
-			transcriptionService.setProvider(provider);
-			statusBar.setProvider(provider);
-			console.log('[Verba] Transcription provider: deepgram');
+		if (setup.kind === 'local') {
+			transcriptionService.setModelPath(path.join(context.globalStorageUri.fsPath, 'models', setup.model.file));
+			transcriptionService.setWhisperPath(config.get<string>('whisperPath', ''));
 		}
+		transcriptionService.setProvider(setup.kind);
+		statusBar.setProvider(setup.kind);
+		console.log(`[Verba] Transcription provider: ${setup.kind}${setup.kind === 'local' ? ` (model: ${setup.model.name})` : ''}`);
 	}
 	applyTranscriptionProvider();
 
+	let transcriptionLanguage = 'auto';
 	function applyLanguageSetting(): string {
 		const override = transcriptionLanguageOverride();
 		if (override !== undefined) {
@@ -180,6 +184,7 @@ export function activate(context: vscode.ExtensionContext) {
 			// this host expresses as 'auto'.
 			const language = overrideTranscriptionLanguage(override);
 			transcriptionService.setLanguage(language);
+			transcriptionLanguage = language;
 			console.log(`[Verba] Transcription language (transcription.language): ${language}`);
 			return language;
 		}
@@ -194,6 +199,7 @@ export function activate(context: vscode.ExtensionContext) {
 			language = 'auto';
 		}
 		transcriptionService.setLanguage(language);
+		transcriptionLanguage = language;
 		console.log(`[Verba] Transcription language: ${language === 'auto' ? 'multi (auto-detect)' : language}`);
 		return language;
 	}
@@ -205,46 +211,52 @@ export function activate(context: vscode.ExtensionContext) {
 		if (currentGlossary.length > 0) {
 			console.log(`[Verba] Glossary loaded: ${currentGlossary.length} terms`);
 		}
-		if (currentGlossary.length > 80) {
+		warnIfKeytermsTruncated();
+	}
+
+	/** How many terms fit depends on the glossary and the transcription language (VERBA-83). */
+	let keytermsSent = 0;
+	function warnIfKeytermsTruncated(onlyIfChanged = false): void {
+		const sent = truncateKeyterms(currentGlossary, transcriptionLanguage).length;
+		const changed = sent !== keytermsSent;
+		keytermsSent = sent;
+		if (sent < currentGlossary.length && (changed || !onlyIfChanged)) {
 			vscode.window.showWarningMessage(
-				`Verba: Glossary has ${currentGlossary.length} terms (recommended limit: ~80). Excess terms may be ignored by Whisper.`
+				`Verba: Deepgram's keyterm limit takes only the first ${sent} of ${currentGlossary.length} glossary terms; the rest still guide the cleanup. Put the terms Deepgram must hear first or mark them important.`
 			);
 		}
 	}
 	applyGlossary();
 
 	function loadExpansions(): Expansion[] {
+		const warnSkipped = (skipped: number, source: string): void => {
+			if (skipped === 0) { return; }
+			const message = skippedExpansionsWarning(skipped, source);
+			console.warn(`[Verba] ${message}`);
+			vscode.window.showWarningMessage(`Verba: ${message}`);
+		};
+
 		const globalExpansions = resolvedVerbaConfig().expansions;
+		// The resolved config only holds the usable entries; count the others for the user.
+		warnSkipped(parseExpansions(vscode.workspace.getConfiguration('verba').get('expansions')).skipped, 'verba.expansions');
 
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		let workspaceExpansions: Expansion[] = [];
 		if (workspaceRoot) {
 			const expansionsPath = path.join(workspaceRoot, '.verba-expansions.json');
 			try {
-				const content = fs.readFileSync(expansionsPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					workspaceExpansions = parsed.filter(isValidExpansion);
-					const skippedWs = parsed.length - workspaceExpansions.length;
-					if (skippedWs > 0) {
-						console.warn(`[Verba] Skipped ${skippedWs} invalid entries in .verba-expansions.json`);
-						vscode.window.showWarningMessage(
-							`Verba: ${skippedWs} expansion(s) in .verba-expansions.json were skipped (each entry must have non-empty "abbreviation" and "expansion" strings).`
-						);
-					}
-				} else {
-					console.warn('[Verba] .verba-expansions.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-expansions.json must be a JSON array of {abbreviation, expansion} objects. Workspace expansions ignored.'
-					);
+				const { valid, skipped, warning } = parseExpansionsFile(fs.readFileSync(expansionsPath, 'utf-8'));
+				workspaceExpansions = valid;
+				if (warning) {
+					console.warn(`[Verba] ${warning}, ignoring`);
+					vscode.window.showWarningMessage(`Verba: ${warning}. Workspace expansions ignored.`);
 				}
+				warnSkipped(skipped, '.verba-expansions.json');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
+					const detail = err instanceof Error ? err.message : String(err);
 					console.warn('[Verba] Failed to read .verba-expansions.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-expansions.json (${detail}). Workspace expansions will not be applied.`
@@ -253,14 +265,9 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// Merge: workspace expansions override global ones with the same abbreviation.
-		// Abbreviations are lowercased for case-insensitive matching (the user may say "MFG", "mfg", or "Mfg").
-		const merged = new Map<string, Expansion>();
-		for (const e of [...globalExpansions, ...workspaceExpansions]) {
-			const key = e.abbreviation.toLowerCase();
-			merged.set(key, { abbreviation: key, expansion: e.expansion });
-		}
-		return [...merged.values()];
+		// Workspace expansions override global ones with the same abbreviation. Both lists
+		// are already filtered, so an unusable workspace entry never hides a global one.
+		return mergeExpansions(globalExpansions, workspaceExpansions);
 	}
 
 	function applyExpansions(): void {
@@ -304,30 +311,17 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 
 	function loadGlossary(): string[] {
-		const globalTerms = resolvedVerbaConfig().glossary;
-
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-		let workspaceTerms: string[] = [];
+		let content: string | undefined;
 		if (workspaceRoot) {
 			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
 			try {
-				const content = fs.readFileSync(glossaryPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					workspaceTerms = parsed.filter((t): t is string => typeof t === 'string' && t.trim() !== '');
-				} else {
-					console.warn('[Verba] .verba-glossary.json is not an array, ignoring');
-					vscode.window.showWarningMessage(
-						'Verba: .verba-glossary.json must be a JSON array of strings (e.g. ["term1", "term2"]). Workspace glossary ignored.'
-					);
-				}
+				content = fs.readFileSync(glossaryPath, 'utf-8');
 			} catch (err: unknown) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
 					// File doesn't exist — normal state, no workspace glossary
 				} else {
-					const detail = err instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (err instanceof Error ? err.message : String(err));
+					const detail = err instanceof Error ? err.message : String(err);
 					console.warn('[Verba] Failed to read .verba-glossary.json:', err);
 					vscode.window.showWarningMessage(
 						`Verba: Could not load .verba-glossary.json (${detail}). Workspace glossary terms will not be applied.`
@@ -336,18 +330,22 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// Merge workspace and global terms, deduplicating. Workspace terms listed first
-		// so they are retained by Set deduplication when duplicates exist.
-		return [...new Set([...workspaceTerms, ...globalTerms])];
+		// Workspace terms merged with the global entries (with their important
+		// flags, VERBA-70): important terms first, then global before workspace (VERBA-75).
+		const { terms, warning } = resolveWorkspaceGlossary(content, resolvedVerbaConfig().glossaryEntries);
+		if (warning) {
+			console.warn(`[Verba] ${warning}, ignoring`);
+			vscode.window.showWarningMessage(`Verba: ${warning}. Workspace glossary ignored.`);
+		}
+		return terms;
 	}
 
-	// Show active template in status bar on startup
-	const initialTemplateName = context.workspaceState.get<string>('verba.lastTemplateName');
-	if (initialTemplateName) {
-		statusBar.setIdle(initialTemplateName);
-	}
+	// Show provider and active template (if any) in status bar on startup
+	statusBar.setIdle(context.workspaceState.get<string>('verba.lastTemplateName'));
 
 	recorder.onUnexpectedStop = (error) => {
+		waitingTargets.release(recordingTarget);
+		recordingTarget = undefined;
 		selectedTemplate = undefined;
 		capturedSelectedText = undefined;
 		statusBar.setIdle();
@@ -355,9 +353,78 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.window.showErrorMessage(`Verba: ${error.message}`);
 	};
 
+	// Where the running recording's text goes (VERBA-97).
+	let recordingTarget: VerbaTarget | undefined;
+	const waitingTargets = new WaitingTargets();
+	context.subscriptions.push(waitingTargets);
+	/** A second stop would take over the recording from the first, which holds the target. */
+	let stopInProgress = false;
+
 	// Text selected in the editor when recording started (captured early so it
 	// survives editor focus changes during recording).
 	let capturedSelectedText: string | undefined;
+
+	// Dictations between stop and insertion, without those waiting for a retry.
+	let dictationsInProgress = 0;
+	let dictationStarting = false;
+
+	// Recordings not deleted yet. One can wait for a retry for long, so closing
+	// VS Code must delete it.
+	const pendingRecordings = new Set<string>();
+	context.subscriptions.push({ dispose: () => pendingRecordings.forEach(cleanupFile) });
+
+	/**
+	 * Transcribes a finished recording. If the settings became invalid during the
+	 * recording, it is kept while the message is open.
+	 */
+	const transcribeRecording = (
+		filePath: string, templateName: string | undefined,
+	): Promise<TranscriptionResult | undefined> => {
+		// Also keeps the message unique: VS Code closes a message when an identical
+		// one appears, which would count as giving up this recording.
+		const stoppedAt = new Date().toLocaleTimeString();
+		return transcribeWithRetry(
+			() => {
+				statusBar.setTranscribing();
+				return transcriptionService.process(filePath, currentGlossary);
+			},
+			async (message) => {
+				if (!recorder.isRecording && !continuousRecorder?.isRecording) {
+					statusBar.setIdle(templateName);
+				}
+				dictationsInProgress--;
+				try {
+					const choice = await vscode.window.showErrorMessage(
+						`Verba: ${message.replace(/[.\s]+$/, '')}. Your recording from ${stoppedAt} is kept while this message is open.`, 'Retry',
+					);
+					return choice === 'Retry';
+				} finally {
+					dictationsInProgress++;
+				}
+			},
+			() => dictationsInProgress > 1 || dictationStarting
+				|| recorder.isRecording || !!continuousRecorder?.isRecording,
+		);
+	};
+
+	const addToHistory = (
+		rawTranscript: string, cleanedText: string, templateName: string | undefined,
+		target: 'editor' | 'terminal', languageId: string | undefined,
+	): void => {
+		try {
+			historyManager.addRecord({
+				timestamp: Date.now(),
+				rawTranscript,
+				cleanedText,
+				templateName: templateName ?? 'Default Cleanup',
+				target,
+				languageId,
+				workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.name,
+			});
+		} catch (historyErr: unknown) {
+			console.warn('[Verba] Failed to record dictation in history:', historyErr);
+		}
+	};
 
 	const handleDictation = async (forTerminal: boolean) => {
 		// Cancel ongoing processing if user triggers shortcut during streaming
@@ -367,17 +434,34 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
+		if (stopInProgress) { return; }
+
 		if (recorder.isRecording) {
 			let filePath: string | undefined;
+			// Own copies: another dictation may start while this one is processed
+			// or waits for a retry.
+			const template = selectedTemplate;
+			const selectedText = capturedSelectedText;
+			const toTerminal = preferTerminal;
+			const target = recordingTarget;
+			recordingTarget = undefined;
+			capturedSelectedText = undefined;
+			dictationsInProgress++;
 			try {
-				filePath = await recorder.stop();
-				statusBar.setTranscribing();
+				stopInProgress = true;
+				try {
+					filePath = await recorder.stop();
+				} finally {
+					stopInProgress = false;
+				}
+				pendingRecordings.add(filePath);
 
 				const fileStats = fs.statSync(filePath);
 				console.log(`[Verba] WAV file: ${filePath} (${fileStats.size} bytes)`);
 
 				// Step 1: Transcribe (uses cached glossary from applyGlossary)
-				const transcriptionResult = await transcriptionService.process(filePath, currentGlossary);
+				const transcriptionResult = await transcribeRecording(filePath, template?.name);
+				if (!transcriptionResult) { return; } // Given up; the recording is deleted below
 				const rawTranscript = transcriptionResult.text;
 				console.log(`[Verba] Transcript (${rawTranscript.length} chars, lang=${transcriptionResult.detectedLanguage ?? 'unknown'}): ${rawTranscript.substring(0, 200)}`);
 
@@ -394,7 +478,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// Step 2: Context retrieval (only for context-aware templates)
 				let contextSnippets: string[] | undefined;
-				if (selectedTemplate?.contextAware && contextProvider.isAvailable()) {
+				if (template?.contextAware && contextProvider.isAvailable()) {
 					const maxResults = vscode.workspace.getConfiguration('verba.contextSearch').get<number>('maxResults', 5);
 					try {
 						contextSnippets = await contextProvider.search(rawTranscript, maxResults);
@@ -412,11 +496,11 @@ export function activate(context: vscode.ExtensionContext) {
 
 				// Step 3: Claude post-processing (pass captured selection as context only with a template)
 				const pipelineContext: PipelineContext = {
-					templatePrompt: selectedTemplate?.prompt,
-					outputLanguage: resolveTemplateOutputLanguage(selectedTemplate?.outputLanguage),
+					templatePrompt: template?.prompt,
+					outputLanguage: resolveTemplateOutputLanguage(template?.outputLanguage),
 					contextSnippets,
-					selectedText: capturedSelectedText,
-					detectedLanguage: resolveLanguage(transcriptionResult.detectedLanguage),
+					selectedText,
+					detectedLanguage: resolveLanguage(cleanupLanguageContext(transcriptionResult).detectedLanguage),
 				};
 				statusBar.setProcessing();
 				const abortController = new AbortController();
@@ -430,104 +514,76 @@ export function activate(context: vscode.ExtensionContext) {
 						(charCount) => statusBar.setProcessing(charCount),
 						abortController.signal,
 					);
-					if (cleanupService.lastUsage) {
-						costTracker.trackClaudeUsage(
-							cleanupService.lastUsage.inputTokens,
-							cleanupService.lastUsage.outputTokens,
-						);
-						cleanupService.lastUsage = undefined; // Consume to prevent double-counting
-					}
 				} catch (err: unknown) {
 					if (err instanceof Error && err.name === 'AbortError') {
-						capturedSelectedText = undefined;
-						statusBar.setIdle(selectedTemplate?.name);
+						statusBar.setIdle(template?.name);
 						vscode.window.showInformationMessage('Verba: Dictation cancelled.');
 						return;
+					}
+					if (selectedText) {
+						// Not inserted over the selection, but not lost either (VERBA-89).
+						addToHistory(rawTranscript, rawTranscript, template?.name, toTerminal ? 'terminal' : 'editor', target?.languageId);
+						await vscode.env.clipboard.writeText(rawTranscript);
+						const message = err instanceof Error ? err.message : String(err);
+						throw new Error(`${message} Your raw transcript is on the clipboard.`, { cause: err });
 					}
 					throw err;
 				} finally {
 					processingAbortController = null;
+					trackCleanupUsage();
 				}
-				console.log(`[Verba] Final text (${transcript.length} chars): ${transcript.substring(0, 200)}`);
+				// With a selection the answer may repeat its text: length only (VERBA-89).
+				console.log(`[Verba] Final text (${transcript.length} chars)${selectedText ? '' : `: ${transcript.substring(0, 200)}`}`);
 
 				const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
 
-				// Capture pre-edit state for undo tracking
-				const editorBeforeInsert = vscode.window.activeTextEditor;
-				let preEditSelections: PreEditSelection[] | undefined;
-				if (editorBeforeInsert && !preferTerminal) {
-					preEditSelections = editorBeforeInsert.selections
-						.map(sel => ({
-							startLine: sel.start.line,
-							startCharacter: sel.start.character,
-							endLine: sel.end.line,
-							endCharacter: sel.end.character,
-							isEmpty: sel.isEmpty,
-							originalText: sel.isEmpty ? '' : editorBeforeInsert.document.getText(sel),
-						}))
-						.sort((a, b) => a.startLine !== b.startLine
-							? a.startLine - b.startLine
-							: a.startCharacter - b.startCharacter);
-				}
-
-				const insertionResult = await insertText(
-					transcript,
-					vscode.window.activeTextEditor,
-					vscode.window.activeTerminal,
-					executeCommand,
-					preferTerminal,
+				const insertion = await target?.insert(transcript, executeCommand)
+					?? { status: 'unreachable' as const, reason: 'the start position is unknown' };
+				addToHistory(
+					rawTranscript, transcript, template?.name,
+					insertion.status === 'inserted' ? insertion.target : (toTerminal ? 'terminal' : 'editor'),
+					target?.languageId,
 				);
 
+				if (insertion.status === 'unreachable') {
+					await undeliveredText().keep(transcript, insertion.reason);
+					statusBar.setIdle(template?.name);
+					return;
+				}
+
 				// Record dictation for undo
-				if (insertionResult.target === 'editor' && editorBeforeInsert && preEditSelections) {
-					const insertedRanges = computeInsertedRanges(preEditSelections, transcript);
+				if (insertion.target === 'editor') {
 					recordDictation({
 						type: 'editor',
-						documentUri: editorBeforeInsert.document.uri.toString(),
+						documentUri: insertion.document.uri.toString(),
 						insertedText: transcript,
-						insertedRanges,
-						originalTexts: preEditSelections.map(s => s.originalText),
+						insertedRanges: computeInsertedRanges(insertion.replaced, transcript),
+						originalTexts: insertion.replaced.map(s => s.originalText),
 					});
-				} else if (insertionResult.target === 'terminal') {
+				} else {
 					recordDictation({
 						type: 'terminal',
+						terminal: insertion.terminal,
 						insertedText: transcript,
 						wasExecuted: executeCommand,
 					});
-				} else {
-					console.warn('[Verba] Editor insertion reported but pre-edit state unavailable — undo not recorded');
-					clearLastDictation();
 				}
 
-				try {
-					historyManager.addRecord({
-						timestamp: Date.now(),
-						rawTranscript,
-						cleanedText: transcript,
-						templateName: selectedTemplate?.name ?? 'Default Cleanup',
-						target: insertionResult.target,
-						languageId: vscode.window.activeTextEditor?.document.languageId,
-						workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.name,
-					});
-				} catch (historyErr: unknown) {
-					console.warn('[Verba] Failed to record dictation in history:', historyErr);
-				}
-
-				capturedSelectedText = undefined;
-				statusBar.setIdle(selectedTemplate?.name);
+				statusBar.setIdle(template?.name);
 				vscode.window.setStatusBarMessage(
 					'$(check) Verba: transcription inserted', 5000
 				);
 			} catch (err: unknown) {
-				capturedSelectedText = undefined;
-				selectedTemplate = undefined;
 				statusBar.setIdle();
 				console.error('[Verba] Transcription failed:', err);
 				const message = err instanceof Error ? err.message : String(err);
 				vscode.window.showErrorMessage(`Verba: ${message}`);
 			} finally {
+				dictationsInProgress--;
+				waitingTargets.release(target);
 				if (filePath) {
 					cleanupFile(filePath);
+					pendingRecordings.delete(filePath);
 				}
 			}
 		} else {
@@ -537,7 +593,17 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
+			// The end of the drain would show idle over a running recording.
+			if (continuousStopInProgress) {
+				vscode.window.showWarningMessage(
+					'Verba: Continuous dictation is still finishing. Try again in a moment, or press its shortcut to cancel the post-processing.'
+				);
+				return;
+			}
+			dictationStarting = true;
+			let target: VerbaTarget | undefined;
 			try {
+				transcriptionService.assertNotBlocked();
 				preferTerminal = forTerminal;
 				const templates = loadTemplates();
 				const lastUsedName = context.workspaceState.get<string>('verba.lastTemplateName');
@@ -575,7 +641,9 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 				selectedTemplate = template;
 
-				// Capture selected text before recording starts (survives editor changes during recording)
+				// Capture the target and the selected text before recording starts
+				// (both survive editor changes during recording)
+				target = waitingTargets.capture(forTerminal);
 				const activeEditor = vscode.window.activeTextEditor;
 				if (activeEditor && !forTerminal) {
 					const sel = activeEditor.selection;
@@ -604,12 +672,17 @@ export function activate(context: vscode.ExtensionContext) {
 						return;
 					}
 				}
+				// The setting may have become invalid while a picker was open.
+				transcriptionService.assertNotBlocked();
 				await recorder.start(audioDevice);
+				waitingTargets.release(recordingTarget);
+				recordingTarget = target;
 				statusBar.setRecording();
 				vscode.window.showInformationMessage(
 					`Verba: Recording started (${template.name})...`
 				);
 			} catch (err: unknown) {
+				dictationStarting = false; // The message below can stay open for long
 				capturedSelectedText = undefined;
 				statusBar.setIdle(selectedTemplate?.name);
 				console.error('[Verba] Start recording failed:', err);
@@ -631,6 +704,9 @@ export function activate(context: vscode.ExtensionContext) {
 				} else {
 					vscode.window.showErrorMessage(`Verba: ${message}`);
 				}
+			} finally {
+				dictationStarting = false;
+				if (target !== recordingTarget) { waitingTargets.release(target); }
 			}
 		}
 	};
@@ -770,12 +846,6 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 
 	const settingsWatcher = vscode.workspace.onDidChangeConfiguration((e) => {
-		if (e.affectsConfiguration('verba.glossary')) {
-			try { applyGlossary(); } catch (err) {
-				console.error('[Verba] Failed to reload glossary from settings:', err);
-				vscode.window.showWarningMessage('Verba: Failed to reload glossary from settings. Changes may not take effect until VS Code is restarted.');
-			}
-		}
 		if (e.affectsConfiguration('verba.expansions')) {
 			try { applyExpansions(); } catch (err) {
 				console.error('[Verba] Failed to reload expansions from settings:', err);
@@ -791,13 +861,24 @@ export function activate(context: vscode.ExtensionContext) {
 				console.error('[Verba] Failed to reload language setting:', err);
 				vscode.window.showWarningMessage('Verba: Failed to reload language setting. Changes may not take effect until VS Code is restarted.');
 			}
-			statusBar.setIdle(selectedTemplate?.name);
+			endContinuousIfRefused();
+			// A stopping session sets the status bar to idle itself.
+			if (!continuousStopInProgress) { statusBar.setIdle(selectedTemplate?.name); }
 		}
 		if (e.affectsConfiguration('verba.language')) {
 			try { applyLanguageSetting(); } catch (err) {
 				console.error('[Verba] Failed to reload language setting:', err);
 				vscode.window.showWarningMessage('Verba: Failed to reload language setting. Changes may not take effect until VS Code is restarted.');
 			}
+		}
+		// After the language: the number of terms that fit depends on it (VERBA-83).
+		if (e.affectsConfiguration('verba.glossary')) {
+			try { applyGlossary(); } catch (err) {
+				console.error('[Verba] Failed to reload glossary from settings:', err);
+				vscode.window.showWarningMessage('Verba: Failed to reload glossary from settings. Changes may not take effect until VS Code is restarted.');
+			}
+		} else if (e.affectsConfiguration('verba.transcription') || e.affectsConfiguration('verba.language')) {
+			warnIfKeytermsTruncated(true);
 		}
 	});
 	context.subscriptions.push(settingsWatcher);
@@ -837,6 +918,7 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
+		const abort = new AbortController();
 		try {
 			const modelsDir = path.join(context.globalStorageUri.fsPath, 'models');
 			fs.mkdirSync(modelsDir, { recursive: true });
@@ -853,150 +935,26 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 
 			const url = `${WHISPER_MODEL_BASE_URL}/${picked.model.file}?download=true`;
-			const MAX_REDIRECTS = 5;
-
 			await vscode.window.withProgress({
 				location: vscode.ProgressLocation.Notification,
 				title: `Verba: Downloading ${picked.model.name} model (${picked.model.size})...`,
 				cancellable: true,
-			}, (progress, token) => {
-				return new Promise<void>((resolve, reject) => {
-					const fileStream = fs.createWriteStream(destPath);
-					let aborted = false;
-					let settled = false;
-					let activeRequest: ReturnType<typeof https.get> | null = null;
-
-					const cleanupPartialFile = () => {
-						try {
-							fs.unlinkSync(destPath);
-						} catch (cleanupErr: unknown) {
-							if (cleanupErr instanceof Error && (cleanupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
-								console.warn('[Verba] Failed to remove partial download:', cleanupErr);
-							}
-						}
-					};
-
-					const cleanup = () => {
-						if (activeRequest) {
-							activeRequest.destroy();
-							activeRequest = null;
-						}
-						fileStream.destroy();
-						cleanupPartialFile();
-					};
-
-					const safeReject = (err: Error) => {
-						if (settled) { return; }
-						settled = true;
-						cleanup();
-						reject(err);
-					};
-
-					const safeResolve = () => {
-						if (settled) { return; }
-						settled = true;
-						resolve();
-					};
-
-					token.onCancellationRequested(() => {
-						aborted = true;
-						const cancelError = new Error('Download cancelled');
-						cancelError.name = 'CancelError';
-						safeReject(cancelError);
-					});
-
-					const doRequest = (requestUrl: string, redirectCount: number) => {
-						if (redirectCount > MAX_REDIRECTS) {
-							safeReject(new Error('Download failed: too many redirects'));
-							return;
-						}
-
-						if (!requestUrl.startsWith('https://')) {
-							safeReject(new Error('Download failed: only HTTPS URLs are allowed'));
-							return;
-						}
-
-						if (!isTrustedDownloadHost(requestUrl)) {
-							safeReject(new Error(`Download failed: redirect to untrusted host in URL "${requestUrl}"`));
-							return;
-						}
-
-						activeRequest = https.get(requestUrl, (res) => {
-							if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-								res.resume();
-								doRequest(res.headers.location, redirectCount + 1);
-								return;
-							}
-
-							if (res.statusCode !== 200) {
-								res.resume();
-								safeReject(new Error(`Download failed: HTTP ${res.statusCode}`));
-								return;
-							}
-
-							const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
-							let downloadedBytes = 0;
-							let lastReportedPercent = 0;
-
-							res.on('data', (chunk: Buffer) => {
-								if (aborted) { return; }
-								downloadedBytes += chunk.length;
-								if (totalBytes > 0) {
-									const percent = Math.floor((downloadedBytes / totalBytes) * 100);
-									if (percent > lastReportedPercent) {
-										progress.report({ increment: percent - lastReportedPercent });
-										lastReportedPercent = percent;
-									}
-								}
-							});
-
-							res.pipe(fileStream);
-
-							fileStream.on('finish', () => {
-								if (aborted) { return; }
-								activeRequest = null;
-								if (totalBytes > 0 && downloadedBytes !== totalBytes) {
-									safeReject(new Error(
-										`Download incomplete: received ${downloadedBytes} of ${totalBytes} bytes. Please try again.`
-									));
-									return;
-								}
-								// Sanity check: GGML models are always > 1 MB
-								try {
-									const stats = fs.statSync(destPath);
-									if (stats.size < 1_000_000) {
-										safeReject(new Error(
-											`Downloaded file is suspiciously small (${stats.size} bytes). `
-											+ 'The model may be corrupt. Please try downloading again.'
-										));
-										return;
-									}
-								} catch (statErr: unknown) {
-									const detail = statErr instanceof Error ? statErr.message : String(statErr);
-									safeReject(new Error(`Cannot verify downloaded model: ${detail}`));
-									return;
-								}
-								vscode.window.showInformationMessage(
-									`Verba: Model "${picked.model.name}" downloaded successfully.`
-								);
-								safeResolve();
-							});
-
-							fileStream.on('error', (err) => {
-								if (aborted) { return; }
-								safeReject(new Error(`Download failed: ${err.message}`));
-							});
-						}).on('error', (err) => {
-							if (aborted) { return; }
-							safeReject(new Error(`Download failed: ${err.message}`));
-						});
-					};
-
-					doRequest(url, 0);
+			}, async (progress, token) => {
+				token.onCancellationRequested(() => abort.abort());
+				let reported = 0;
+				await downloadModelFile(url, destPath, {
+					signal: abort.signal,
+					onPercent: percent => {
+						progress.report({ increment: percent - reported });
+						reported = percent;
+					},
 				});
 			});
+			vscode.window.showInformationMessage(
+				`Verba: Model "${picked.model.name}" downloaded successfully.`
+			);
 		} catch (err: unknown) {
-			if (err instanceof Error && err.name === 'CancelError') {
+			if (abort.signal.aborted) {
 				vscode.window.showInformationMessage('Verba: Model download cancelled.');
 				return;
 			}
@@ -1087,65 +1045,100 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const generateGlossaryCommand = vscode.commands.registerCommand('dictation.generateGlossary', async () => {
 		try {
-			const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-			if (!workspaceRoot) {
+			const folder = vscode.workspace.workspaceFolders?.[0];
+			if (!folder) {
 				vscode.window.showWarningMessage('Verba: Open a workspace to generate glossary.');
 				return;
 			}
+			const workspaceRoot = folder.uri.fsPath;
 
-			const generator = new GlossaryGenerator();
-			const suggestions = await vscode.window.withProgress(
+			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
+			glossaryWriteTarget(workspaceRoot); // refuse before the scan and the dialogs
+			const readGlossaryFile = (): string | undefined => {
+				try {
+					return fs.readFileSync(glossaryPath, 'utf-8');
+				} catch (err: unknown) {
+					if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') { return undefined; }
+					throw err;
+				}
+			};
+			const parseEntries = (content: string | undefined): GlossaryEntry[] => {
+				if (content === undefined) { return []; }
+				const parsed: unknown = JSON.parse(content);
+				if (!Array.isArray(parsed)) { throw new Error('Not a JSON array'); }
+				return parsed.filter((t): t is GlossaryEntry => parseGlossaryEntries([t]).length > 0);
+			};
+
+			// An unreadable file ends the command here (it could not be replaced safely).
+			let content = readGlossaryFile();
+			let existing: GlossaryEntry[] = [];
+			try {
+				existing = parseEntries(content);
+			} catch (parseErr: unknown) {
+				const detail = parseErr instanceof SyntaxError ? 'Invalid JSON syntax' : 'Not a JSON array';
+				const action = await vscode.window.showWarningMessage(
+					`Verba: Could not read existing glossary (${detail}). Continuing will create a new file with only the selected terms.`,
+					'Continue', 'Cancel',
+				);
+				if (action !== 'Continue') { return; }
+			}
+
+			const { candidates, truncated, skippedFiles } = await vscode.window.withProgress(
 				{ location: vscode.ProgressLocation.Notification, title: 'Verba: Scanning project for glossary terms...' },
-				() => generator.generate(workspaceRoot, currentGlossary),
+				() => generateGlossaryCandidates(workspaceScanHost(folder), currentGlossary),
 			);
 
-			if (suggestions.length === 0) {
-				vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
+			const incomplete = [
+				...(truncated ? ['scan limit reached'] : []),
+				...(skippedFiles > 0 ? [`${skippedFiles} files skipped`] : []),
+			].join(', ');
+
+			if (candidates.length === 0) {
+				if (incomplete) {
+					vscode.window.showWarningMessage(`Verba: No new glossary terms found, but the scan was incomplete (${incomplete}).`);
+				} else {
+					vscode.window.showInformationMessage('Verba: No new glossary terms found in this project.');
+				}
 				return;
 			}
 
-			const items = suggestions.map(term => ({ label: term, picked: true }));
+			// Preselect only what Deepgram will still get (VERBA-96).
+			const globalEntries = resolvedVerbaConfig().glossaryEntries;
+			const { items, capacity } = glossaryPickItems(existing, globalEntries, candidates);
 			const selected = await vscode.window.showQuickPick(items, {
 				canPickMany: true,
-				placeHolder: `${suggestions.length} terms found — deselect any you don't want`,
-				title: 'Verba: Review Glossary Suggestions',
+				placeHolder: `${capacity.existing} of at most ${capacity.limit} terms in the project glossary, ${items.filter(i => i.picked).length} preselected (most important first)`,
+				title: `Verba: Review Glossary Suggestions${incomplete ? ` (${incomplete})` : ''}`,
 			});
 
 			if (!selected || selected.length === 0) {
 				return;
 			}
 
-			const selectedTerms = selected.map(s => s.label);
-
-			// Load existing glossary file
-			const glossaryPath = path.join(workspaceRoot, '.verba-glossary.json');
-			let existing: string[] = [];
-			try {
-				const content = fs.readFileSync(glossaryPath, 'utf-8');
-				const parsed = JSON.parse(content);
-				if (Array.isArray(parsed)) {
-					existing = parsed.filter((t): t is string => typeof t === 'string');
+			// Existing entries are kept as written, so a term marked
+			// {"term", "important": true} keeps its mark (VERBA-70). The file is
+			// read again after each dialog: it may have changed meanwhile.
+			const merge = () => {
+				const latest = readGlossaryFile();
+				if (latest !== content) {
+					existing = parseEntries(latest);
+					content = latest;
 				}
-			} catch (readErr: unknown) {
-				if (readErr instanceof Error && (readErr as NodeJS.ErrnoException).code === 'ENOENT') {
-					// File doesn't exist yet -- will be created
-				} else {
-					const detail = readErr instanceof SyntaxError
-						? 'Invalid JSON syntax'
-						: (readErr instanceof Error ? readErr.message : String(readErr));
-					console.warn('[Verba] Failed to read existing .verba-glossary.json:', readErr);
-					const action = await vscode.window.showWarningMessage(
-						`Verba: Could not read existing glossary (${detail}). Continuing will create a new file with only the selected terms.`,
-						'Continue', 'Cancel',
-					);
-					if (action !== 'Continue') { return; }
-				}
+				return applyGlossarySelection(existing, globalEntries, candidates, selected.map(s => s.label));
+			};
+			let result = merge();
+			if (result.overLimit) {
+				const { existing: total, limit, sent } = result.overLimit;
+				const action = await vscode.window.showWarningMessage(
+					`Verba: The project glossary would have ${total} terms, more than the limit of ${limit}. Deepgram would get ${sent} of them; the rest only guide the cleanup.`,
+					'Save Anyway', 'Cancel',
+				);
+				if (action !== 'Save Anyway') { return; }
+				result = merge();
 			}
-
-			// Merge, deduplicate, sort
-			const merged = [...new Set([...existing, ...selectedTerms])].sort((a, b) => a.localeCompare(b));
+			const { entries: merged, added } = result;
 			try {
-				fs.writeFileSync(glossaryPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
+				fs.writeFileSync(glossaryWriteTarget(workspaceRoot), JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 			} catch (writeErr: unknown) {
 				const detail = writeErr instanceof Error ? writeErr.message : String(writeErr);
 				console.error('[Verba] Failed to write glossary file:', writeErr);
@@ -1153,7 +1146,6 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const added = merged.length - existing.length;
 			vscode.window.showInformationMessage(`Verba: ${added} term${added !== 1 ? 's' : ''} added to glossary (${merged.length} total).`);
 
 			// Reload glossary so Whisper + Claude pick it up immediately
@@ -1172,7 +1164,6 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const undoCommand = vscode.commands.registerCommand('dictation.undo', async () => {
 		const result = await executeUndo({
-			getActiveTerminal: () => vscode.window.activeTerminal ?? undefined,
 			findEditorForUri: (uri) => {
 				const ed = vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === uri);
 				return ed ? wrapVscodeEditor(ed) : undefined;
@@ -1190,8 +1181,8 @@ export function activate(context: vscode.ExtensionContext) {
 			case 'terminal-was-executed':
 				vscode.window.showInformationMessage('Verba: Cannot undo — text was already executed in terminal.');
 				break;
-			case 'terminal-no-terminal':
-				vscode.window.showWarningMessage('Verba: No active terminal to undo in. Undo record discarded.');
+			case 'terminal-closed':
+				vscode.window.showWarningMessage('Verba: Cannot undo — the terminal was closed.');
 				break;
 			case 'terminal-undone':
 				vscode.window.setStatusBarMessage('$(discard) Verba: sent undo to terminal (verify result)', 5000);
@@ -1328,41 +1319,85 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// --- Continuous Dictation Command ---
 
+	let continuousTarget: VerbaTarget | undefined;
+
+	/** Stops the running session; what was already said is still processed. */
+	async function stopContinuous(active: ContinuousRecorder): Promise<void> {
+		continuousStopInProgress = true;
+		try {
+			console.log(`[Verba] Stopping continuous recording (${continuousSegmentsInserted} segments so far)`);
+			await active.stop();
+			console.log('[Verba] Recorder stopped, waiting for segment queue to drain...');
+			// Wait for all pending segment processing
+			await continuousSegmentQueue;
+			console.log(`[Verba] All segments processed (${continuousSegmentsInserted} total)`);
+			statusBar.setIdle(selectedTemplate?.name);
+			vscode.window.setStatusBarMessage(
+				`$(check) Verba: ${continuousSegmentsInserted} segment${continuousSegmentsInserted !== 1 ? 's' : ''} inserted`, 5000
+			);
+			active.dispose();
+			continuousRecorder = null;
+		} catch (err: unknown) {
+			statusBar.setIdle();
+			const message = err instanceof Error ? err.message : String(err);
+			vscode.window.showErrorMessage(`Verba: ${message}`);
+			if (continuousRecorder) {
+				continuousRecorder.dispose();
+				continuousRecorder = null;
+			}
+		} finally {
+			continuousStopInProgress = false;
+			waitingTargets.release(continuousTarget);
+		}
+	}
+
+	/** Ends a running or starting session if the changed settings rule out Deepgram (VERBA-95). */
+	function endContinuousIfRefused(): void {
+		if (transcriptionService.streamingRefusal() === undefined || !continuousRecorder) { return; }
+		continuousEndedBySettings = true;
+		// Also if the user is already stopping it: ffmpeg may deliver for seconds.
+		continuousRecorder.discardRemainingAudio();
+		switch (actionWhenStreamingRefused(continuousRecorder, continuousStopInProgress)) {
+			case 'stop':
+				vscode.window.showWarningMessage(
+					'Verba: Stopping continuous dictation. It streams audio to Deepgram, which the changed transcription settings no longer allow.'
+				);
+				void stopContinuous(continuousRecorder);
+				break;
+			case 'cancel':
+				// The pending start() rejects; the command then reports it.
+				continuousRecorder.dispose();
+				break;
+		}
+	}
+
 	const startContinuousCommand = vscode.commands.registerCommand('dictation.startContinuous', async () => {
+		// Not the user's stop: the shortcut may end a stuck cleanup, but not discard the words.
+		if (continuousStopInProgress && continuousEndedBySettings) {
+			if (continuousAbortController) {
+				continuousSkipCleanup = true;
+				continuousAbortController.abort();
+				return;
+			}
+			vscode.window.setStatusBarMessage('Verba: Continuous dictation is already stopping...', 3000);
+			return;
+		}
 		// Cancel ongoing segment processing if user triggers shortcut during streaming
 		if (continuousAbortController) {
 			continuousAbortController.abort();
 			continuousAbortController = null;
 			// Fall through to stop recording (don't return)
 		}
+		if (continuousStopInProgress) { return; }
+		// A second recorder would replace the first one, which nothing could stop then.
+		if (continuousStarting) {
+			vscode.window.setStatusBarMessage('Verba: Continuous dictation is already starting...', 3000);
+			return;
+		}
 
 		// Stop continuous recording if already active
 		if (continuousRecorder?.isRecording) {
-			continuousStopInProgress = true;
-			try {
-				console.log(`[Verba] Stopping continuous recording (${continuousSegmentsInserted} segments so far)`);
-				await continuousRecorder.stop();
-				console.log('[Verba] Recorder stopped, waiting for segment queue to drain...');
-				// Wait for all pending segment processing
-				await continuousSegmentQueue;
-				console.log(`[Verba] All segments processed (${continuousSegmentsInserted} total)`);
-				statusBar.setIdle(selectedTemplate?.name);
-				vscode.window.setStatusBarMessage(
-					`$(check) Verba: ${continuousSegmentsInserted} segment${continuousSegmentsInserted !== 1 ? 's' : ''} inserted`, 5000
-				);
-				continuousRecorder.dispose();
-				continuousRecorder = null;
-			} catch (err: unknown) {
-				statusBar.setIdle();
-				const message = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage(`Verba: ${message}`);
-				if (continuousRecorder) {
-					continuousRecorder.dispose();
-					continuousRecorder = null;
-				}
-			} finally {
-				continuousStopInProgress = false;
-			}
+			await stopContinuous(continuousRecorder);
 			return;
 		}
 
@@ -1379,8 +1414,16 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
+		// This run's target only: a failed start must not release the one the
+		// previous session's queue still needs.
+		let startedTarget: VerbaTarget | undefined;
 		// Template selection (same logic as handleDictation's else branch)
+		continuousStarting = true;
+		continuousEndedBySettings = false;
+		continuousSkipCleanup = false;
 		try {
+			// Streams to Deepgram without TranscriptionService, so it needs its own check.
+			transcriptionService.assertStreamingAllowed();
 			const templates = loadTemplates();
 			const lastUsedName = context.workspaceState.get<string>('verba.lastTemplateName');
 			let template: Template | undefined;
@@ -1409,7 +1452,9 @@ export function activate(context: vscode.ExtensionContext) {
 			// Capture template locally — don't mutate shared selectedTemplate
 			const continuousTemplate = template;
 
-			// Capture selected text (once at recording start, shared across all segments)
+			// Capture the target and the selected text (once at recording start, shared across all segments)
+			const target = waitingTargets.capture(false);
+			continuousTarget = startedTarget = target;
 			const activeEditor = vscode.window.activeTextEditor;
 			let capturedText: string | undefined;
 			if (activeEditor) {
@@ -1421,6 +1466,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Guard: template referencing <selection> requires actual selection
 			if (!capturedText && continuousTemplate.prompt.includes('<selection>')) {
+				waitingTargets.release(target);
 				vscode.window.showWarningMessage(
 					'Verba: This template requires text to be selected in the editor.'
 				);
@@ -1429,6 +1475,8 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Get Deepgram API key
 			const deepgramApiKey = await getDeepgramApiKey(context.secrets);
+			// The setting may have changed while the picker or key prompt was open.
+			transcriptionService.assertStreamingAllowed();
 
 			// Create recorder
 			continuousRecorder = new ContinuousRecorder(deepgramApiKey);
@@ -1437,9 +1485,16 @@ export function activate(context: vscode.ExtensionContext) {
 			continuousSegmentsInserted = 0;
 			continuousSegmentQueue = Promise.resolve();
 
-			// Continuous dictation targets the editor
 			const executeCommand = vscode.workspace.getConfiguration('verba.terminal').get<boolean>('executeCommand', false);
-			const preferTerminalForContinuous = false;
+			// Segments not inserted (target gone, or a failed cleanup over a
+			// selection, VERBA-89), all together on the clipboard.
+			const undelivered = undeliveredText();
+
+			/** A segment the user no longer wants cleaned: never lost, but not inserted either. */
+			const holdUncleaned = async (rawTranscript: string): Promise<void> => {
+				addToHistory(rawTranscript, rawTranscript, continuousTemplate.name, 'editor', target.languageId);
+				await undelivered.keep(rawTranscript, 'post-processing was cancelled');
+			};
 
 			// Listen for transcripts (Deepgram already transcribed — no Whisper needed)
 			continuousRecorder.on('transcript', (event: TranscriptEvent) => {
@@ -1448,6 +1503,10 @@ export function activate(context: vscode.ExtensionContext) {
 						statusBar.setRecordingContinuous(continuousSegmentsInserted, true);
 
 						const rawTranscript = event.text;
+						if (continuousSkipCleanup) {
+							await holdUncleaned(rawTranscript);
+							return;
+						}
 
 						// Claude cleanup
 						const pipelineContext: PipelineContext = {
@@ -1458,22 +1517,19 @@ export function activate(context: vscode.ExtensionContext) {
 						};
 						const abortController = new AbortController();
 						continuousAbortController = abortController;
+						// The cleanup looks at the signal only once it has an API key.
+						const aborted = new Promise<never>((_resolve, reject) => {
+							abortController.signal.addEventListener('abort', () => reject(new Error('Dictation cancelled')), { once: true });
+						});
 
 						let transcript: string;
 						try {
-							transcript = await cleanupService.processStreaming(
+							transcript = await Promise.race([aborted, cleanupService.processStreaming(
 								rawTranscript,
 								pipelineContext,
 								(_charCount) => statusBar.setRecordingContinuous(continuousSegmentsInserted, true),
 								abortController.signal,
-							);
-							if (cleanupService.lastUsage) {
-								costTracker.trackClaudeUsage(
-									cleanupService.lastUsage.inputTokens,
-									cleanupService.lastUsage.outputTokens,
-								);
-								cleanupService.lastUsage = undefined;
-							}
+							)]);
 						} catch (err: unknown) {
 							if (err instanceof Error && (
 								err.name === 'AbortError'
@@ -1481,24 +1537,37 @@ export function activate(context: vscode.ExtensionContext) {
 								|| err.message.includes('cancelled')
 								|| err.message.includes('canceled')
 							)) {
+								if (continuousSkipCleanup) { await holdUncleaned(rawTranscript); }
 								return; // Cancelled by user
 							}
 							const message = err instanceof Error ? err.message : String(err);
 							const httpStatus = err instanceof Error ? (err as any).status : undefined;
 							console.error('[Verba] Claude cleanup failed for segment:', err);
 
+							// Over a selection the spoken text may be an instruction: never
+							// insert it there (VERBA-89). Asked of the start target (VERBA-97), where
+							// an earlier segment has usually replaced the selected text.
+							const overSelection = target.replacesSelection;
+							const outcome = overSelection ? 'Nothing inserted.' : 'Raw transcript inserted.';
 							if (httpStatus === 401 || httpStatus === 403) {
 								vscode.window.showErrorMessage(
-									'Verba: Claude API key invalid or expired. Raw transcript inserted. Fix via "Verba: Manage API Keys".'
+									`Verba: Claude API key invalid or expired. ${outcome} Fix via "Verba: Manage API Keys".`
 								);
 							} else {
 								vscode.window.showWarningMessage(
-									`Verba: Post-processing failed for segment. Raw transcript inserted. (${message})`
+									`Verba: Post-processing failed for segment. ${outcome} (${message})`
 								);
+							}
+							if (overSelection) {
+								addToHistory(rawTranscript, rawTranscript, continuousTemplate?.name, 'editor', target.languageId);
+								await undelivered.keep(rawTranscript, 'post-processing failed and it would replace the selected text');
+								statusBar.setRecordingContinuous(continuousSegmentsInserted);
+								return;
 							}
 							transcript = rawTranscript;
 						} finally {
 							continuousAbortController = null;
+							trackCleanupUsage();
 						}
 
 						// Prepend separator between segments (space or newline)
@@ -1506,13 +1575,7 @@ export function activate(context: vscode.ExtensionContext) {
 						const textToInsert = separator + transcript;
 
 						// Insert text (no undo tracking in continuous mode)
-						const insertionResult = await insertText(
-							textToInsert,
-							vscode.window.activeTextEditor,
-							vscode.window.activeTerminal,
-							executeCommand,
-							preferTerminalForContinuous,
-						);
+						const insertion = await target.insert(textToInsert, executeCommand);
 
 						// Record history (per segment)
 						try {
@@ -1521,12 +1584,18 @@ export function activate(context: vscode.ExtensionContext) {
 								rawTranscript,
 								cleanedText: transcript,
 								templateName: continuousTemplate.name ?? 'Default Cleanup',
-								target: insertionResult.target,
-								languageId: vscode.window.activeTextEditor?.document.languageId,
+								target: insertion.status === 'inserted' ? insertion.target : 'editor',
+								languageId: target.languageId,
 								workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.name,
 							});
 						} catch (historyErr: unknown) {
 							console.warn('[Verba] Failed to record segment in history:', historyErr);
+						}
+
+						if (insertion.status === 'unreachable') {
+							await undelivered.keep(transcript, insertion.reason);
+							statusBar.setRecordingContinuous(continuousSegmentsInserted);
+							return;
 						}
 
 						continuousSegmentsInserted++;
@@ -1562,6 +1631,8 @@ export function activate(context: vscode.ExtensionContext) {
 					statusBar.setIdle(selectedTemplate?.name);
 					continuousRecorder.dispose();
 					continuousRecorder = null;
+					// Segments still in the queue need the target.
+					void continuousSegmentQueue.then(() => waitingTargets.release(target));
 				}
 			});
 
@@ -1574,13 +1645,16 @@ export function activate(context: vscode.ExtensionContext) {
 				`Verba: Continuous recording started (${continuousTemplate.name})...`
 			);
 		} catch (err: unknown) {
+			waitingTargets.release(startedTarget);
 			if (continuousRecorder) {
 				continuousRecorder.dispose();
 			}
 			continuousRecorder = null;
 			statusBar.setIdle(selectedTemplate?.name);
 			console.error('[Verba] Start continuous recording failed:', err);
-			const message = err instanceof Error ? err.message : String(err);
+			const message = continuousEndedBySettings
+				? 'Continuous dictation was not started. It streams audio to Deepgram, which the changed transcription settings no longer allow.'
+				: err instanceof Error ? err.message : String(err);
 			const httpStatus = err instanceof Error ? (err as any).status : undefined;
 			if (httpStatus === 401 || httpStatus === 403) {
 				await context.secrets.delete(DEEPGRAM_API_KEY_STORAGE_KEY);
@@ -1590,6 +1664,8 @@ export function activate(context: vscode.ExtensionContext) {
 			} else {
 				vscode.window.showErrorMessage(`Verba: ${message}`);
 			}
+		} finally {
+			continuousStarting = false;
 		}
 	});
 

@@ -1,0 +1,32 @@
+{
+	"name": "@verba/mcp",
+	"version": "0.0.0",
+	"description": "MCP server for Verba: transcribe audio files, read the dictation history and the glossary from AI agents",
+	"private": true,
+	"license": "MIT",
+	"main": "dist/server.js",
+	"bin": {
+		"verba-mcp": "dist/cli.js"
+	},
+	"files": [
+		"dist",
+		"!dist/test"
+	],
+	"engines": {
+		"node": ">=24"
+	},
+	"scripts": {
+		"compile": "tsc -p ./",
+		"test:unit": "npm run compile && mocha"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/node": "^2.1.3",
+		"@modelcontextprotocol/server": "^2.6.0",
+		"@verba/core": "*",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@types/mocha": "^10.0.10",
+		"@types/node": "^20.19.43"
+	}
+}

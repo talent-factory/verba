@@ -142,7 +142,7 @@ VS Code.
   APIs — and because we already have good experience with Tauri from the **HP41C
   project**.
 - **Flow:** global hotkey → native mic capture → pipeline → insert text into the
-  frontmost app via the Accessibility API / `CGEvent` (paste), with clipboard
+  start window via the Accessibility API / `CGEvent` (paste), with clipboard
   fallback.
 - **Reuse:** ~all core logic, all prompt engineering, cost tracking, history.
 - **This is the real leap** from "a VS Code tool" to "a dictation tool for the

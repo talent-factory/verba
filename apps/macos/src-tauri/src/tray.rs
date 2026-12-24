@@ -5,7 +5,9 @@
 
 use serde::Deserialize;
 use tauri::image::Image;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
+
+use crate::permissions::PermissionState;
 
 const IDLE_ICON: &[u8] = include_bytes!("../icons/state/idle.png");
 const RECORDING_ICON: &[u8] = include_bytes!("../icons/state/recording.png");
@@ -42,20 +44,25 @@ fn icon_bytes(state: DictationState) -> &'static [u8] {
 pub fn set_tray_state(
     app: AppHandle,
     state: DictationState,
+    permissions: State<'_, PermissionState>,
     tooltip: String,
     title: String,
 ) -> Result<(), String> {
+    // A missing TCC grant (VERBA-36) decorates every state ("⚠" title prefix,
+    // tooltip suffix), so the warning survives the frontend's updates. Only the
+    // base is stored here; the text itself is written by the single main-thread
+    // writer `apply_tray_text`, which reads the latest base + grants at write
+    // time (no stale overwrite by the permission poller). As a sync command this
+    // runs on the main thread, so `schedule_tray_text` executes it inline, right
+    // here; it would only be queued if this command ever moved off that thread.
+    permissions.set_base(&tooltip, &title);
+    crate::permissions::schedule_tray_text(&app);
     let Some(tray) = app.tray_by_id("verba-tray") else {
         return Ok(());
     };
     let image = Image::from_bytes(icon_bytes(state)).map_err(|e| e.to_string())?;
     tray.set_icon(Some(image)).map_err(|e| e.to_string())?;
     tray.set_icon_as_template(true).map_err(|e| e.to_string())?;
-    tray.set_tooltip(Some(&tooltip)).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    tray.set_title(Some(&title)).map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "macos"))]
-    let _ = &title;
     Ok(())
 }
 

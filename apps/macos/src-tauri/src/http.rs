@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
 
 use crate::cancel::{run_cancellable, CancelRegistry, Cancelled};
 
@@ -61,13 +62,26 @@ pub struct HttpResponse {
     body: String,
 }
 
-/// Performs an Anthropic HTTPS request natively via `reqwest` and returns the
-/// status, headers, and body for the JS side to rebuild into a `Response`.
-#[tauri::command]
-pub async fn anthropic_fetch(
-    request: HttpRequest,
-    registry: tauri::State<'_, CancelRegistry>,
-) -> Result<HttpResponse, String> {
+/// One message of [`anthropic_fetch_stream`] to the WebView, in order:
+/// one `head`, any number of `chunk`s, then `end`. A failure after `head`
+/// rejects the command instead of sending `end`.
+#[derive(Clone, Serialize, Debug, PartialEq)]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
+pub enum FetchStreamEvent {
+    Head {
+        status: u16,
+        headers: HashMap<String, String>,
+    },
+    Chunk {
+        text: String,
+    },
+    End,
+}
+
+/// Checks the URL and method and builds the request. Shared by both
+/// commands so the SSRF allowlist, the no-redirect policy and the 30s
+/// timeout cannot drift apart.
+fn build_request(request: HttpRequest) -> Result<(reqwest::RequestBuilder, Option<String>), String> {
     if !is_allowed_anthropic_url(&request.url) {
         return Err(format!(
             "anthropic_fetch refused a non-Anthropic URL: {}",
@@ -95,6 +109,27 @@ pub async fn anthropic_fetch(
     if let Some(body) = request.body {
         req = req.body(body);
     }
+    Ok((req, request.request_id))
+}
+
+fn response_headers(response: &reqwest::Response) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    for (name, value) in response.headers() {
+        if let Ok(v) = value.to_str() {
+            headers.insert(name.as_str().to_string(), v.to_string());
+        }
+    }
+    headers
+}
+
+/// Performs an Anthropic HTTPS request natively via `reqwest` and returns the
+/// status, headers, and body for the JS side to rebuild into a `Response`.
+#[tauri::command]
+pub async fn anthropic_fetch(
+    request: HttpRequest,
+    registry: tauri::State<'_, CancelRegistry>,
+) -> Result<HttpResponse, String> {
+    let (req, request_id) = build_request(request)?;
 
     // Run the whole request — send *and* body read — under cancellation, so a
     // frontend abort (which fires `cancel_request` with this id) stops it
@@ -108,13 +143,7 @@ pub async fn anthropic_fetch(
             .map_err(|e| format!("Anthropic request failed: {e}"))?;
 
         let status = response.status().as_u16();
-
-        let mut headers = HashMap::new();
-        for (name, value) in response.headers() {
-            if let Ok(v) = value.to_str() {
-                headers.insert(name.as_str().to_string(), v.to_string());
-            }
-        }
+        let headers = response_headers(&response);
 
         let body = response
             .text()
@@ -128,15 +157,176 @@ pub async fn anthropic_fetch(
         })
     };
 
-    match run_cancellable(&registry, request.request_id.as_deref(), work).await {
+    match run_cancellable(&registry, request_id.as_deref(), work).await {
         Ok(result) => result,
         Err(Cancelled) => Err("anthropic_fetch cancelled".to_string()),
     }
 }
 
+/// Streaming variant of [`anthropic_fetch`] (VERBA-66): the status and
+/// headers go to the WebView as soon as they arrive, then the body piece by
+/// piece over `on_event`, so a streamed Claude cleanup (SSE) can show its
+/// progress in the HUD instead of arriving all at once at the end. Same
+/// allowlist, redirect policy, 30s bound and cancellation as `anthropic_fetch`.
+/// A failure before `head` rejects the command (the JS `fetch` then rejects,
+/// which the SDK reports as a connection error); after `head` it also
+/// rejects, and the JS side errors the body stream.
+#[tauri::command]
+pub async fn anthropic_fetch_stream(
+    request: HttpRequest,
+    on_event: Channel<FetchStreamEvent>,
+    registry: tauri::State<'_, CancelRegistry>,
+) -> Result<(), String> {
+    let (req, request_id) = build_request(request)?;
+    let send = |event: FetchStreamEvent| {
+        on_event
+            .send(event)
+            .map_err(|e| format!("failed to pass the Anthropic response to the WebView: {e}"))
+    };
+
+    let work = async {
+        let mut response = req
+            .send()
+            .await
+            .map_err(|e| format!("Anthropic request failed: {e}"))?;
+
+        send(FetchStreamEvent::Head {
+            status: response.status().as_u16(),
+            headers: response_headers(&response),
+        })?;
+
+        let mut decoder = Utf8Chunker::default();
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("failed to read the Anthropic response body: {e}"))?
+        {
+            let text = decoder.push(&bytes);
+            if !text.is_empty() {
+                send(FetchStreamEvent::Chunk { text })?;
+            }
+        }
+        let tail = decoder.finish();
+        if !tail.is_empty() {
+            send(FetchStreamEvent::Chunk { text: tail })?;
+        }
+        send(FetchStreamEvent::End)
+    };
+
+    match run_cancellable(&registry, request_id.as_deref(), work).await {
+        Ok(result) => result,
+        Err(Cancelled) => Err("anthropic_fetch cancelled".to_string()),
+    }
+}
+
+/// Turns network chunks into text without splitting a UTF-8 character: a
+/// sequence cut at a chunk border waits for the next chunk. Invalid bytes
+/// become U+FFFD (the Anthropic API sends UTF-8; this only keeps a broken
+/// byte from stopping the stream).
+#[derive(Default)]
+struct Utf8Chunker {
+    pending: Vec<u8>,
+}
+
+impl Utf8Chunker {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    out.push_str(text);
+                    self.pending.clear();
+                    return out;
+                }
+                // An incomplete sequence at the end: keep it for the next chunk.
+                Err(e) if e.error_len().is_none() => {
+                    let rest = self.pending.split_off(e.valid_up_to());
+                    out.push_str(&String::from_utf8_lossy(&self.pending));
+                    self.pending = rest;
+                    return out;
+                }
+                // Only the invalid bytes become U+FFFD; what follows (also a
+                // character still incomplete at the end) is decoded normally.
+                Err(e) => {
+                    let bad_end = e.valid_up_to() + e.error_len().unwrap_or(1);
+                    eprintln!("[Verba] Anthropic stream: invalid UTF-8 replaced with U+FFFD");
+                    let rest = self.pending.split_off(bad_end);
+                    out.push_str(&String::from_utf8_lossy(&self.pending));
+                    self.pending = rest;
+                }
+            }
+        }
+    }
+
+    /// What is left at the end of the body (only an incomplete sequence).
+    fn finish(&mut self) -> String {
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_anthropic_url;
+    use super::{is_allowed_anthropic_url, FetchStreamEvent, Utf8Chunker};
+    use std::collections::HashMap;
+
+    #[test]
+    fn chunker_passes_ascii_through() {
+        let mut c = Utf8Chunker::default();
+        assert_eq!(c.push(b"data: {}\n"), "data: {}\n");
+        assert_eq!(c.finish(), "");
+    }
+
+    #[test]
+    fn chunker_keeps_a_character_split_across_chunks() {
+        let bytes = "Grüße".as_bytes();
+        // "Gr" + first byte of "ü" | rest
+        let mut c = Utf8Chunker::default();
+        assert_eq!(c.push(&bytes[..3]), "Gr");
+        assert_eq!(c.push(&bytes[3..]), "üße");
+        assert_eq!(c.finish(), "");
+    }
+
+    #[test]
+    fn chunker_replaces_invalid_bytes_instead_of_stalling() {
+        let mut c = Utf8Chunker::default();
+        assert_eq!(c.push(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+        assert_eq!(c.push(b"c"), "c");
+    }
+
+    #[test]
+    fn chunker_keeps_a_split_character_after_an_invalid_byte() {
+        let mut c = Utf8Chunker::default();
+        // invalid byte, then the first byte of "ü"; the rest comes next
+        assert_eq!(c.push(&[b'a', 0xff, 0xc3]), "a\u{fffd}");
+        assert_eq!(c.push(&[0xbc, b'!']), "ü!");
+    }
+
+    #[test]
+    fn chunker_flushes_an_incomplete_tail_at_the_end() {
+        let mut c = Utf8Chunker::default();
+        assert_eq!(c.push(&[b'x', 0xc3]), "x");
+        assert_eq!(c.finish(), "\u{fffd}");
+    }
+
+    #[test]
+    fn stream_events_serialize_as_the_js_adapter_expects() {
+        let head = FetchStreamEvent::Head { status: 200, headers: HashMap::new() };
+        assert_eq!(
+            serde_json::to_value(head).unwrap(),
+            serde_json::json!({ "event": "head", "data": { "status": 200, "headers": {} } })
+        );
+        assert_eq!(
+            serde_json::to_value(FetchStreamEvent::Chunk { text: "x".into() }).unwrap(),
+            serde_json::json!({ "event": "chunk", "data": { "text": "x" } })
+        );
+        assert_eq!(
+            serde_json::to_value(FetchStreamEvent::End).unwrap(),
+            serde_json::json!({ "event": "end" })
+        );
+    }
 
     #[test]
     fn allows_anthropic_api_urls() {

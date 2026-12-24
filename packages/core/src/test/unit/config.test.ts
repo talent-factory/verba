@@ -10,9 +10,12 @@ import {
 	isLanguageCode,
 	toLanguageCode,
 	resolveTemplateOutputLanguage,
+	parseMenuShortcut,
+	resolveUiLanguage,
 	type ResolvedConfig,
 } from '../../config';
 import type { ConfigProvider } from '../../adapters';
+import { cleanupProviderKind } from '../../localCleanup';
 
 suite('DEFAULT_TEMPLATES', () => {
 	test('ships the 10 canonical templates', () => {
@@ -78,6 +81,8 @@ suite('resolveConfig', () => {
 		assert.strictEqual(c.transcriptionLanguage, 'multi');
 		assert.strictEqual(c.provider, 'deepgram');
 		assert.strictEqual(c.localModel, 'base');
+		assert.strictEqual(c.cleanupProvider, 'claude');
+		assert.strictEqual(c.cleanupLocalModel, 'qwen3:4b-instruct');
 		assert.deepStrictEqual(c.glossary, []);
 		assert.deepStrictEqual(c.expansions, []);
 		assert.strictEqual(c.templates.length, 10);
@@ -100,6 +105,41 @@ suite('resolveConfig', () => {
 		assert.deepStrictEqual(c.glossary, ['Verba']);
 		assert.deepStrictEqual(c.expansions, [{ abbreviation: 'mfg', expansion: 'mit freundlichen Grüßen' }]);
 		assert.strictEqual(c.audioDevice, 'Mic 1');
+	});
+
+	test('a transcription provider that is present but unusable never becomes Deepgram (VERBA-96)', () => {
+		for (const transcription of ['local', null, ['local'], { provider: ['local'] }, { provider: '' }, { provider: null }, { provider: 'Local' }]) {
+			assert.notStrictEqual(resolve({ transcription }).provider, 'deepgram', JSON.stringify(transcription));
+		}
+		assert.strictEqual(resolve({ transcription: { provider: ' local ' } }).provider, 'local');
+		assert.strictEqual(resolve({ transcription: { language: 'de' } }).provider, 'deepgram');
+	});
+
+	test('reads the cleanup provider and local model (VERBA-15)', () => {
+		const c = resolve({ cleanup: { provider: ' local ', localModel: 'gemma3:4b' } });
+		assert.strictEqual(c.cleanupProvider, 'local');
+		assert.strictEqual(c.cleanupLocalModel, 'gemma3:4b');
+	});
+
+	test('keeps an unknown cleanup provider as configured (the host refuses it, never the cloud)', () => {
+		assert.strictEqual(resolve({ cleanup: { provider: 'lokal' } }).cleanupProvider, 'lokal');
+		// Present but not a usable string: kept so the host refuses it, never defaulted to Claude.
+		for (const provider of [7, null, true, ['local'], '', '   ']) {
+			const value = resolve({ cleanup: { provider } }).cleanupProvider;
+			assert.notStrictEqual(value, 'claude', JSON.stringify(provider));
+			assert.strictEqual(cleanupProviderKind(value), undefined, JSON.stringify(provider));
+		}
+		assert.strictEqual(resolve({ cleanup: { provider: 7 } }).cleanupProvider, '7');
+		assert.strictEqual(resolve({ cleanup: { provider: ' local ' } }).cleanupProvider, 'local');
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupProvider, 'claude');
+		// The flat form or a non-object section is no `claude` either.
+		for (const cleanup of ['local', null, ['local'], 7]) {
+			assert.strictEqual(cleanupProviderKind(resolve({ cleanup }).cleanupProvider), undefined, JSON.stringify(cleanup));
+		}
+		// An invalid model name is kept (the error names it), only a missing one is the default.
+		assert.strictEqual(resolve({ cleanup: {} }).cleanupLocalModel, 'qwen3:4b-instruct');
+		assert.strictEqual(resolve({ cleanup: { localModel: ['llama3.2'] } }).cleanupLocalModel, '["llama3.2"]');
+		assert.strictEqual(resolve({ cleanup: { localModel: '' } }).cleanupLocalModel, '""');
 	});
 
 	test('coerces wrong-typed fields to defaults', () => {
@@ -148,6 +188,17 @@ suite('resolveConfig', () => {
 
 	test('glossary: a non-array falls back to []', () => {
 		assert.deepStrictEqual(resolve({ glossary: 'nope' }).glossary, []);
+		assert.deepStrictEqual(resolve({ glossary: 'nope' }).glossaryEntries, []);
+	});
+
+	test('glossary: {term, important} entries, important terms first (VERBA-70)', () => {
+		const c = resolve({ glossary: ['a', { term: 'b', important: true }, { term: 'c' }, { nope: 1 }] });
+		assert.deepStrictEqual(c.glossary, ['b', 'a', 'c']);
+		assert.deepStrictEqual(c.glossaryEntries, [
+			{ term: 'a', important: false },
+			{ term: 'b', important: true },
+			{ term: 'c', important: false },
+		]);
 	});
 
 	test('expansions: keeps valid entries, drops malformed ones (per-element)', () => {
@@ -211,6 +262,11 @@ suite('activation config', () => {
 		assert.strictEqual(cfg.activation.mode, 'toggle');
 		assert.strictEqual(cfg.activation.holdThresholdMs, 350);
 		assert.strictEqual(cfg.activation.insertKey, 'right-command'); // per-field default
+	});
+
+	test('accepts activation.mode "both"', () => {
+		const cfg = resolve({ activation: { mode: 'both' } });
+		assert.strictEqual(cfg.activation.mode, 'both');
 	});
 
 	test('rejects an invalid activation.mode back to the default', () => {
@@ -283,5 +339,135 @@ suite('language code validation', () => {
 		// ...but the ## Ziel header stays mandatory even then (UAT regression: the
 		// LLM must not collapse a short command to a bare line without the header).
 		assert.ok(/mandatory/i.test(p), 'makes the ## Ziel header mandatory even for short requests');
+	});
+});
+
+suite('shortcuts.openMenu (VERBA-46)', () => {
+	const DEFAULT = { kind: 'accelerator', accelerator: 'Control+Alt+M' };
+	const CTRL_ALT_CMD = { kind: 'modifiers', modifiers: ['control', 'option', 'command'] };
+
+	test('defaults to Control + Option + M', () => {
+		const cfg = resolve({});
+		assert.deepStrictEqual(cfg.shortcuts, { openMenu: DEFAULT, pasteLast: 'Control+Alt+V' });
+	});
+
+	test('null or an empty string switches it off', () => {
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: null } }).shortcuts, { openMenu: null, pasteLast: 'Control+Alt+V' });
+		assert.deepStrictEqual(resolve({ shortcuts: { openMenu: '  ' } }).shortcuts, { openMenu: null, pasteLast: 'Control+Alt+V' });
+	});
+
+	test('an invalid value falls back to the default and is reported', () => {
+		for (const bad of ['Cmd', 'Ctrl+Alt+D', 'Hyper+X', 42, 'Ctrl+Alt+M+N']) {
+			const s = resolve({ shortcuts: { openMenu: bad } }).shortcuts;
+			assert.deepStrictEqual(s.openMenu, DEFAULT, `fallback for ${JSON.stringify(bad)}`);
+			assert.strictEqual(s.openMenuInvalid, JSON.stringify(bad));
+		}
+	});
+
+	test('a valid value is used and not reported', () => {
+		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+Cmd' } }).shortcuts;
+		assert.deepStrictEqual(s, { openMenu: CTRL_ALT_CMD, pasteLast: 'Control+Alt+V' });
+	});
+
+	test('parses modifier-only combinations in any spelling and order', () => {
+		for (const raw of ['Ctrl+Alt+Cmd', 'command + option + control', '⌃⌥⌘', 'CTRL+OPT+SUPER']) {
+			assert.deepStrictEqual(parseMenuShortcut(raw), CTRL_ALT_CMD, raw);
+		}
+		assert.deepStrictEqual(parseMenuShortcut('Shift+Cmd'), { kind: 'modifiers', modifiers: ['shift', 'command'] });
+	});
+
+	test('parses classic shortcuts into the plugin format', () => {
+		assert.deepStrictEqual(parseMenuShortcut('cmd+alt+shift+m'), { kind: 'accelerator', accelerator: 'Alt+Shift+Command+M' });
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+F5'), { kind: 'accelerator', accelerator: 'Control+F5' });
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+Space'), { kind: 'accelerator', accelerator: 'Control+Space' });
+		// Ctrl+Alt+D with an extra modifier is a different shortcut.
+		assert.deepStrictEqual(parseMenuShortcut('Ctrl+Alt+Shift+D'), { kind: 'accelerator', accelerator: 'Control+Alt+Shift+D' });
+	});
+
+	test('rejects single modifiers, Shift-only keys, typos and the dictation hotkey', () => {
+		for (const raw of [
+			'Cmd', '⌘', 'M', 'Shift+M', 'Ctrl+Ctrl+Alt', 'Ctrl+M+Alt', 'Ctrl+Enter', 'Ctrl++M', 'control+option+d', 'Ctrl+F25',
+			// Would take over paste/copy/quit in every app (and Verba's own ⌘V), or typed characters.
+			'Cmd+V', 'Cmd+Shift+K', 'Alt+M', 'Alt+Shift+F5',
+			// The dictation hotkey's modifiers: its D may never reach the tap.
+			'Ctrl+Alt', '⌃⌥',
+		]) {
+			assert.strictEqual(parseMenuShortcut(raw), undefined, raw);
+		}
+	});
+});
+
+suite('shortcuts.pasteLast (VERBA-69)', () => {
+	test('defaults to Control + Option + V', () => {
+		assert.strictEqual(resolve({}).shortcuts.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(resolve({}).shortcuts.pasteLastInvalid, undefined);
+	});
+
+	test('null or an empty string switches it off', () => {
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: null } }).shortcuts.pasteLast, null);
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: ' ' } }).shortcuts.pasteLast, null);
+		assert.strictEqual(resolve({ shortcuts: { pasteLast: null } }).shortcuts.pasteLastInvalid, undefined);
+	});
+
+	test('a valid classic shortcut is used in the plugin format', () => {
+		const s = resolve({ shortcuts: { pasteLast: 'cmd+alt+l' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Alt+Command+L');
+		assert.strictEqual(s.pasteLastInvalid, undefined);
+	});
+
+	test('modifier-only combinations, invalid values and the dictation hotkeys fall back to the default and are reported', () => {
+		for (const bad of ['Ctrl+Alt+Cmd', '⌃⌥⌘', 'Cmd+V', 'Ctrl+Alt+D', 'Ctrl+Alt+Shift+D', 'Hyper+X', 42, true]) {
+			const s = resolve({ shortcuts: { pasteLast: bad } }).shortcuts;
+			assert.strictEqual(s.pasteLast, 'Control+Alt+V', `fallback for ${JSON.stringify(bad)}`);
+			assert.strictEqual(s.pasteLastInvalid, JSON.stringify(bad));
+		}
+	});
+
+	test('the menu shortcut\'s accelerator is rejected', () => {
+		const s = resolve({ shortcuts: { pasteLast: 'Ctrl+Alt+M' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+M'));
+	});
+
+	test('the menu\'s modifier-only combination plus a key is rejected', () => {
+		const s = resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Cmd+V' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, 'Control+Alt+V');
+		assert.strictEqual(s.pasteLastInvalid, JSON.stringify('Ctrl+Alt+Cmd+V'));
+		// An extra modifier makes the menu combination unclean: allowed.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘', pasteLast: 'Ctrl+Alt+Shift+Cmd+V' } }).shortcuts.pasteLast, 'Control+Alt+Shift+Command+V');
+		// The default Ctrl+Alt+V does not hold Command: it stays on.
+		assert.strictEqual(resolve({ shortcuts: { openMenu: '⌃⌥⌘' } }).shortcuts.pasteLast, 'Control+Alt+V');
+		// ⌃⌥ alone is no valid menu combination, so it never blocks Ctrl+Alt+V.
+	});
+
+	test('a menu shortcut on Ctrl+Alt+V switches the default off', () => {
+		const s = resolve({ shortcuts: { openMenu: 'Ctrl+Alt+V' } }).shortcuts;
+		assert.strictEqual(s.pasteLast, null);
+		assert.strictEqual(s.pasteLastInvalid, undefined);
+	});
+
+	test('both shortcuts are independent', () => {
+		const s = resolve({ shortcuts: { openMenu: null, pasteLast: 'Ctrl+Shift+V' } }).shortcuts;
+		assert.deepStrictEqual(s, { openMenu: null, pasteLast: 'Control+Shift+V' });
+	});
+});
+
+suite('uiLanguage (VERBA-50)', () => {
+	test('defaults to auto', () => {
+		assert.strictEqual(resolve({}).uiLanguage, 'auto');
+	});
+
+	test('accepts auto, de and en (trimmed)', () => {
+		assert.strictEqual(resolve({ uiLanguage: 'de' }).uiLanguage, 'de');
+		assert.strictEqual(resolve({ uiLanguage: 'en' }).uiLanguage, 'en');
+		assert.strictEqual(resolve({ uiLanguage: ' en ' }).uiLanguage, 'en');
+		assert.strictEqual(resolve({ uiLanguage: 'auto' }).uiLanguage, 'auto');
+	});
+
+	test('anything else falls back to auto', () => {
+		for (const bad of ['fr', 'DE', '', 42, null, ['de'], { de: true }]) {
+			assert.strictEqual(resolveUiLanguage(bad), 'auto', JSON.stringify(bad));
+			assert.strictEqual(resolve({ uiLanguage: bad }).uiLanguage, 'auto', JSON.stringify(bad));
+		}
 	});
 });

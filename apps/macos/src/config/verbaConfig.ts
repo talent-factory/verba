@@ -2,62 +2,112 @@ import { invoke } from '@tauri-apps/api/core';
 import {
 	resolveConfig,
 	resolveActiveTemplate,
-	resolveTemplateOutputLanguage,
+	cleanupContextFor,
+	ObjectConfigProvider,
+	parseExpansions,
 	DEFAULT_TEMPLATES,
-	AGENT_INSTRUCTION_TEMPLATE_NAME,
-	type ConfigProvider,
 	type DetectedSurface,
 	type Expansion,
-	type PipelineContext,
 	type ResolvedConfig,
-	type SurfaceClass,
 	type Template,
 } from '@verba/core';
 
-export { resolveActiveTemplate, DEFAULT_TEMPLATES };
+import { resolveHistoryConfig, type HistoryConfig } from '../history/historyConfig';
+import { resolveContextHintsEnabled } from '../contextHints';
+import { resolveLivePreview } from '../visualization/livePreview';
+import { resolveAutoSelectTemplate } from '../templateSelection';
+import { resolveSelectionContext, resolveSelectionCopyFallback } from '../selectionContext';
+
+// ObjectConfigProvider and cleanupContextFor live in @verba/core (shared with the
+// MCP server, VERBA-14); re-exported so existing imports keep working.
+export { resolveActiveTemplate, cleanupContextFor, ObjectConfigProvider, DEFAULT_TEMPLATES };
 export type { ResolvedConfig, Template };
 
-/** A `ConfigProvider` over a parsed JSON object; resolves dotted keys by walking it. */
-export class ObjectConfigProvider implements ConfigProvider {
-	constructor(private readonly obj: Record<string, unknown>) {}
-	get<T>(key: string, def: T): T {
-		let cur: unknown = this.obj;
-		for (const part of key.split('.')) {
-			if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {
-				cur = (cur as Record<string, unknown>)[part];
-			} else {
-				return def;
-			}
-		}
-		return (cur === undefined ? def : (cur as T));
-	}
-}
+/**
+ * The macOS config: core's resolved config plus macOS-only sections.
+ */
+export type MacConfig = ResolvedConfig & {
+	history: HistoryConfig;
+	contextHints: boolean;
+	/** `cleanup.selectionContext` (VERBA-89): the text selected at the start goes to the cleanup. */
+	selectionContext: boolean;
+	/** `cleanup.selectionCopyFallback` (VERBA-98): read it by ⌘C where the app does not report it. */
+	selectionCopyFallback: boolean;
+	/** `continuous.livePreview` (VERBA-71): interim text of a continuous dictation in the HUD. */
+	livePreview: boolean;
+	/** `autoSelectTemplate` (VERBA-88): choose the template by target app / file type. */
+	autoSelectTemplate: boolean;
+};
 
 /** Reads the raw config file contents; defaults to the Tauri `read_config` command. */
 export type ReadConfig = () => Promise<string>;
 const invokeReadConfig: ReadConfig = () => invoke<string>('read_config');
 
 /**
- * Reads and resolves the user config via `@verba/core`. Never throws. `onMalformed`
+ * Reads and resolves the user config via `@verba/core` (plus the macOS-only
+ * `history.*` and `continuous.*` sections). Never throws. `onMalformed`
  * fires only when the file content is present but not valid JSON (absent/unreadable
  * → `"{}"`), so callers can surface a syntax error the user can fix.
  */
 export async function loadConfig(
 	readConfig: ReadConfig = invokeReadConfig,
 	onMalformed?: (err: unknown) => void,
-): Promise<ResolvedConfig> {
+	previous?: Pick<MacConfig, 'provider' | 'localModel'> & Partial<Pick<MacConfig, 'cleanupProvider' | 'cleanupLocalModel'>>,
+	onSkippedExpansions?: (count: number) => void,
+): Promise<MacConfig> {
 	let obj: Record<string, unknown> = {};
+	let malformed = false;
 	try {
 		const parsed: unknown = JSON.parse(await readConfig());
 		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 			obj = parsed as Record<string, unknown>;
+		} else {
+			// Valid JSON but no object (array, string, …): as unusable as a syntax error.
+			throw new Error('config.json is not a JSON object');
 		}
 	} catch (err) {
 		console.warn('[Verba] Could not read/parse config; using defaults:', err);
+		malformed = true;
 		onMalformed?.(err);
 	}
-	return resolveConfig(new ObjectConfigProvider(obj));
+	const provider = new ObjectConfigProvider(obj);
+	const history = resolveHistoryConfig(provider, obj);
+	// Defaults stand in for a file we could not read: never prune with them,
+	// and never record either (the user may have switched history off).
+	if (malformed) {
+		history.pruneAllowed = false;
+		history.enabled = false;
+	}
+	const resolved = resolveConfig(provider);
+	// Always reported, also 0, so the caller can tell when the number changed (VERBA-94).
+	onSkippedExpansions?.(parseExpansions(provider.get<unknown>('expansions', undefined)).skipped);
+	// VERBA-17: the default provider is the cloud. Standing in for a file we
+	// could not read, it would send the audio of a user who chose `local` to
+	// Deepgram. Keep the last good choice instead; without one, no provider
+	// (the dictation fails with a message).
+	if (malformed) {
+		resolved.provider = previous?.provider ?? PROVIDER_UNKNOWN;
+		resolved.localModel = previous?.localModel ?? resolved.localModel;
+		// VERBA-15: the same for the cleanup — the default `claude` would send the
+		// text of a user who chose `local` to Anthropic. An unknown value makes the
+		// cleanup switch skip the cleanup (raw transcript, with a message).
+		resolved.cleanupProvider = previous?.cleanupProvider ?? PROVIDER_UNKNOWN;
+		resolved.cleanupLocalModel = previous?.cleanupLocalModel ?? resolved.cleanupLocalModel;
+	}
+	// VERBA-68/73: screen content goes to Deepgram only when the file opts in
+	// (`transcription.contextHints: true`); never from a file we could not read.
+	const contextHints = !malformed && resolveContextHintsEnabled(obj);
+	return {
+		...resolved, history, contextHints,
+		selectionContext: !malformed && resolveSelectionContext(obj),
+		selectionCopyFallback: !malformed && resolveSelectionCopyFallback(obj),
+		livePreview: resolveLivePreview(provider, obj, malformed),
+		autoSelectTemplate: resolveAutoSelectTemplate(obj, malformed),
+	};
 }
+
+/** `provider` / `cleanupProvider` while config.json is unreadable and no earlier choice is known (VERBA-17, VERBA-15). */
+export const PROVIDER_UNKNOWN = '';
 
 /** The mutable sinks a resolved config is applied to at runtime. */
 export interface ApplyTargets {
@@ -71,22 +121,6 @@ export function applyConfig(config: ResolvedConfig, targets: ApplyTargets): void
 	targets.setLanguage(config.transcriptionLanguage);
 	targets.setGlossary(config.glossary);
 	targets.setExpansions(config.expansions);
-}
-
-/**
- * Builds the pipeline context for a dictation: injects the active template's
- * prompt, and pins the cleanup language when the user chose a fixed one.
- */
-/** Picks the template for a detected surface: an agent surface → the "Agent
- *  Instruction" template (if present); otherwise the configured active template. */
-export function templateForSurface(config: ResolvedConfig, surfaceClass: SurfaceClass): Template {
-	if (surfaceClass === 'agent') {
-		const agent = config.templates.find(t => t.name === AGENT_INSTRUCTION_TEMPLATE_NAME);
-		if (agent) {
-			return agent;
-		}
-	}
-	return config.activeTemplate;
 }
 
 /**
@@ -111,17 +145,4 @@ export async function agentContextSnippets(
 		console.warn('[Verba] grepai scope resolution failed, proceeding without ## Scope:', err);
 		return [];
 	}
-}
-
-export function cleanupContextFor(config: ResolvedConfig, context?: PipelineContext, templateOverride?: Template): PipelineContext {
-	const template = templateOverride ?? config.activeTemplate;
-	const merged: PipelineContext = { ...context, templatePrompt: template.prompt };
-	if (config.language !== 'auto') {
-		merged.detectedLanguage = config.language;
-	}
-	const outputLanguage = resolveTemplateOutputLanguage(template.outputLanguage);
-	if (outputLanguage) {
-		merged.outputLanguage = outputLanguage;
-	}
-	return merged;
 }

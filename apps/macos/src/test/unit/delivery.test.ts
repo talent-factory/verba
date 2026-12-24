@@ -1,276 +1,93 @@
 import * as assert from 'assert';
-
-import { deliver, type DeliveryPorts } from '../../delivery';
 import type { DetectedSurface } from '@verba/core';
 
-/** Tracked-calls fake DeliveryPorts; individual tests override behavior as needed. */
-function ports(surface: DetectedSurface, overrides: Partial<DeliveryPorts> = {}): DeliveryPorts & { calls: string[] } {
+import { deliver, type DeliveryPorts, type PasteOutcome } from '../../delivery';
+import type { StartTarget } from '../../startTarget';
+
+const on = (surface: DetectedSurface): StartTarget => ({ ...surface, id: 5, pid: 501 });
+const PANE = on({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' });
+const AGENT_WITHOUT_PANE = on({ class: 'agent', agent: 'codex' });
+const NOTES = on({ class: 'generic' });
+
+/** Records the calls; `herdr`/`paste` are the answers. */
+function ports(over: { herdr?: 'delivered' | 'delivered-not-submitted' | Error; paste?: PasteOutcome | Error; accessibility?: boolean } = {}) {
 	const calls: string[] = [];
-	return {
-		calls,
-		detectSurface: async () => surface,
-		herdrSend: async (paneId: string, _t: string, submit: boolean) => {
+	const answer = <T>(value: T | Error): T => { if (value instanceof Error) { throw value; } return value; };
+	const p: DeliveryPorts = {
+		herdrSend: async (paneId, _text, submit) => {
 			calls.push(`herdr:${paneId}:${submit}`);
-			return 'delivered';
+			return answer(over.herdr ?? 'delivered');
 		},
-		paste: async (_t: string) => {
-			calls.push('paste');
-			return 'pasted';
+		paste: async (_text, targetId, { submit, bringToFront }) => {
+			calls.push(`paste:${targetId}${submit ? ':enter' : ''}${bringToFront ? '' : ':stay'}`);
+			return answer(over.paste ?? 'pasted');
 		},
-		pressEnter: async () => {
-			calls.push('enter');
-		},
-		hasAccessibility: async () => true,
-		...overrides,
+		hasAccessibility: async () => over.accessibility ?? true,
 	};
+	return { p, calls };
 }
 
 suite('deliver', () => {
-	test('agent+paneId+submit → herdr send-text + submit, no paste', async () => {
-		const p = ports({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' });
-		const outcome = await deliver('run tests', 'submit', p);
-		assert.deepEqual(p.calls, ['herdr:wQ:p2:true']);
-		assert.strictEqual(outcome, 'herdr');
+	test('an agent pane gets the text by its id, with Enter only on submit', async () => {
+		const { p, calls } = ports();
+		assert.strictEqual(await deliver('run tests', 'submit', PANE, p), 'herdr');
+		assert.strictEqual(await deliver('hello', 'insert', PANE, p), 'herdr');
+		assert.deepStrictEqual(calls, ['herdr:wQ:p2:true', 'herdr:wQ:p2:false']);
 	});
 
-	test('agent+paneId+insert → herdr send-text without submit', async () => {
-		const p = ports({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' });
-		const outcome = await deliver('hello', 'insert', p);
-		assert.deepEqual(p.calls, ['herdr:wQ:p2:false']);
-		assert.strictEqual(outcome, 'herdr');
+	test('herdr typed the text but Enter failed → not-submitted, never pasted a second time', async () => {
+		const { p, calls } = ports({ herdr: 'delivered-not-submitted' });
+		assert.strictEqual(await deliver('run tests', 'submit', PANE, p), 'not-submitted');
+		assert.deepStrictEqual(calls, ['herdr:wQ:p2:true']);
 	});
 
-	test('agent+paneId+submit, herdr resolves "delivered-not-submitted" → not-submitted, no paste, no pressEnter', async () => {
-		const calls: string[] = [];
-		const p: DeliveryPorts = {
-			detectSurface: async () => ({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' }),
-			herdrSend: async (paneId: string, _t: string, submit: boolean) => {
-				calls.push(`herdr:${paneId}:${submit}`);
-				return 'delivered-not-submitted';
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		};
-		const outcome = await deliver('run tests', 'submit', p);
-		assert.deepEqual(calls, ['herdr:wQ:p2:true']);
-		assert.strictEqual(outcome, 'not-submitted');
+	test('herdr rejects (nothing landed) → pasted once into the start target', async () => {
+		const { p, calls } = ports({ herdr: new Error('herdr down') });
+		assert.strictEqual(await deliver('run tests', 'submit', PANE, p), 'pasted');
+		assert.deepStrictEqual(calls, ['herdr:wQ:p2:true', 'paste:5:enter']);
 	});
 
-	test('agent+paneId, herdr rejects (nothing landed) → paste fallback once (+enter on submit)', async () => {
-		const calls: string[] = [];
-		const p: DeliveryPorts = {
-			detectSurface: async () => ({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' }),
-			herdrSend: async () => {
-				throw new Error('herdr down');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		};
-		const outcome = await deliver('run tests', 'submit', p);
-		assert.deepEqual(calls, ['paste', 'enter']);
-		assert.strictEqual(calls.filter((c) => c === 'paste').length, 1, 'paste must be called exactly once — no double delivery');
-		assert.strictEqual(outcome, 'pasted');
+	test('an agent without a pane id is pasted into, with Enter on submit', async () => {
+		const { p, calls } = ports();
+		assert.strictEqual(await deliver('go', 'submit', AGENT_WITHOUT_PANE, p), 'pasted');
+		assert.deepStrictEqual(calls, ['paste:5:enter']);
 	});
 
-	test('paste path, submit+agent, pressEnter rejects → not-submitted (paste already landed, not re-thrown)', async () => {
-		const calls: string[] = [];
-		const p: DeliveryPorts = {
-			detectSurface: async () => ({ class: 'agent', agent: 'claude' }), // no paneId → paste path
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-				throw new Error('Enter failed: could not create event source');
-			},
-			hasAccessibility: async () => true,
-		};
-		const outcome = await deliver('run tests', 'submit', p);
-		assert.deepEqual(calls, ['paste', 'enter']);
-		assert.strictEqual(outcome, 'not-submitted');
+	test('submit elsewhere: pasted without Enter and reported as not sent (VERBA-58)', async () => {
+		const { p, calls } = ports();
+		assert.strictEqual(await deliver('note', 'submit', NOTES, p), 'pasted-no-submit');
+		assert.strictEqual(await deliver('note', 'insert', NOTES, p), 'pasted');
+		assert.deepStrictEqual(calls, ['paste:5', 'paste:5']);
 	});
 
-	test('agent without paneId + submit → paste + enter', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('go', 'submit', {
-			detectSurface: async () => ({ class: 'agent', agent: 'codex' }),
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
+	test('an unknown start target is passed on as such: the native side pastes nowhere', async () => {
+		const { p, calls } = ports({ paste: 'target-lost' });
+		assert.strictEqual(await deliver('x', 'submit', null, p), 'target-lost');
+		assert.deepStrictEqual(calls, ['paste:null']);
+	});
+
+	test('without bringToFront the target must be in front already (continuous dictation)', async () => {
+		const { p, calls } = ports();
+		await deliver('x', 'insert', NOTES, p, false);
+		assert.deepStrictEqual(calls, ['paste:5:stay']);
+	});
+
+	for (const outcome of ['secure-input', 'focus-changed', 'target-lost', 'not-submitted'] as const) {
+		test(`${outcome} is reported as it is, on every surface`, async () => {
+			for (const target of [AGENT_WITHOUT_PANE, NOTES]) {
+				assert.strictEqual(await deliver('x', 'submit', target, ports({ paste: outcome }).p), outcome);
+			}
 		});
-		assert.deepEqual(calls, ['paste', 'enter']);
-		assert.strictEqual(outcome, 'pasted');
+	}
+
+	test('a failed paste rejects', async () => {
+		await assert.rejects(deliver('x', 'insert', NOTES, ports({ paste: new Error('boom') }).p), /boom/);
 	});
 
-	test('generic surface + submit → paste only, never enter', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('note text', 'submit', {
-			detectSurface: async () => ({ class: 'generic' }),
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		});
-		assert.deepEqual(calls, ['paste']);
-		assert.strictEqual(outcome, 'pasted');
-	});
-
-	test('detectSurface throws → treated as generic → paste', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('x', 'insert', {
-			detectSurface: async () => {
-				throw new Error('detect failed');
-			},
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		});
-		assert.deepEqual(calls, ['paste']);
-		assert.strictEqual(outcome, 'pasted');
-	});
-
-	test('secure input → deliver returns secure-input and never presses Enter', async () => {
-		// Under Secure Event Input the paste port leaves the transcript on the
-		// clipboard and reports 'secure-input'. `deliver` must surface that and
-		// must NOT fire Enter (it would be swallowed too), even for submit on an
-		// agent surface.
-		const calls: string[] = [];
-		const outcome = await deliver('run tests', 'submit', {
-			detectSurface: async () => ({ class: 'agent', agent: 'codex' }),
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'secure-input';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		});
-		assert.deepEqual(calls, ['paste']);
-		assert.strictEqual(outcome, 'secure-input');
-	});
-
-	test('herdr path is unaffected by hasAccessibility: false — still delivers via herdr, paste is NOT called', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('run tests', 'submit', {
-			detectSurface: async () => ({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' }),
-			herdrSend: async (paneId: string, _t: string, submit: boolean) => {
-				calls.push(`herdr:${paneId}:${submit}`);
-				return 'delivered';
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => false,
-		});
-		assert.deepEqual(calls, ['herdr:wQ:p2:true'], 'paste must never be called on the herdr path');
-		assert.strictEqual(outcome, 'herdr');
-	});
-
-	test('herdr path with "delivered-not-submitted" is also unaffected by hasAccessibility: false', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('run tests', 'submit', {
-			detectSurface: async () => ({ class: 'agent', agent: 'claude', paneId: 'wQ:p2' }),
-			herdrSend: async (paneId: string, _t: string, submit: boolean) => {
-				calls.push(`herdr:${paneId}:${submit}`);
-				return 'delivered-not-submitted';
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => false,
-		});
-		assert.deepEqual(calls, ['herdr:wQ:p2:true'], 'paste must never be called on the herdr path');
-		assert.strictEqual(outcome, 'not-submitted');
-	});
-
-	test('paste path (generic surface) with hasAccessibility: false → needs-accessibility, paste NOT called', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('note text', 'insert', {
-			detectSurface: async () => ({ class: 'generic' }),
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => false,
-		});
-		assert.deepEqual(calls, [], 'paste must not be called when Accessibility is missing');
-		assert.strictEqual(outcome, 'needs-accessibility');
-	});
-
-	test('paste path (generic surface) with hasAccessibility: true → pastes as before', async () => {
-		const calls: string[] = [];
-		const outcome = await deliver('note text', 'insert', {
-			detectSurface: async () => ({ class: 'generic' }),
-			herdrSend: async () => {
-				throw new Error('unused');
-			},
-			paste: async () => {
-				calls.push('paste');
-				return 'pasted';
-			},
-			pressEnter: async () => {
-				calls.push('enter');
-			},
-			hasAccessibility: async () => true,
-		});
-		assert.deepEqual(calls, ['paste']);
-		assert.strictEqual(outcome, 'pasted');
+	test('missing Accessibility stops only the paste, never herdr', async () => {
+		const { p, calls } = ports({ accessibility: false });
+		assert.strictEqual(await deliver('x', 'submit', PANE, p), 'herdr');
+		assert.strictEqual(await deliver('x', 'insert', NOTES, p), 'needs-accessibility');
+		assert.deepStrictEqual(calls, ['herdr:wQ:p2:true']);
 	});
 });

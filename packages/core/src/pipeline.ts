@@ -6,13 +6,35 @@ export interface PipelineContext {
 	templatePrompt?: string;
 	/** Code snippets retrieved via semantic search for context-aware templates. */
 	contextSnippets?: string[];
+	/**
+	 * True for a plain cleanup — the bundled "Freitext" template, which
+	 * `cleanupContextFor` marks by name. Only then may the local cleanup treat an
+	 * answer far longer than the dictation as the model answering it (VERBA-15);
+	 * other templates may legitimately expand the text.
+	 */
+	plainCleanup?: boolean;
+	/**
+	 * Protected terms for this call only, replacing the service's own list
+	 * (`setGlossary`): the global glossary merged with that of the repo the user
+	 * dictates into (VERBA-87). Unset = the service's list.
+	 */
+	glossary?: readonly string[];
 	/** Text that was selected in the editor when recording started. */
 	selectedText?: string;
-	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"). */
+	/** Text is or may be marked although `selectedText` is unset (macOS, VERBA-89):
+	 * the answer replaces it, so an empty or partial one is an error, as with `selectedText`. */
+	mayReplaceSelection?: boolean;
+	/** ISO 639-1 language code detected by the transcription provider (e.g. "de", "en"), or
+	 *  the fixed cleanup language. Only a hint about the main language: passages in another
+	 *  language stay untranslated (VERBA-77). */
 	detectedLanguage?: string;
+	/** The language with the most words of a recording that mixes languages; `detectedLanguage`
+	 *  is then unset (`cleanupLanguageContext`, VERBA-79). Not part of the prompt: it only keeps
+	 *  the local cleanup's German/English examples away from other languages. */
+	mixedMainLanguage?: string;
 	/** Validated ISO 639 code (e.g. "en"). When set, the cleanup writes its output in
-	 *  this language regardless of the transcript language, overriding the same-language
-	 *  hint. Branded as {@link LanguageCode} so only a value that passed
+	 *  this language regardless of the transcript language, overriding the main-language
+	 *  hint and the keep-languages rule. Branded as {@link LanguageCode} so only a value that passed
 	 *  {@link toLanguageCode} can be assigned — an unvalidated string cannot reach the prompt. */
 	outputLanguage?: LanguageCode;
 }

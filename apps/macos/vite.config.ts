@@ -29,6 +29,10 @@ export default defineConfig({
 			input: {
 				main: 'index.html',
 				hud: 'hud.html',
+				history: 'history.html',
+				costs: 'costs.html',
+				keys: 'keys.html',
+				welcome: 'welcome.html',
 			},
 		},
 	},

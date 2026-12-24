@@ -1,20 +1,51 @@
+mod about;
 mod activation;
 mod audio;
+// Used by build.rs (via #[path]); compiled here only for its tests.
+#[cfg(test)]
+mod build_stamp;
 mod cancel;
+mod clipboard;
 mod config;
+mod context_hints;
+mod costs;
 mod deliver;
 mod detect;
+mod dictation_target;
 mod env;
+mod focus;
+mod fsutil;
 mod grepai;
 mod heartbeat;
+/// Public: the read-only `HistoryReader` is the contract for external readers
+/// (VERBA-14 MCP server).
+pub mod history;
+mod history_cmd;
 mod http;
+mod i18n;
+mod keys;
 mod hud;
+mod main_window;
+mod mcp_host;
 mod menu;
+mod menu_shortcut;
+mod models;
+mod ollama;
 mod paste;
+mod paste_last;
+mod permissions;
+mod project_glossary;
 mod secret;
+mod selection;
+mod selection_copy;
 mod store;
+mod streaming;
+mod tap_liveness;
 mod transcribe;
 mod tray;
+mod updates;
+mod welcome;
+mod whisper_local;
 
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
@@ -68,39 +99,113 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(CaptureState::default())
+        // Continuous dictation session (VERBA-65, see streaming.rs).
+        .manage(streaming::ContinuousState::default())
         // Registry of in-flight cancellable native HTTP requests (TF-521):
-        // `anthropic_fetch`/`deepgram_transcribe` register a token here and
+        // `anthropic_fetch`(`_stream`)/`deepgram_transcribe` register a token here and
         // `cancel_request` cancels it when the frontend aborts. See cancel.rs.
         .manage(cancel::CancelRegistry::default())
         // Shared flag driving the run-loop heartbeat (see heartbeat.rs): the
         // frontend flips it around the transcribe/cleanup/deliver flow.
         .manage(heartbeat::DictationActive::default())
+        // Input Monitoring / Accessibility grants, checked passively at startup
+        // and re-polled; drives the tray permission notice (see permissions.rs).
+        .manage(permissions::PermissionState::new(permissions::check()))
+        // Target app of a re-insert from the history window (VERBA-13).
+        .manage(history_cmd::HistoryWindowState::default())
+        // Every window is created once and only ever hidden, never destroyed: the
+        // WebView of `main` runs the dictation flow (VERBA-97). Closing hands focus
+        // back to the app the window was opened from.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                match window.label() {
+                    history_cmd::WINDOW => drop(tauri::async_runtime::spawn(history_cmd::close_window(app))),
+                    welcome::WINDOW => drop(tauri::async_runtime::spawn(welcome::close_window(app))),
+                    costs::WINDOW => drop(tauri::async_runtime::spawn(costs::close_window(app))),
+                    keys::WINDOW => drop(tauri::async_runtime::spawn(keys::close_window(app))),
+                    main_window::WINDOW => drop(tauri::async_runtime::spawn(main_window::close_window(app))),
+                    _ => {
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            i18n::ui_language,
             audio::start_capture,
             audio::stop_capture,
             cancel::cancel_request,
             config::read_config,
+            costs::costs_publish,
+            costs::costs_snapshot,
+            costs::costs_reset,
+            costs::costs_close,
             deliver::herdr_send,
             env::env_var,
+            focus::frontmost_app_pid,
+            focus::restore_focus,
             grepai::grepai_search,
             heartbeat::set_dictation_active,
+            main_window::main_window_reveal,
+            keys::keys_status,
+            keys::keys_set,
+            keys::keys_delete,
+            keys::keys_close,
+            history_cmd::frontmost_app_info,
+            history_cmd::history_insert,
+            history_cmd::history_search,
+            history_cmd::history_delete,
+            history_cmd::history_prune,
+            history_cmd::history_clear,
+            history_cmd::history_delete_audio,
+            history_cmd::history_copy,
+            history_cmd::history_reinsert,
+            paste_last::history_paste_last,
+            history_cmd::history_close,
+            history_cmd::history_target_app,
+            history_cmd::discard_capture,
             http::anthropic_fetch,
+            http::anthropic_fetch_stream,
+            ollama::ollama_request,
             hud::set_hud_state,
             hud::set_hud_message,
+            menu_shortcut::open_tray_menu,
+            menu_shortcut::set_menu_shortcut,
             paste::has_accessibility_permission,
             paste::open_accessibility_settings,
-            paste::paste_text,
-            paste::press_enter,
-            detect::detect_surface,
+            dictation_target::capture_target,
+            dictation_target::target_in_front,
+            dictation_target::paste_to_target,
+            context_hints::context_hints,
+            project_glossary::project_glossary,
+            selection::selected_text,
+            selection_copy::copy_selected_text,
             secret::secret_get,
             secret::secret_set,
             secret::secret_delete,
             store::kv_load,
             store::kv_set,
+            streaming::continuous_start,
+            streaming::continuous_stop,
+            streaming::continuous_cancel,
+            streaming::continuous_hold_text,
             transcribe::deepgram_transcribe,
+            models::whisper_model_status,
+            whisper_local::whisper_transcribe,
+            whisper_local::whisper_preload,
             tray::set_tray_state,
+            welcome::welcome_status,
+            welcome::welcome_open_settings,
+            welcome::welcome_restart,
+            welcome::welcome_close,
         ])
         .setup(|app| {
+            // Interface language first (VERBA-50): the event tap below may
+            // already report an error in it.
+            i18n::refresh();
+            eprintln!("[Verba] {}", about::current_version_line());
             // Menu-bar-only app: no Dock icon (macOS "accessory" activation).
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -109,6 +214,11 @@ pub fn run() {
             // dictation flow otherwise stalls at "Transcribing…"/"Processing…".
             #[cfg(target_os = "macos")]
             disable_app_nap();
+
+            // Esc that closes an open tray menu (also one opened by a click) must
+            // not discard a running recording (VERBA-47).
+            #[cfg(target_os = "macos")]
+            menu_shortcut::install_menu_tracking_observers();
 
             // Push-to-Talk-Event-Tap (rechts-Cmd → insert, rechts-Option → submit)
             // auf eigenem CFRunLoop-Thread; UAT-verifiziert (Task 8).
@@ -120,6 +230,13 @@ pub fn run() {
             // "Verarbeite mit Claude…" until a key press (see heartbeat.rs).
             let dictation_active = app.state::<heartbeat::DictationActive>().0.clone();
             heartbeat::start(app.handle().clone(), dictation_active);
+
+            // Dictation history (VERBA-13): SQLite in the app data dir. A failure
+            // to open it disables history only; the app still starts.
+            app.manage(history::HistoryState::open(app.path().app_data_dir().ok()));
+            // Whisper models for offline transcription (VERBA-17), in the app
+            // data dir as well; needed before the tray lists them.
+            models::init(app.path().app_data_dir().ok());
 
             let menu = menu::build_settings_menu(app.handle())?;
 
@@ -134,6 +251,21 @@ pub fn run() {
                 .tooltip("Verba")
                 .on_menu_event(|app, event| menu::handle_menu_event(app, event.id.as_ref()))
                 .build(app)?;
+
+            // Surface a missing Input Monitoring / Accessibility grant in the tray
+            // ("⚠" title + tooltip; the menu already carries the notice entries)
+            // and keep re-checking so it clears once the user grants access.
+            permissions::report_startup(app.handle());
+            permissions::start_polling(app.handle().clone());
+
+            // MCP server (VERBA-14): with `mcp.autoStart: true` start verba-mcp
+            // --http as a child on its own thread (keys over stdin; see mcp_host.rs).
+            mcp_host::start(app.handle().clone());
+            // Update notice (VERBA-10): background check for a newer macOS
+            // release; tray entry only, never downloads anything.
+            updates::start(app.handle().clone());
+            // First launch (VERBA-10): explain the three macOS permissions once.
+            welcome::show_on_first_launch(app.handle());
 
             Ok(())
         })

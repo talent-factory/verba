@@ -12,7 +12,7 @@ A template is an object with this shape (`Template` in `packages/core/src/config
 | `prompt` | String | Yes | System prompt sent to Claude |
 | `icon` | String | No | Optional emoji, shown in the macOS tray menu; ignored by VS Code |
 | `contextAware` | Boolean | No | If `true`, includes code context from semantic search (VS Code only — inert on macOS) |
-| `fileTypes` | String[] | No | Auto-selects this template based on the active file's language (VS Code only — inert on macOS) |
+| `fileTypes` | String[] | No | Auto-selects this template based on the active file's language (VS Code: the active editor; macOS: the file named in the window title of an app in `editorApps`) |
 
 ## Built-in Templates
 
@@ -28,12 +28,12 @@ Verba ships with **9** default templates, defined once in `packages/core/src/con
 | **Code Comment** | Generates a code comment based on transcript and surrounding code | Yes |
 | **Explain Code** | Answers questions about code using transcript and codebase context | Yes |
 | **Claude Code Prompt** | Converts transcript into a prompt for Claude Code with file references | Yes |
-| **Transform Selection** | Applies a spoken instruction to transform the currently selected text | |
+| **Transform Selection** | Applies a spoken instruction to transform the currently selected text (macOS: switch on [`cleanup.selectionContext`](../macos/usage.md#working-on-selected-text) first) | |
 
 ## Selecting a Template
 
 - **VS Code** — on first dictation, Verba shows the Quick Pick menu for template selection. After that, your last template is automatically reused — press `Cmd+Alt+V` to start recording immediately. To switch templates, press `Cmd+Alt+T` (Mac) / `Ctrl+Alt+T` (Windows/Linux); the status bar always shows the currently active template.
-- **macOS** — pick the active template from the tray's **Vorlage** submenu. The choice is written back to `activeTemplate` in `~/.config/verba/config.json` and stays active until changed again.
+- **macOS** — pick the active template from the tray's **Vorlage** submenu. The choice is written back to `activeTemplate` in `~/.config/verba/config.json` and applies whenever no template is [chosen automatically](../macos/usage.md#automatic-template-choice) by the target app or file type (`autoSelectTemplate`, on by default).
 
 ## Context-Aware Templates
 

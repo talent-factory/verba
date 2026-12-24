@@ -112,6 +112,31 @@ where
     }
 }
 
+/// Like [`run_cancellable`], but hands the token to `make`, so work that a
+/// dropped future cannot stop — a blocking whisper.cpp run on another thread
+/// (VERBA-17) — can poll it and end itself. Without an `id` the token is a
+/// fresh one nobody cancels.
+pub async fn run_cancellable_with<F, Fut, T>(
+    registry: &CancelRegistry,
+    id: Option<&str>,
+    make: F,
+) -> Result<T, Cancelled>
+where
+    F: FnOnce(CancellationToken) -> Fut,
+    Fut: Future<Output = T>,
+{
+    let Some(id) = id else {
+        return Ok(make(CancellationToken::new()).await);
+    };
+    let token = registry.register(id);
+    let _guard = UnregisterGuard { registry, id };
+    let fut = make(token.clone());
+    select! {
+        _ = token.cancelled() => Err(Cancelled),
+        out = fut => Ok(out),
+    }
+}
+
 /// Removes a registry entry on drop — see [`run_cancellable`].
 struct UnregisterGuard<'a> {
     registry: &'a CancelRegistry,
@@ -211,5 +236,35 @@ mod tests {
 
         assert_eq!(out, Err(Cancelled));
         assert_eq!(reg.len(), 0, "the token must be cleaned up after cancellation");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_cancellable_with_hands_the_cancelled_token_to_the_work() {
+        let reg = Arc::new(CancelRegistry::default());
+        let reg2 = reg.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        let handle = tokio::spawn(async move {
+            run_cancellable_with(&reg2, Some("id-1"), |token| async move {
+                let _ = tx.send(token);
+                std::future::pending::<u8>().await
+            })
+            .await
+        });
+        let token = rx.await.expect("token handed over");
+        assert!(!token.is_cancelled());
+        reg.cancel("id-1");
+
+        assert_eq!(handle.await.expect("task panicked"), Err(Cancelled));
+        assert!(token.is_cancelled(), "blocking work polling the token sees the cancel");
+        assert_eq!(reg.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn run_cancellable_with_without_id_runs_with_a_fresh_token() {
+        let reg = CancelRegistry::default();
+        let out = run_cancellable_with(&reg, None, |token| async move { token.is_cancelled() }).await;
+        assert_eq!(out, Ok(false));
+        assert_eq!(reg.len(), 0);
     }
 }

@@ -7,76 +7,23 @@
  */
 
 import type * as vscode from 'vscode';
-import { CostTracker, UsageRecord } from './costTracker';
+import {
+	aggregateRecords,
+	formatAudioDuration,
+	formatCost,
+	formatTokens,
+	providerDisplayName,
+	type AggregatedModel,
+	type CostTracker,
+} from '@verba/core';
 
-export interface AggregatedModel {
-	model: string;
-	provider: 'openai' | 'anthropic' | 'deepgram';
-	category: 'Transcription' | 'Embedding' | 'Processing' | 'Unknown';
-	totalCostUsd: number;
-	inputTokens?: number;
-	outputTokens?: number;
-	audioDurationSec?: number;
-}
-
-const MODEL_CATEGORY_MAP: Record<string, AggregatedModel['category']> = {
-	'nova-3': 'Transcription',
-	'text-embedding-3-small': 'Embedding',
-	'claude-haiku-4-5-20251001': 'Processing',
-};
-
-function formatCost(cost: number): string {
-	return `$${cost.toFixed(4)}`;
-}
-
-function formatTokens(count: number): string {
-	return count.toLocaleString('en-US');
-}
-
-function formatAudioDuration(seconds: number): string {
-	const minutes = seconds / 60;
-	return `${minutes.toFixed(1)} min`;
-}
+// Aggregation and formatting live in `@verba/core` (shared with the macOS app,
+// VERBA-51); re-exported so existing imports keep working.
+export { aggregateRecords };
+export type { AggregatedModel };
 
 function escapeHtml(s: string): string {
 	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-/**
- * Groups UsageRecords by model, summing costs, tokens, and audio duration.
- */
-export function aggregateRecords(records: UsageRecord[]): AggregatedModel[] {
-	const map = new Map<string, AggregatedModel>();
-
-	for (const record of records) {
-		let agg = map.get(record.model);
-		if (!agg) {
-			agg = {
-				model: record.model,
-				provider: record.provider,
-				category: MODEL_CATEGORY_MAP[record.model] ?? 'Unknown',
-				totalCostUsd: 0,
-				inputTokens: undefined,
-				outputTokens: undefined,
-				audioDurationSec: undefined,
-			};
-			map.set(record.model, agg);
-		}
-
-		agg.totalCostUsd += record.costUsd;
-
-		if (record.inputTokens !== undefined) {
-			agg.inputTokens = (agg.inputTokens ?? 0) + record.inputTokens;
-		}
-		if (record.outputTokens !== undefined) {
-			agg.outputTokens = (agg.outputTokens ?? 0) + record.outputTokens;
-		}
-		if (record.audioDurationSec !== undefined) {
-			agg.audioDurationSec = (agg.audioDurationSec ?? 0) + record.audioDurationSec;
-		}
-	}
-
-	return Array.from(map.values());
 }
 
 function buildUsageDetails(model: AggregatedModel): string {
@@ -124,7 +71,7 @@ export function buildCostOverviewHtml(
 	} else {
 		const grouped = new Map<string, AggregatedModel[]>();
 		for (const model of models) {
-			const providerName = model.provider === 'deepgram' ? 'Deepgram' : model.provider === 'openai' ? 'OpenAI' : 'Anthropic';
+			const providerName = providerDisplayName(model.provider);
 			if (!grouped.has(providerName)) {
 				grouped.set(providerName, []);
 			}

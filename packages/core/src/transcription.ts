@@ -1,3 +1,6 @@
+import type { KeytermTruncation } from './keytermTruncation';
+import type { PipelineContext } from './pipeline';
+
 /**
  * Platform-agnostic transcription contracts shared by all backends.
  *
@@ -9,8 +12,28 @@
 /** Result of a transcription operation: the transcript plus an optional detected language. */
 export interface TranscriptionResult {
 	text: string;
-	/** ISO 639-1 language code detected by the backend (e.g. "de", "en"). Undefined when unavailable. */
+	/** ISO 639-1 language code detected by the backend (e.g. "de", "en"); for a recording that
+	 *  mixes languages the one with the most words (VERBA-79). Undefined when unavailable. */
 	detectedLanguage?: string;
+	/** Set when the recording mixes languages; see {@link cleanupLanguageContext}. */
+	mixedLanguages?: true;
+	/** Set when Deepgram did not get every term of the `glossary` argument as a keyterm (VERBA-84). */
+	keytermTruncation?: KeytermTruncation;
+}
+
+/**
+ * What a host tells the cleanup about the language: the detected one, or for a
+ * recording that mixes languages only `mixedMainLanguage`, which never reaches
+ * the prompt (VERBA-79). Measured with Claude, even the "main language" hint
+ * made the *Markdown* and *E-Mail* templates translate the other part of a
+ * mixed dictation more often than no hint did.
+ */
+export function cleanupLanguageContext(
+	result: Pick<TranscriptionResult, 'detectedLanguage' | 'mixedLanguages'>,
+): Pick<PipelineContext, 'detectedLanguage' | 'mixedMainLanguage'> {
+	return result.mixedLanguages
+		? { mixedMainLanguage: result.detectedLanguage }
+		: { detectedLanguage: result.detectedLanguage };
 }
 
 /** A transcription strategy. Given an audio source, produces a transcript. */

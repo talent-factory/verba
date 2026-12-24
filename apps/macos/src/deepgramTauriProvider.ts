@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import type { SecretStore, TranscriptionBackend, TranscriptionResult, ApiKeyPrompt } from '@verba/core';
-import { validateTranscript, API_KEY_STORAGE_KEY, truncateKeyterms, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
+import type { SecretStore, TranscriptionBackend, TranscriptionResult } from '@verba/core';
+import { validateTranscript, deleteApiKeyIfUnchanged, REPLACED_DEEPGRAM_API_KEY_MESSAGE, API_KEY_STORAGE_KEY, truncateKeyterms, fallbackKeyterms, keytermTruncation, resolveApiKey, INVALID_DEEPGRAM_API_KEY_MESSAGE } from '@verba/core';
 
 // Keep in sync with `DEEPGRAM_UNAUTHORIZED` in
 // `../src-tauri/src/transcribe.rs` — there is no shared type across the
@@ -16,6 +16,19 @@ const UNAUTHORIZED_SENTINEL = 'deepgram_unauthorized';
  */
 export const ENV_PINNED_DEEPGRAM_API_KEY_MESSAGE =
 	'The Deepgram API key from the environment (VERBA_DEEPGRAM_API_KEY / DEEPGRAM_API_KEY) is invalid. Unset or correct that variable and restart Verba.';
+
+/**
+ * Key prompt; `signal` (from {@link DeepgramTauriProvider.prepareApiKey}) aborts
+ * with the controller's key-prep timeout. A plain core `ApiKeyPrompt` fits too.
+ */
+export type DeepgramKeyPrompt = (signal?: AbortSignal) => Promise<string | undefined>;
+
+/** Reply of `deepgram_transcribe` (`TranscriptionResult` in `transcribe.rs`). */
+type NativeResult = TranscriptionResult & {
+	audioDurationSec?: number;
+	/** Keyterms the answered request carried; fewer than passed after a fallback (VERBA-82/84). */
+	keytermsSent?: number;
+};
 
 /** Matches the shape of `@tauri-apps/api/core`'s `invoke`, narrowed to what this class needs. */
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -39,9 +52,13 @@ type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export class DeepgramTauriProvider implements TranscriptionBackend {
 	readonly name = 'Deepgram Transcription (native)';
 	private readonly secretStorage: SecretStore;
-	private readonly promptForApiKey: ApiKeyPrompt;
+	private readonly promptForApiKey: DeepgramKeyPrompt;
 	private readonly invoke: Invoke;
 	private language: string;
+	/** Key resolved by {@link prepareApiKey}, consumed by the next {@link transcribe}. */
+	private preparedApiKey: string | undefined;
+	/** Audio seconds of the last successful (billed) request; see {@link takeBilledAudioSec}. */
+	private billedAudioSec: number | undefined;
 
 	/**
 	 * @param invoke Defaults to the real Tauri `invoke`. Injectable so tests
@@ -52,7 +69,7 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 	 */
 	constructor(
 		secretStorage: SecretStore,
-		promptForApiKey: ApiKeyPrompt,
+		promptForApiKey: DeepgramKeyPrompt,
 		invoke: Invoke = tauriInvoke,
 		language: string = 'multi',
 	) {
@@ -60,6 +77,51 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		this.promptForApiKey = promptForApiKey;
 		this.invoke = invoke;
 		this.language = language;
+	}
+
+	/**
+	 * Resolves the API key ahead of {@link transcribe} and keeps it for the next
+	 * call only. Lets the controller resolve it outside the transcribe timeout (a
+	 * Keychain access dialog or the key prompt waits on the user), and keeps a
+	 * key whose Keychain save failed usable for that call instead of prompting twice.
+	 * `signal` is handed to the prompt, so a flow that already timed out (e.g.
+	 * while a slow Keychain dialog was open) opens no late form.
+	 */
+	async prepareApiKey(signal?: AbortSignal): Promise<void> {
+		this.preparedApiKey = await resolveApiKey(this.secretStorage, () => this.promptForApiKey(signal), API_KEY_STORAGE_KEY);
+	}
+
+	/**
+	 * The key for a continuous session (VERBA-65), which streams over its own
+	 * native socket: stored, or asked for exactly as before a dictation.
+	 */
+	async liveApiKey(signal?: AbortSignal): Promise<string> {
+		return resolveApiKey(this.secretStorage, () => this.promptForApiKey(signal), API_KEY_STORAGE_KEY);
+	}
+
+	/**
+	 * Deepgram refused `usedKey` for a continuous session: forget it, as after a
+	 * refused dictation — unless it was replaced meanwhile (VERBA-64 key
+	 * window), then the new key stays — and return the message to show.
+	 */
+	async rejectApiKey(usedKey: string): Promise<string> {
+		if (!await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, usedKey)) {
+			return REPLACED_DEEPGRAM_API_KEY_MESSAGE;
+		}
+		return this.invalidKeyMessage();
+	}
+
+	/**
+	 * Returns and clears the audio length Deepgram billed for the last request
+	 * (VERBA-51 cost tracking). Set as soon as Deepgram answered successfully —
+	 * also when the transcript then turns out empty (`NoSpeechError`), since
+	 * Deepgram bills that call too. `undefined` if no billed request happened
+	 * since the last take (failed or cancelled calls are not billed).
+	 */
+	takeBilledAudioSec(): number | undefined {
+		const sec = this.billedAudioSec;
+		this.billedAudioSec = undefined;
+		return sec;
 	}
 
 	/** Updates the Deepgram language used by subsequent transcriptions. */
@@ -79,8 +141,13 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			throw new DOMException('The operation was aborted.', 'AbortError');
 		}
 
-		const apiKey = await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
-		const keyterms = glossary?.length ? truncateKeyterms(glossary) : [];
+		const apiKey = this.preparedApiKey
+			?? await resolveApiKey(this.secretStorage, this.promptForApiKey, API_KEY_STORAGE_KEY);
+		this.preparedApiKey = undefined;
+		const keyterms = glossary?.length ? truncateKeyterms(glossary, this.language) : [];
+		// Rust sends `fallbackKeyterms` once if Deepgram rejects `keyterms` as over
+		// its limit, and remembers the rejection itself (VERBA-82).
+		const fallback = keyterms.length ? fallbackKeyterms(keyterms) : null;
 
 		const requestId = crypto.randomUUID();
 		// A dispatched Tauri `invoke` can't be cancelled, so on abort fire
@@ -89,18 +156,21 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 		const onAbort = (): void => { void this.invoke('cancel_request', { requestId }).catch(() => {}); };
 		signal?.addEventListener('abort', onAbort, { once: true });
 
-		let result: TranscriptionResult;
+		let result: NativeResult;
 		try {
-			result = await this.invoke<TranscriptionResult>('deepgram_transcribe', {
+			result = await this.invoke<NativeResult>('deepgram_transcribe', {
 				apiKey,
 				audioPath: source,
 				keyterms,
+				fallbackKeyterms: fallback,
 				language: this.language,
 				requestId,
 			});
 		} catch (err: unknown) {
 			if (err === UNAUTHORIZED_SENTINEL || (err instanceof Error && err.message === UNAUTHORIZED_SENTINEL)) {
-				await this.secretStorage.delete(API_KEY_STORAGE_KEY);
+				if (!await deleteApiKeyIfUnchanged(this.secretStorage, API_KEY_STORAGE_KEY, apiKey)) {
+					throw new Error(REPLACED_DEEPGRAM_API_KEY_MESSAGE);
+				}
 				throw new Error(await this.invalidKeyMessage());
 			}
 			const detail = err instanceof Error ? err.message : String(err);
@@ -109,7 +179,17 @@ export class DeepgramTauriProvider implements TranscriptionBackend {
 			signal?.removeEventListener('abort', onAbort);
 		}
 
-		return { text: validateTranscript(result.text), detectedLanguage: result.detectedLanguage };
+		// Before validating: an empty transcript (NoSpeechError) was billed too.
+		if (typeof result.audioDurationSec === 'number' && result.audioDurationSec > 0) {
+			this.billedAudioSec = result.audioDurationSec;
+		}
+		const truncation = keytermTruncation(result.keytermsSent ?? keyterms.length, glossary?.length ?? 0);
+		return {
+			text: validateTranscript(result.text),
+			detectedLanguage: result.detectedLanguage,
+			...(result.mixedLanguages ? { mixedLanguages: true as const } : {}),
+			...(truncation ? { keytermTruncation: truncation } : {}),
+		};
 	}
 
 	/**

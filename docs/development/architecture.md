@@ -6,7 +6,8 @@ pipeline — recording orchestration contracts, Claude post-processing
 (`CleanupService`), the config schema, and the adapter interfaces that let the
 same logic run inside very different runtimes. The two hosts are the VS Code
 extension (repo root, the shipped flagship) and the macOS app (`apps/macos`, a
-Tauri menu-bar app, **Public Beta**, build-from-source only).
+Tauri menu-bar app, version 1.1.0, installed from a signed, notarized DMG or
+built from source).
 
 ## Monorepo layout
 
@@ -17,7 +18,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root
 |------|---------|---------|
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider. Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
-| `apps/macos` | Tauri app (unpublished) | The macOS app — system-wide menu-bar dictation, **Public Beta**. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `apps/macos` | Tauri app (not on npm) | The macOS app — system-wide menu-bar dictation, version 1.1.0, DMG via GitHub Releases or built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
 
 ```
                     packages/core (@verba/core)
@@ -25,7 +26,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root
                               │  compiled to dist/
               ┌───────────────┴────────────────┐
               │                                 │
-   repo root — VS Code host           apps/macos — macOS host (Beta)
+   repo root — VS Code host           apps/macos — macOS host
 ```
 
 ### Hosts import `dist/`, not `src/`
@@ -62,7 +63,7 @@ Microphone --> ffmpeg (WAV) --> Deepgram API    --> Claude API --> Editor/Termin
 3. **Post-processing** — the transcript is sent to Claude with the active
    template's prompt. Context-aware templates additionally pull in code
    snippets from semantic search over the workspace.
-4. **Insertion** — the processed text is inserted at the cursor position in
+4. **Insertion** — the processed text is inserted at the start position in
    the editor, or pasted into the terminal.
 
 | Module | Responsibility |
@@ -78,11 +79,12 @@ Microphone --> ffmpeg (WAV) --> Deepgram API    --> Claude API --> Editor/Termin
 | `core/pipeline.ts` | Processing stage orchestration |
 | `templatePicker.ts` | Quick Pick menu for template selection with auto-reuse |
 | `insertText.ts` | Text insertion into editor or terminal (multi-cursor, selection replacement) |
+| `dictationTarget.ts`, `dictationTargetHost.ts` | Start target (VERBA-97): fixes file and selections or terminal at recording start and inserts there |
 | `statusBarManager.ts` | Status bar display (Idle/Recording/Transcribing/Processing with character counter) |
 | `costTracker.ts` | API usage cost tracking with persistence via globalState |
 | `costOverviewPanel.ts` | WebView panel for cost overview (card layout, session/total toggle) |
 | `wavDuration.ts` | WAV file duration calculation from PCM header (for Deepgram cost tracking) |
-| `glossaryGenerator.ts` | Scans workspace for project-specific glossary terms (metadata, symbols, docs) |
+| `glossaryScanHost.ts` | File access of the glossary generator for a workspace folder; scan, ranking and limit live in `@verba/core` (`glossaryGenerator.ts`, shared with `verba-mcp`) |
 | `historyManager.ts` | Dictation history with globalState persistence and full-text search |
 | `historyCommands.ts` | Quick Pick UI for browsing, searching, and acting on history entries |
 | `continuousRecorder.ts` | Deepgram WebSocket streaming, ffmpeg audio capture, EventEmitter |
@@ -132,13 +134,15 @@ The `recorder.ts` module handles platform differences:
 | Linux | PulseAudio | `pactl list sources` |
 | Windows | DirectShow | `ffmpeg -f dshow -list_devices` + PowerShell fallback |
 
-## macOS host (Beta)
+## macOS host
 
 The macOS app is a Tauri menu-bar app that reuses `@verba/core`'s pipeline and
 `CleanupService` for a system-wide dictation experience — a global hotkey
-dictates into whatever app currently has focus, not just VS Code. It is a
-**Public Beta**: no signed/notarized distributable yet, so it runs from
-source via `just macos-dev`.
+dictates into whatever app has focus at the start, not just VS Code. It is
+stable (version 1.1.0) and installed from the signed, notarized Apple Silicon
+DMG on GitHub Releases (tags `macos-v…`, built by
+`.github/workflows/macos-release.yml`) or built from source
+(`just macos-build`; `just macos-dev` for development).
 
 ```
 Microphone --> cpal (WAV) --> native Deepgram (Rust REST) --> Claude API (Template) --> Accessibility paste
@@ -161,7 +165,10 @@ Transcription on this host is a native Rust REST call rather than
 | `apps/macos/src-tauri/src/menu.rs` | Tray settings menu (provider, cleanup/transcription language, active template); writes the config file and emits `config:changed` |
 | `apps/macos/src-tauri/src/store.rs` | JSON-file key/value store backing the frontend `TauriKeyValueStore` |
 | `apps/macos/src-tauri/src/transcribe.rs` | Native Deepgram REST transcription call (Rust), replacing the SDK-based provider that cannot run in the WebView |
-| `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `paste_text`: clipboard write, synthetic ⌘V, previous-clipboard restore |
+| `apps/macos/src-tauri/src/paste.rs` | Accessibility permission check and `HeldClipboard` / `paste_text_blocking`: clipboard write, synthetic ⌘V, previous-clipboard restore |
+| `apps/macos/src-tauri/src/clipboard.rs` | Saves and restores the whole clipboard (all items and types), detects VS Code's copy metadata |
+| `apps/macos/src-tauri/src/selection_copy.rs` | Opt-in ⌘C to read the selection of apps that do not report it |
+| `apps/macos/src-tauri/src/dictation_target.rs` | Start target (VERBA-97): `capture_target`, `target_in_front`, `paste_to_target` |
 | `apps/macos/src-tauri/src/audio.rs` | Native microphone capture via `cpal`, written to WAV on a dedicated capture thread |
 | `apps/macos/src-tauri/src/hud.rs` | Floating, non-activating HUD window (show/hide/position owned by Rust so it never steals focus) |
 | `apps/macos/src-tauri/src/lib.rs` | App entry point: registers plugins, tray, and Tauri commands |

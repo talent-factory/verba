@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "welcome",
+  "description": "Getting-started window (VERBA-10): events only; no shortcuts, no notifications",
+  "windows": ["welcome"],
+  "permissions": ["core:default", "core:event:default"]
+}

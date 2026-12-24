@@ -1,4 +1,7 @@
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { KeyPromptHandle } from './keyPrompt';
+import { t } from './i18n';
 
 /**
  * Minimal DOM UI for the (normally hidden) main window. M2 uses it to show a
@@ -9,9 +12,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 /** Brings the main window to the foreground. */
 async function reveal(): Promise<void> {
 	try {
-		const win = getCurrentWindow();
-		await win.show();
-		await win.setFocus();
+		await invoke('main_window_reveal');
 	} catch (err) {
 		console.warn('[Verba] Failed to reveal window:', err);
 	}
@@ -27,7 +28,7 @@ export async function showTranscript(text: string): Promise<void> {
 	await reveal();
 	const out = document.getElementById('transcript') ?? createTranscriptEl();
 	out.textContent = text;
-	setStatus('Transcript:');
+	setStatus(t('ui.transcript'));
 }
 
 function createTranscriptEl(): HTMLElement {
@@ -43,13 +44,32 @@ export function setPhase(text: string): void {
 	setStatus(text);
 }
 
+/** Cancels what is open in the window; each removes itself when it closes. */
+const openPrompts = new Set<() => void>();
+
 /**
- * Prompts the user for an API key in the main window and resolves with the
- * entered value (or undefined if cancelled). Used as the core `ApiKeyPrompt`.
+ * The user closed the window (it is only hidden): counts as Cancel, since the
+ * dictation flow waits for the answer.
  */
-export async function promptForApiKey(label: string): Promise<string | undefined> {
+export function cancelOpenPrompts(): void {
+	for (const cancel of [...openPrompts]) { cancel(); }
+}
+
+/** Hides the main window (after a key prompt, so focus can go back to the target app). */
+export async function hideWindow(): Promise<void> {
+	await getCurrentWindow().hide();
+}
+
+/**
+ * Reveals the main window with an API-key form. The handle's `result` settles
+ * with the entered value (or undefined on Cancel / dismiss); `dismiss()` removes
+ * the form. Never call this directly in the dictation flow — go through
+ * `KeyPromptCoordinator`, which hides the window and hands focus back afterwards.
+ */
+export async function showKeyForm(label: string): Promise<KeyPromptHandle> {
 	await reveal();
-	return new Promise((resolve) => {
+	let dismiss = (): void => {};
+	const result = new Promise<string | undefined>((resolve) => {
 		const app = document.getElementById('app');
 		if (!app) { resolve(undefined); return; }
 
@@ -60,27 +80,30 @@ export async function promptForApiKey(label: string): Promise<string | undefined
 		input.autofocus = true;
 		const submit = document.createElement('button');
 		submit.type = 'submit';
-		submit.textContent = 'Save';
+		submit.textContent = t('ui.save');
 		const cancel = document.createElement('button');
 		cancel.type = 'button';
-		cancel.textContent = 'Cancel';
+		cancel.textContent = t('ui.cancel');
 
-		const cleanup = () => form.remove();
+		const close = (value: string | undefined): void => {
+			form.remove();
+			openPrompts.delete(dismiss);
+			resolve(value);
+		};
 		form.addEventListener('submit', (e) => {
 			e.preventDefault();
 			const value = input.value.trim();
-			cleanup();
-			resolve(value.length > 0 ? value : undefined);
+			close(value.length > 0 ? value : undefined);
 		});
-		cancel.addEventListener('click', () => {
-			cleanup();
-			resolve(undefined);
-		});
+		cancel.addEventListener('click', () => close(undefined));
+		dismiss = () => close(undefined);
+		openPrompts.add(dismiss);
 
 		form.append(input, submit, cancel);
 		app.appendChild(form);
 		input.focus();
 	});
+	return { result, dismiss: () => dismiss() };
 }
 
 /**
@@ -104,29 +127,28 @@ export async function showAccessibilityOnboarding(onOpenSettings: () => Promise<
 		box.id = 'accessibility-onboarding';
 
 		const message = document.createElement('p');
-		message.textContent =
-			'Verba needs Accessibility permission to paste into other apps. ' +
-			'Grant it in System Settings, then press the hotkey again to dictate.';
+		message.textContent = t('ui.accessibilityNeeded');
 
 		const openSettings = document.createElement('button');
 		openSettings.type = 'button';
-		openSettings.textContent = 'Open System Settings';
+		openSettings.textContent = t('ui.openSystemSettings');
 		openSettings.addEventListener('click', () => {
 			onOpenSettings().catch((err) => {
 				console.warn('[Verba] Failed to open Accessibility settings:', err);
-				message.textContent =
-					'Could not open System Settings automatically. Open it manually: ' +
-					'System Settings → Privacy & Security → Accessibility.';
+				message.textContent = t('ui.openSettingsFailed');
 			});
 		});
 
 		const dismiss = document.createElement('button');
 		dismiss.type = 'button';
-		dismiss.textContent = 'Dismiss';
-		dismiss.addEventListener('click', () => {
+		dismiss.textContent = t('ui.dismiss');
+		const close = (): void => {
 			box.remove();
+			openPrompts.delete(close);
 			resolve();
-		});
+		};
+		openPrompts.add(close);
+		dismiss.addEventListener('click', close);
 
 		box.append(message, openSettings, dismiss);
 		app.appendChild(box);

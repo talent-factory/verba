@@ -27,6 +27,20 @@ export interface TranscriptEvent {
 }
 
 /**
+ * What to do with a session once the settings no longer allow streaming
+ * (VERBA-95): `'stop'` a running one, so that what was already said is still
+ * inserted; `'cancel'` one whose `start()` is pending; `'none'` without a
+ * session or while it is stopping anyway.
+ */
+export function actionWhenStreamingRefused(
+	recorder: Pick<ContinuousRecorder, 'isRecording'> | null,
+	stopInProgress: boolean,
+): 'stop' | 'cancel' | 'none' {
+	if (!recorder || stopInProgress) { return 'none'; }
+	return recorder.isRecording ? 'stop' : 'cancel';
+}
+
+/**
  * Continuous audio recorder with Deepgram WebSocket streaming.
  *
  * Records audio via ffmpeg (raw PCM piped to stdout) and sends it to Deepgram's
@@ -50,6 +64,10 @@ export class ContinuousRecorder extends EventEmitter {
 	private pendingLanguage: string | undefined = undefined;
 	private lastEmittedText: string = '';
 	private sendFailureCount: number = 0;
+	/** Set when streaming is no longer allowed: audio ffmpeg still delivers is not sent. */
+	private discardAudio = false;
+	/** Rejects a `start()` that is waiting for the connection. */
+	private cancelConnect: (() => void) | null = null;
 	private static readonly MAX_SEND_FAILURES = 10;
 
 	private _language: string = 'auto';
@@ -130,6 +148,12 @@ export class ContinuousRecorder extends EventEmitter {
 			channels: 1,
 		});
 
+		const connection = this.connection;
+		// After dispose() (connection cleared) a late socket is closed and its errors concern no one.
+		connection.on(LiveTranscriptionEvents.Open, () => {
+			if (this.connection !== connection) { connection.requestClose(); }
+		});
+
 		// Set up Deepgram event handlers
 		this.connection.on(LiveTranscriptionEvents.Transcript, (data: any) => {
 			if (this._stopping) { return; }
@@ -155,6 +179,7 @@ export class ContinuousRecorder extends EventEmitter {
 		});
 
 		this.connection.on(LiveTranscriptionEvents.Error, (error: any) => {
+			if (this.connection !== connection) { return; }
 			console.error('[Verba] Deepgram error:', error);
 			this.emit('error', error instanceof Error ? error : new Error(String(error)));
 		});
@@ -170,6 +195,10 @@ export class ContinuousRecorder extends EventEmitter {
 		// Wait for Deepgram connection to open
 		await new Promise<void>((resolve, reject) => {
 			const timeout = setTimeout(() => reject(new Error('Deepgram connection timed out (10s)')), 10000);
+			this.cancelConnect = () => {
+				clearTimeout(timeout);
+				reject(new Error('Continuous recording was cancelled while starting'));
+			};
 			this.connection!.on(LiveTranscriptionEvents.Open, () => {
 				clearTimeout(timeout);
 				resolve();
@@ -179,6 +208,8 @@ export class ContinuousRecorder extends EventEmitter {
 				reject(new Error(`Deepgram connection failed: ${err}`));
 			});
 		});
+
+		this.cancelConnect = null;
 
 		// Start ffmpeg (audio capture only — pipe raw PCM to stdout)
 		this.ffmpegProcess = spawn(ffmpegPath, [
@@ -197,6 +228,7 @@ export class ContinuousRecorder extends EventEmitter {
 
 		// Pipe ffmpeg stdout to Deepgram
 		this.ffmpegProcess.stdout?.on('data', (chunk: Buffer) => {
+			if (this.discardAudio) { return; }
 			try {
 				if (this.connection) {
 					this.connection.send(chunk);
@@ -247,6 +279,12 @@ export class ContinuousRecorder extends EventEmitter {
 			});
 		});
 	}
+
+	/**
+	 * Sends no more audio to Deepgram, also while `stop()` is running; what it
+	 * already has is still transcribed. Not reversible for this recorder.
+	 */
+	discardRemainingAudio(): void { this.discardAudio = true; }
 
 	/**
 	 * Stops the continuous recording and flushes any pending transcript.
@@ -327,8 +365,10 @@ export class ContinuousRecorder extends EventEmitter {
 		this.emit('stopped');
 	}
 
-	/** Kills any active ffmpeg process and closes the Deepgram connection. */
+	/** Kills any active ffmpeg process and closes the Deepgram connection. A pending `start()` rejects. */
 	dispose(): void {
+		this.cancelConnect?.();
+		this.cancelConnect = null;
 		if (this.ffmpegProcess) {
 			try { this.ffmpegProcess.kill('SIGKILL'); } catch (e) { console.error('[Verba] ffmpeg SIGKILL failed:', e); }
 			this.ffmpegProcess = null;

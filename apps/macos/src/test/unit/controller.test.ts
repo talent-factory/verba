@@ -4,9 +4,21 @@ import * as sinon from 'sinon';
 import type { DetectedSurface } from '@verba/core';
 import { NoSpeechError } from '@verba/core';
 
-import { DictationController, type ControllerDeps } from '../../controller';
+import { DictationController, type CleanupMeta, type ControllerDeps } from '../../controller';
+import type { StartTarget } from '../../startTarget';
 import type { DeliveryPorts, Intent, PasteOutcome } from '../../delivery';
 import { HUD_MESSAGES } from '../../visualization/messagePresentation';
+import { KeyPromptCoordinator } from '../../keyPrompt';
+import { createFakePromptPorts } from './fakeKeyPromptPorts';
+import { useUiLanguage } from './uiLanguageHook';
+import { TranscriptionSwitch, OFFLINE_SENTINEL } from '../../transcriptionSwitch';
+
+/** A start target (VERBA-97) of this surface, in TextEdit. */
+export function startTarget(surface: DetectedSurface): StartTarget {
+	return { ...surface, id: 5, pid: 501, bundleId: 'com.apple.TextEdit', name: 'TextEdit' };
+}
+
+const AGENT_PANE = startTarget({ class: 'agent', agent: 'claude', paneId: 'pane-1' });
 
 /** All-stub dependency set; individual tests override behavior as needed. */
 export function createDeps() {
@@ -29,13 +41,13 @@ export function createDeps() {
 		store: { init: sinon.stub().resolves() },
 		invoke: invoke as unknown as ControllerDeps['invoke'],
 		setDictationActive: sinon.stub(),
+		// What is in front when a recording starts (VERBA-97).
+		captureTarget: sinon.stub().resolves(startTarget({ class: 'generic' })),
 		// Delivery routing (Task 5). Default surface is generic → the `paste` port
 		// is the delivery target, mirroring the old blind `paste_text` behavior.
 		delivery: {
-			detectSurface: sinon.stub().resolves({ class: 'generic' } as DetectedSurface),
 			herdrSend: sinon.stub().resolves('delivered'),
 			paste: sinon.stub().resolves('pasted'),
-			pressEnter: sinon.stub().resolves(),
 			hasAccessibility: sinon.stub().resolves(true),
 		},
 		ui: {
@@ -44,6 +56,8 @@ export function createDeps() {
 			showAccessibilityOnboarding: sinon.stub().resolves(),
 			setState: sinon.stub(),
 			showMessage: sinon.stub(),
+			showCleanupProgress: sinon.stub(),
+			showTemplate: sinon.stub(),
 		},
 	};
 }
@@ -58,18 +72,16 @@ function makeController(overrides: Partial<ControllerDeps> = {}): DictationContr
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /**
- * {@link DeliveryPorts} that report a focused agent pane, so `deliver()` routes
+ * {@link DeliveryPorts} for the {@link AGENT_PANE} target, which `deliver()` routes
  * through `herdrSend`; `onSend` observes the delivered text and resolved intent.
  */
 function fakeAgentPorts(onSend: (text: string, intent: Intent) => void): DeliveryPorts {
 	return {
-		detectSurface: async (): Promise<DetectedSurface> => ({ class: 'agent', agent: 'claude', paneId: 'pane-1' }),
 		herdrSend: async (_paneId: string, text: string, submit: boolean): Promise<'delivered' | 'delivered-not-submitted'> => {
 			onSend(text, submit ? 'submit' : 'insert');
 			return 'delivered';
 		},
 		paste: async (): Promise<PasteOutcome> => 'pasted',
-		pressEnter: async (): Promise<void> => {},
 		hasAccessibility: async (): Promise<boolean> => false,
 	};
 }
@@ -81,6 +93,8 @@ async function dictate(controller: DictationController): Promise<void> {
 }
 
 suite('DictationController', () => {
+	useUiLanguage('en');
+
 	let deps: ReturnType<typeof createDeps>;
 	let controller: DictationController;
 
@@ -281,6 +295,301 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.error.called, false);
 	});
 
+	test('API key is prepared outside the transcribe timeout (slow Keychain dialog / key prompt does not discard the recording)', async () => {
+		// The key resolution waits on the user (macOS Keychain access dialog or the
+		// key prompt) for longer than the transcribe timeout; it must not count.
+		const prepareApiKey = sinon.stub().returns(new Promise<void>((resolve) => setTimeout(resolve, 30)));
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript', detectedLanguage: 'en' });
+		const slowKey = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey, transcribe },
+			transcribeTimeoutMs: 10,
+		});
+
+		await dictate(slowKey);
+
+		assert.strictEqual(prepareApiKey.calledOnce, true);
+		assert.strictEqual(prepareApiKey.calledBefore(transcribe), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
+	test('an API key preparation that never settles is bounded: error + Idle, hotkey usable again', async () => {
+		// Unanswered Keychain dialog / key prompt: the promise never resolves.
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey: sinon.stub().returns(new Promise<void>(() => {})), transcribe },
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+
+		assert.strictEqual(transcribe.called, false);
+		assert.strictEqual(deps.notifier.error.calledWithMatch(/no API key available/), true);
+		assert.strictEqual(deps.ui.setPhase.calledWith('Idle.'), true);
+		// Back to idle: the next press starts a new recording.
+		(deps.invoke as unknown as sinon.SinonStub).resetHistory();
+		await stuck.handleHotkey();
+		assert.strictEqual((deps.invoke as unknown as sinon.SinonStub).calledWith('start_capture'), true);
+	});
+
+	test('a failed API key preparation surfaces as an error and resets to Idle', async () => {
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const noKey = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: { prepareApiKey: sinon.stub().rejects(new Error('Deepgram API key required for transcription.')), transcribe },
+		});
+
+		await dictate(noKey);
+
+		assert.strictEqual(transcribe.called, false);
+		assert.strictEqual(deps.notifier.error.calledWithMatch(/API key required/), true);
+		assert.strictEqual(deps.ui.setPhase.calledWith('Idle.'), true);
+	});
+
+	// VERBA-40, finding 2: the key prompt outlived the 120s key-prep timeout.
+	test('a key-prep timeout aborts the signal handed to prepareApiKey', async () => {
+		let captured: AbortSignal | undefined;
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: (signal?: AbortSignal) => { captured = signal; return new Promise<void>(() => {}); },
+				transcribe,
+			},
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+
+		assert.strictEqual(captured?.aborted, true, 'prepareApiKey must be told to give up on timeout');
+	});
+
+	test('an unanswered key prompt leaves no form behind after the timeout, and a follow-up dictation shows at most one', async () => {
+		// Stall case: the user never answers. Real coordinator, fake window ports.
+		const fake = createFakePromptPorts();
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		const transcribe = sinon.stub().resolves({ text: 'raw transcript' });
+		const stuck = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					const key = await prompts.request('Deepgram API key', signal);
+					if (!key) { throw new Error('Deepgram API key required for transcription.'); }
+				},
+				transcribe,
+			},
+			keyPrepTimeoutMs: 10,
+		});
+
+		await dictate(stuck);
+		await tick();
+		assert.strictEqual(fake.state.openForms, 0, 'no orphaned form after the timeout');
+		assert.strictEqual(fake.state.verbaFocused, false, 'the Verba window gives focus back');
+
+		await dictate(stuck);
+		await tick();
+		assert.strictEqual(fake.state.maxOpenForms, 1, 'a follow-up dictation never stacks a second form');
+		assert.strictEqual(fake.state.openForms, 0);
+		assert.strictEqual(transcribe.called, false);
+	});
+
+	// VERBA-40, finding 1: after a mid-flow key prompt the ⌘V landed in the Verba window.
+	test('after a key prompt in the flow, the paste happens with focus back on the target app', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501 });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pastedWhileVerbaFocused: boolean | undefined;
+		let pasteTarget: number | null | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pastedWhileVerbaFocused = fake.state.verbaFocused;
+			pasteTarget = fake.state.frontmostPid;
+			return 'pasted';
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					const pending = prompts.request('Deepgram API key', signal);
+					await tick();
+					fake.answer('dg-key'); // the user types the key and clicks Save
+					if (!(await pending)) { throw new Error('no key'); }
+				},
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(pastedWhileVerbaFocused, false, '⌘V must not go to the Verba window');
+		assert.strictEqual(pasteTarget, 501);
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
+	// VERBA-41, finding 1: the real trigger is a denied macOS Keychain access
+	// dialog — by the time the key prompt opens, Verba (or SecurityAgent) is
+	// frontmost, not the app the user dictated into.
+	test('the paste target is the app captured at flow start, even if Verba is frontmost when the key prompt opens', async () => {
+		const fake = createFakePromptPorts({ targetPid: 501 });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pasteTarget: number | null | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pasteTarget = fake.state.verbaFocused ? null : fake.state.frontmostPid;
+			return 'pasted';
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					fake.state.verbaFocused = true; // the denied Keychain dialog left Verba frontmost
+					const pending = prompts.request('Deepgram API key', signal);
+					await tick();
+					fake.answer('dg-key');
+					if (!(await pending)) { throw new Error('no key'); }
+				},
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+			captureKeyPromptTarget: () => prompts.captureFlowTarget(),
+		});
+
+		await dictate(flow);
+
+		assert.deepStrictEqual(fake.state.restored, [501]);
+		assert.strictEqual(pasteTarget, 501, '⌘V goes to the app the user dictated into');
+		assert.strictEqual(deps.ui.showTranscript.called, false);
+	});
+
+	test('the key-prompt target is captured before the recording is stopped (before any Keychain dialog)', async () => {
+		const order: string[] = [];
+		deps.invoke = sinon.stub().callsFake(async (cmd: string) => {
+			order.push(cmd);
+			return cmd === 'stop_capture' ? '/tmp/a.wav' : undefined;
+		});
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			deepgram: {
+				prepareApiKey: async () => { order.push('prepareApiKey'); },
+				transcribe: sinon.stub().resolves({ text: 'raw transcript' }),
+			},
+			captureKeyPromptTarget: async () => { order.push('captureKeyPromptTarget'); },
+		});
+
+		await dictate(flow);
+
+		const at = (name: string) => order.indexOf(name);
+		assert.ok(at('captureKeyPromptTarget') >= 0, 'the target is captured');
+		assert.ok(at('captureKeyPromptTarget') < at('stop_capture'), `captured before stop_capture: ${order.join(', ')}`);
+		assert.ok(at('stop_capture') < at('prepareApiKey'));
+	});
+
+	test('a failing key-prompt target capture never skips stop_capture (the microphone must not keep recording)', async () => {
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			captureKeyPromptTarget: async () => { throw new Error('capture failed'); },
+		});
+
+		await dictate(flow);
+
+		const invoke = deps.invoke as unknown as sinon.SinonStub;
+		assert.strictEqual(invoke.calledWith('stop_capture'), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true, 'the dictation still completes');
+		assert.strictEqual(deps.notifier.error.called, false);
+	});
+
+	test('if focus could not be handed back after a key prompt, nothing is pasted blindly: the transcript is shown instead', async () => {
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			keyPromptFocusLost: async () => true,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(deps.delivery.paste.called, false);
+		assert.strictEqual(deps.delivery.herdrSend.called, false);
+		assert.strictEqual(deps.ui.showTranscript.calledWith('cleaned text'), true);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/focus/), true);
+	});
+
+	// Code review on PR #62: the Anthropic key prompt ran inside the 30s cleanup
+	// budget; a timeout closed it mid-typing and sent the rest of the key (and
+	// Enter) to the target app. The key is now prepared before the cleanup timeout.
+	test('the cleanup key is prepared outside the cleanup timeout (a slow answer still gets cleanup)', async () => {
+		const prepareApiKey = sinon.stub().returns(new Promise<void>((resolve) => setTimeout(resolve, 30)));
+		const process = sinon.stub().resolves('cleaned text');
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: { prepareApiKey, process } as unknown as ControllerDeps['cleanup'],
+			cleanupTimeoutMs: 10,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(prepareApiKey.calledBefore(process), true);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
+	test('a cancelled or failed cleanup key skips cleanup and pastes the raw transcript', async () => {
+		const process = sinon.stub().resolves('cleaned text');
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: {
+				prepareApiKey: sinon.stub().rejects(new Error('Anthropic API key required for post-processing.')),
+				process,
+			} as unknown as ControllerDeps['cleanup'],
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(process.called, false);
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/cleanup skipped.*API key required/), true);
+	});
+
+	test('an unanswered cleanup key prompt is bounded, dismissed, and focus is back before the raw paste (stall case)', async () => {
+		const fake = createFakePromptPorts({ targetPid: 610 });
+		const prompts = new KeyPromptCoordinator(fake.ports);
+		let pastedWhileVerbaFocused: boolean | undefined;
+		deps.delivery.paste = sinon.stub().callsFake(async () => {
+			pastedWhileVerbaFocused = fake.state.verbaFocused;
+			return 'pasted';
+		});
+		const process = sinon.stub().resolves('cleaned text');
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanup: {
+				prepareApiKey: async (signal?: AbortSignal) => {
+					if (!(await prompts.request('Anthropic API key', signal))) { throw new Error('Anthropic API key required for post-processing.'); }
+				},
+				process,
+			} as unknown as ControllerDeps['cleanup'],
+			keyPrepTimeoutMs: 10,
+			keyPromptFocusLost: () => prompts.takeFocusLost(),
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(fake.state.openForms, 0, 'no orphaned Anthropic form');
+		assert.strictEqual(process.called, false);
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+		assert.strictEqual(pastedWhileVerbaFocused, false);
+		assert.strictEqual(deps.notifier.warn.calledWithMatch(/cleanup skipped/), true);
+		assert.strictEqual(deps.notifier.error.called, false, 'a missing cleanup key is not a dictation failure');
+	});
+
+	test('a focus-lost flag left by an earlier failed flow does not block the next paste', async () => {
+		const flags = [true, false]; // flow start: stale true; delivery: false
+		const flow = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			keyPromptFocusLost: async () => flags.shift() ?? false,
+		});
+
+		await dictate(flow);
+
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
 	test('init initializes the store', async () => {
 		await controller.init();
 
@@ -362,6 +671,58 @@ suite('DictationController', () => {
 		assert.strictEqual(states[states.length - 1], 'idle');
 	});
 
+	test('cleanup progress reaches the HUD while processing, throttled; a reset to 0 always passes (VERBA-66)', async () => {
+		deps.cleanup.process = sinon.stub().callsFake(
+			async (_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				assert.ok(onProgress, 'the single dictation passes a progress callback');
+				onProgress(12);
+				onProgress(40); // within the throttle interval → dropped
+				onProgress(0); // local model took over → plain label, never dropped
+				return 'cleaned text';
+			},
+		);
+
+		await dictate(controller);
+
+		const shown = deps.ui.showCleanupProgress.getCalls().map((c) => c.args[0]);
+		assert.deepStrictEqual(shown, [12, 0]);
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
+	test('progress arriving after a cleanup timeout never brings the processing pill back (VERBA-66)', async () => {
+		let report: ((chars: number) => void) | undefined;
+		deps.cleanup.process = sinon.stub().callsFake(
+			(_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				report = onProgress;
+				return new Promise<string>(() => {});
+			},
+		);
+		const stalled = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			cleanupTimeoutMs: 10,
+		});
+
+		await dictate(stalled);
+		report?.(99);
+
+		assert.strictEqual(deps.ui.showCleanupProgress.called, false);
+		assert.strictEqual(deps.delivery.paste.calledWith('raw transcript'), true);
+	});
+
+	test('a throwing progress display never breaks the cleanup (VERBA-66)', async () => {
+		deps.ui.showCleanupProgress.throws(new Error('ipc gone'));
+		deps.cleanup.process = sinon.stub().callsFake(
+			async (_t: string, _c: unknown, _s: unknown, _m: unknown, onProgress?: (chars: number) => void) => {
+				onProgress?.(5);
+				return 'cleaned text';
+			},
+		);
+
+		await dictate(controller);
+
+		assert.strictEqual(deps.delivery.paste.calledWith('cleaned text'), true);
+	});
+
 	test('cleanup that rejects AFTER the timeout does not leak an unhandledRejection', async () => {
 		// The abandoned request settles late (e.g. the abort or a delayed API
 		// error surfaces after we've already fallen back). It must be consumed,
@@ -426,7 +787,7 @@ suite('DictationController', () => {
 		// herdr CLI and needs no Accessibility permission — only the paste
 		// fallback does. A fresh install without Accessibility must still be
 		// able to use the agent-native path.
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		deps.delivery.hasAccessibility = sinon.stub().resolves(false);
 
@@ -544,6 +905,7 @@ suite('DictationController', () => {
 				armed = fn;
 				return () => {};
 			},
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -569,6 +931,7 @@ suite('DictationController', () => {
 				armed = fn;
 				return () => {};
 			},
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -583,7 +946,7 @@ suite('DictationController', () => {
 
 	test('herdr delivery + submit intent → "Verba: sent." (G2: herdr truly fires the submit Enter)', async () => {
 		const deps = createDeps();
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		let armed: (() => void) | null = null;
 		const controller = new DictationController({
@@ -602,7 +965,7 @@ suite('DictationController', () => {
 
 	test('herdr delivery + insert intent → "Verba: inserted." (not "sent")', async () => {
 		const deps = createDeps();
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered');
 		const controller = new DictationController(deps as unknown as ControllerDeps);
 
@@ -612,10 +975,11 @@ suite('DictationController', () => {
 		assert.strictEqual(deps.notifier.info.calledWithMatch(/sent/i), false);
 	});
 
-	test('non-agent (paste) delivery + submit intent → "Verba: pasted." NEVER "Verba: sent." (G2)', async () => {
+	test('non-agent (paste) delivery + submit intent → HUD "Inserted, not sent", NEVER "sent" (G2, VERBA-58)', async () => {
 		// deliver() skips the Enter on a non-agent surface even for a submit
 		// intent, so nothing was actually submitted — the controller must not
-		// over-claim "sent" just because the intent was 'submit'.
+		// over-claim "sent", and since `info` is log-only (VERBA-52) the HUD
+		// must say that nothing was sent. No banner: it is not an error.
 		const deps = createDeps(); // default surface: 'generic' → paste path
 		let armed: (() => void) | null = null;
 		const controller = new DictationController({
@@ -629,8 +993,22 @@ suite('DictationController', () => {
 		await controller.handlePttUp(); // stop → transcribe → cleanup → deliver as 'submit'
 		await tick();
 
-		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: pasted\.$/), true, 'must say pasted');
-		assert.strictEqual(deps.notifier.info.calledWithMatch(/sent/i), false, 'never claim sent when nothing was submitted');
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/not sent/), true, 'the log says not sent');
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: sent\.$/), false, 'never claim sent when nothing was submitted');
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.submitSkipped), 'the HUD says inserted, not sent');
+		assert.strictEqual(deps.notifier.warn.called, false, 'no banner');
+		assert.strictEqual(deps.notifier.error.called, false, 'not an error');
+		assert.strictEqual(deps.ui.showTranscript.called, false, 'the text was pasted');
+	});
+
+	test('insert on a non-agent surface shows no HUD message (only submit gets the hint)', async () => {
+		const deps = createDeps(); // default surface: 'generic' → paste path
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller); // handleHotkey always delivers as 'insert'
+
+		assert.ok(deps.ui.showMessage.notCalled);
+		assert.strictEqual(deps.notifier.info.calledWithMatch(/^Verba: pasted\.$/), true);
 	});
 
 	test('handleHotkey cancels a pending PTT arm instead of racing it into a second start', async () => {
@@ -691,6 +1069,7 @@ suite('DictationController', () => {
 		const c = makeController({
 			invoke: invoke as unknown as ControllerDeps['invoke'],
 			schedule: (fn) => { armFn = fn; return () => { armFn = null; }; },
+			captureTarget: async () => AGENT_PANE,
 			delivery: fakeAgentPorts((text, intent) => delivered.push({ text, intent })),
 		});
 
@@ -785,11 +1164,10 @@ suite('DictationController', () => {
 	test('not-submitted delivery warns the user but never treats it as a failure', async () => {
 		// The text landed (herdr send-text, or paste) but the Enter/submit step
 		// failed. This is NOT a delivery failure: no error notification, no
-		// transcript window, no deliveryFailed HUD message (the approved
-		// HUD_MESSAGES set has no 4th entry for this case — a plain warn suffices).
+		// transcript window, no HUD message — the warn banner suffices.
 		const deps = createDeps();
 		deps.delivery.herdrSend = sinon.stub().resolves('delivered-not-submitted');
-		deps.delivery.detectSurface = sinon.stub().resolves({ class: 'agent', agent: 'claude', paneId: 'pane-1' } as DetectedSurface);
+		deps.captureTarget.resolves(AGENT_PANE);
 		const controller = new DictationController({
 			...deps,
 			schedule: (fn: () => void) => { void fn; return () => {}; },
@@ -800,7 +1178,7 @@ suite('DictationController', () => {
 		assert.ok(deps.notifier.warn.calledWithMatch(/not submitted|press enter/i), 'the user is told to press Enter manually');
 		assert.strictEqual(deps.notifier.error.called, false, 'not-submitted is not an error');
 		assert.strictEqual(deps.ui.showTranscript.called, false, 'the text landed — no need to fall back to the window');
-		assert.ok(deps.ui.showMessage.notCalled, 'no HUD message is invented for not-submitted (fixed 3-message set)');
+		assert.ok(deps.ui.showMessage.notCalled, 'no HUD message for not-submitted (the warn banner says it)');
 	});
 
 	test('a normal paste surfaces NO HUD message and idles immediately', async () => {
@@ -811,6 +1189,144 @@ suite('DictationController', () => {
 
 		assert.ok(deps.ui.showMessage.notCalled, 'no HUD message on the happy path');
 		assert.ok(deps.ui.setState.calledWith('idle'), 'idles immediately');
+	});
+
+	test('an offline fallback to local whisper is shown on the HUD after delivery (VERBA-17)', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().resolves({ text: 'hello', offlineFallback: true });
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.delivery.paste.calledOnce, 'the locally transcribed text is still delivered');
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineFallback));
+	});
+
+	test('a local cleanup says on the HUD that only the simplified cleanup ran (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			return 'cleaned locally';
+		});
+		const controller = new DictationController(deps as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.delivery.paste.calledOnceWith('cleaned locally'));
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.localCleanup));
+	});
+
+	test('a cleanup offline fallback names it; with an offline transcription too, both (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; meta.offlineFallback = true; }
+			return 'cleaned locally';
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.cleanupOfflineFallback));
+
+		const both = createDeps();
+		both.deepgram.transcribe = sinon.stub().resolves({ text: 'hello', offlineFallback: true });
+		both.cleanup.process = deps.cleanup.process;
+		await dictate(new DictationController(both as unknown as ControllerDeps));
+		assert.ok(both.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineAllLocal));
+	});
+
+	test('a local cleanup that times out names the local model, not Claude, and shows no "cleaned" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake((_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			return new Promise(() => {});
+		});
+		await dictate(new DictationController({ ...(deps as unknown as ControllerDeps), cleanupTimeoutMs: 10 }));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'), 'the raw transcript is delivered');
+		assert.ok(deps.notifier.warn.calledWithMatch(/local cleanup timed out/));
+		assert.ok(deps.notifier.warn.neverCalledWithMatch(/Claude may be unreachable/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('a rejected local result delivers the raw transcript without the "cleaned locally" HUD (VERBA-15)', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'local'; }
+			throw new Error('Local cleanup result discarded: the local model answered the dictation instead of cleaning it');
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.delivery.paste.calledOnceWith('raw transcript'));
+		assert.ok(deps.notifier.warn.calledWithMatch(/cleanup skipped/));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('a Claude cleanup shows no local hint', async () => {
+		const deps = createDeps();
+		deps.cleanup.process = sinon.stub().callsFake(async (_t: string, _c: unknown, _s: unknown, meta?: CleanupMeta) => {
+			if (meta) { meta.cleanedBy = 'claude'; }
+			return 'cleaned by claude';
+		});
+		await dictate(new DictationController(deps as unknown as ControllerDeps));
+		assert.ok(deps.ui.showMessage.notCalled);
+	});
+
+	test('the active provider sets the transcribe bound and its timeout message (VERBA-17)', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().returns(new Promise(() => {}));
+		const controller = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			transcribeTimeoutMs: 60_000,
+			deepgram: { ...deps.deepgram, timeoutMs: () => 10, kind: () => 'local' },
+		} as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.notifier.error.calledWithMatch(/local transcription timed out after 10ms/), 'the local bound (10 ms) applies, not the default');
+		assert.ok(deps.cleanup.process.notCalled);
+	});
+
+	test('a slow offline fallback gets its own bound, not Deepgram\'s (real switch, VERBA-17)', async () => {
+		const deps = createDeps();
+		const local = {
+			isReady: sinon.stub().resolves(true),
+			// Longer than the controller's (Deepgram) default bound below.
+			transcribe: sinon.stub().callsFake(() => new Promise((r) => setTimeout(() => r({ text: 'offline text' }), 40))),
+		};
+		const cloud = {
+			prepareApiKey: sinon.stub().resolves(),
+			transcribe: sinon.stub().rejects(new Error(`Transcription failed: ${OFFLINE_SENTINEL}: dns error`)),
+			takeBilledAudioSec: sinon.stub().returns(undefined),
+		};
+		const sw = new TranscriptionSwitch(() => 'deepgram', cloud, local);
+		await sw.refreshLocalReady();
+		const controller = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			transcribeTimeoutMs: 10,
+			deepgram: {
+				prepareApiKey: (s?: AbortSignal) => sw.prepareApiKey(s),
+				transcribe: (p: string, s?: AbortSignal) => sw.transcribe(p, [], s),
+				takeBilledAudioSec: () => sw.takeBilledAudioSec(),
+				timeoutMs: () => sw.timeoutMs(),
+				kind: () => sw.kind(),
+			},
+		} as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.notifier.error.notCalled, 'no timeout');
+		assert.ok(deps.delivery.paste.calledOnce);
+		assert.ok(deps.ui.showMessage.calledOnceWithExactly(HUD_MESSAGES.offlineFallback));
+	});
+
+	test('a provider without its own bound keeps the default and the Deepgram message', async () => {
+		const deps = createDeps();
+		deps.deepgram.transcribe = sinon.stub().returns(new Promise(() => {}));
+		const controller = new DictationController({
+			...(deps as unknown as ControllerDeps),
+			transcribeTimeoutMs: 10,
+			deepgram: { ...deps.deepgram, timeoutMs: () => undefined, kind: () => 'deepgram' },
+		} as unknown as ControllerDeps);
+
+		await dictate(controller);
+
+		assert.ok(deps.notifier.error.calledWithMatch(/Deepgram may be unreachable/));
 	});
 
 	test('a new recording during the message window cancels the pending hide timer (supersession)', async () => {

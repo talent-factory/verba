@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="de">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Verba – Erste Schritte</title>
+		<style>
+			:root { color-scheme: light dark; font: 13px -apple-system, system-ui, sans-serif; }
+			body { margin: 0; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+			h1 { font-size: 18px; margin: 0; }
+			p { margin: 0; line-height: 1.45; }
+			#intro { opacity: .85; }
+			#rows { display: flex; flex-direction: column; gap: 8px; }
+			.row { border: 1px solid rgba(127,127,127,.3); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+			.row.missing { border-color: rgba(255,159,10,.8); }
+			.head { display: flex; align-items: center; gap: 8px; }
+			.head h2 { font-size: 14px; margin: 0; flex: 1; }
+			.badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: rgba(127,127,127,.2); }
+			.badge.granted { background: rgba(48,209,88,.25); }
+			.badge.missing { background: rgba(255,159,10,.3); }
+			.actions { display: flex; gap: 6px; }
+			button { padding: 4px 12px; }
+			button.primary, #done { background: rgba(10,132,255,.9); color: white; border: none; border-radius: 5px; }
+			#keys, #reopen { font-size: 12px; opacity: .75; }
+			footer { display: flex; justify-content: flex-end; margin-top: 4px; }
+		</style>
+	</head>
+	<body>
+		<h1 id="title"></h1>
+		<p id="intro"></p>
+		<div id="rows"></div>
+		<p id="keys"></p>
+		<p id="reopen"></p>
+		<footer><button id="done"></button></footer>
+		<script type="module" src="/src/welcome/welcomeView.ts"></script>
+	</body>
+</html>

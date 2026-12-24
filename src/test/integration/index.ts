@@ -1,6 +1,13 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import Mocha = require('mocha');
+import MochaModule = require('mocha');
+
+// Mocha 12 ships as an ES module. In a Node with require(esm) that does not
+// unwrap the default export (Node 22, e.g. the VS Code extension host),
+// require('mocha') returns the module namespace and the constructor sits
+// under `default`; Node 24 returns the constructor itself.
+const Mocha: typeof MochaModule =
+	(MochaModule as unknown as { default?: typeof MochaModule }).default ?? MochaModule;
 
 export function run(): Promise<void> {
 	const mocha = new Mocha({

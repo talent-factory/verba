@@ -66,7 +66,7 @@ full test suite green, separate from app code.
 │  • DictationController                  global-shortcut)                   │
 │  • settings UI                        • menu-bar tray + menu               │
 │  • host adapter impls  ◀──IPC──▶      • mic capture → WAV/PCM              │
-│    (SecretStore, KeyValueStore,       • paste into frontmost app           │
+│    (SecretStore, KeyValueStore,       • paste into start window            │
 │     Notifier, AudioCapture,             (Accessibility / CGEvent)          │
 │     TextSink)                         • keychain access                    │
 └───────────────────────────────────────────────────────────────────────────┘
@@ -101,8 +101,8 @@ IPC.
 4. Frontend calls `DeepgramTauriProvider.transcribe()`, which invokes the
    native Rust `deepgram_transcribe` command (not `@verba/core`'s
    `DeepgramProvider` — see M3) → (once wired) `CleanupService` (template).
-5. Frontend calls `invoke('paste_text', { text })` → Rust pastes into the
-   frontmost app.
+5. Frontend calls `invoke('paste_to_target', …)` → Rust pastes into the window
+   that `capture_target` remembered when the recording started (VERBA-97).
 
 ---
 

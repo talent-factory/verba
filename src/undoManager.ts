@@ -30,8 +30,16 @@ interface EditorDictationRecord {
 	readonly originalTexts: string[];
 }
 
+export interface UndoTerminal {
+	/** Set once the terminal is closed. */
+	readonly exitStatus?: unknown;
+	sendText(text: string, addNewline: boolean): void;
+}
+
 interface TerminalDictationRecord {
 	readonly type: 'terminal';
+	/** The terminal the text went to, which need not be the active one (VERBA-97). */
+	readonly terminal: UndoTerminal;
 	readonly insertedText: string;
 	readonly wasExecuted: boolean;
 }
@@ -42,7 +50,7 @@ export type DictationRecord = EditorDictationRecord | TerminalDictationRecord;
 export type UndoResult =
 	| { status: 'no-record' }
 	| { status: 'terminal-was-executed' }
-	| { status: 'terminal-no-terminal' }
+	| { status: 'terminal-closed' }
 	| { status: 'terminal-undone' }
 	| { status: 'editor-document-unavailable'; reason: string }
 	| { status: 'editor-document-changed' }
@@ -52,7 +60,6 @@ export type UndoResult =
 
 /** Dependencies injected by the caller (VS Code API or test mocks). */
 export interface UndoDeps {
-	getActiveTerminal(): { sendText(text: string, addNewline: boolean): void } | undefined;
 	findEditorForUri(uri: string): UndoEditor | undefined;
 	openDocument(uri: string): Promise<UndoEditor>;
 }
@@ -78,10 +85,10 @@ export async function executeUndo(deps: UndoDeps): Promise<UndoResult> {
 				clearLastDictation();
 				return { status: 'terminal-was-executed' };
 			}
-			const terminal = deps.getActiveTerminal();
-			if (!terminal) {
+			const { terminal } = record;
+			if (terminal.exitStatus !== undefined) {
 				clearLastDictation();
-				return { status: 'terminal-no-terminal' };
+				return { status: 'terminal-closed' };
 			}
 			// Limitation: cannot verify terminal state — user may have edited the input line.
 			terminal.sendText('\x7F'.repeat(record.insertedText.length), false);

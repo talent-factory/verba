@@ -6,11 +6,11 @@ import {
 	resolveActiveTemplate,
 	DEFAULT_TEMPLATES,
 	cleanupContextFor,
-	templateForSurface,
 	agentContextSnippets,
 	ObjectConfigProvider,
+	PROVIDER_UNKNOWN,
 } from '../../config/verbaConfig';
-import type { DetectedSurface, ResolvedConfig, Template } from '@verba/core';
+import { cleanupProviderKind, type DetectedSurface, type ResolvedConfig, type Template } from '@verba/core';
 
 suite('cleanupContextFor outputLanguage', () => {
 	function baseConfig(activeTemplate: Template): ResolvedConfig {
@@ -19,7 +19,10 @@ suite('cleanupContextFor outputLanguage', () => {
 			transcriptionLanguage: 'multi',
 			provider: 'deepgram',
 			localModel: 'base',
+			cleanupProvider: 'claude',
+			cleanupLocalModel: 'qwen3:4b-instruct',
 			glossary: [],
+			glossaryEntries: [],
 			expansions: [],
 			templates: [activeTemplate],
 			activeTemplate,
@@ -27,6 +30,8 @@ suite('cleanupContextFor outputLanguage', () => {
 			agentMarkers: [],
 			terminalApps: [],
 			editorApps: [],
+			shortcuts: { openMenu: null, pasteLast: null },
+			uiLanguage: 'auto',
 		};
 	}
 
@@ -63,28 +68,20 @@ suite('cleanupContextFor outputLanguage', () => {
 	});
 });
 
-suite('templateForSurface + override', () => {
+suite('cleanupContextFor override', () => {
 	const agent: Template = { name: 'Agent Instruction', prompt: 'AGENT' };
 	const active: Template = { name: 'Freitext', prompt: 'FREE' };
 	function cfg(): ResolvedConfig {
 		return {
-			language: 'auto', transcriptionLanguage: 'multi', provider: 'deepgram', localModel: 'base',
-			glossary: [], expansions: [], templates: [active, agent], activeTemplate: active,
+			language: 'auto', transcriptionLanguage: 'multi', provider: 'deepgram', localModel: 'base', cleanupProvider: 'claude', cleanupLocalModel: 'qwen3:4b-instruct',
+			glossary: [], glossaryEntries: [], expansions: [], templates: [active, agent], activeTemplate: active,
 			activation: { mode: 'push-to-talk', insertKey: 'right-command', submitKey: 'right-option', holdThresholdMs: 200 },
 			agentMarkers: [], terminalApps: [], editorApps: [],
+			shortcuts: { openMenu: null, pasteLast: null },
+			uiLanguage: 'auto',
 		};
 	}
 
-	test('agent surface selects the Agent Instruction template', () => {
-		assert.strictEqual(templateForSurface(cfg(), 'agent').name, 'Agent Instruction');
-	});
-	test('non-agent surface keeps the active template', () => {
-		assert.strictEqual(templateForSurface(cfg(), 'generic').name, 'Freitext');
-	});
-	test('agent surface falls back to active when no Agent Instruction template exists', () => {
-		const c = cfg(); c.templates = [active];
-		assert.strictEqual(templateForSurface(c, 'agent').name, 'Freitext');
-	});
 	test('cleanupContextFor uses the override prompt', () => {
 		const ctx = cleanupContextFor(cfg(), undefined, agent);
 		assert.strictEqual(ctx.templatePrompt, 'AGENT');
@@ -205,6 +202,17 @@ suite('templates', () => {
 	});
 });
 
+suite('loadConfig onSkippedExpansions (VERBA-94)', () => {
+	test('reports the number of dropped expansions, also 0', async () => {
+		const onSkipped = sinon.stub();
+		const load = (expansions: unknown) => loadConfig(sinon.stub().resolves(JSON.stringify({ expansions })), undefined, undefined, onSkipped);
+		const cfg = await load([{ abbreviation: 'mfg', expansion: 'ok' }, { abbreviation: 'agb', expansion: 'x'.repeat(501) }]);
+		await load([{ abbreviation: 'mfg', expansion: 'ok' }]);
+		assert.deepStrictEqual(cfg.expansions, [{ abbreviation: 'mfg', expansion: 'ok' }]);
+		assert.deepStrictEqual(onSkipped.args, [[1], [0]]);
+	});
+});
+
 suite('loadConfig onMalformed', () => {
 	test('fires the callback when the file content is not valid JSON', async () => {
 		const onMalformed = sinon.stub();
@@ -217,6 +225,40 @@ suite('loadConfig onMalformed', () => {
 		await loadConfig(sinon.stub().resolves('{}'), onMalformed);
 		await loadConfig(sinon.stub().resolves(JSON.stringify({ language: 'de' })), onMalformed);
 		assert.strictEqual(onMalformed.called, false);
+	});
+
+	test('VERBA-17: a malformed file keeps the last good provider and model, never the cloud default', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'), undefined, { provider: 'local', localModel: 'small' });
+		assert.strictEqual(cfg.provider, 'local');
+		assert.strictEqual(cfg.localModel, 'small');
+	});
+
+	test('VERBA-17: a malformed file at startup leaves no provider', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('[1]'));
+		assert.strictEqual(cfg.provider, PROVIDER_UNKNOWN);
+	});
+
+	test('VERBA-15: a malformed file keeps the last cleanup choice, never the Claude default', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'), undefined,
+			{ provider: 'local', localModel: 'small', cleanupProvider: 'local', cleanupLocalModel: 'gemma3:4b' });
+		assert.strictEqual(cfg.cleanupProvider, 'local');
+		assert.strictEqual(cfg.cleanupLocalModel, 'gemma3:4b');
+	});
+
+	test('VERBA-15: a malformed file at startup leaves no cleanup provider (cleanup skipped)', async () => {
+		const cfg = await loadConfig(sinon.stub().resolves('{ not valid'));
+		assert.strictEqual(cfg.cleanupProvider, PROVIDER_UNKNOWN);
+		assert.strictEqual(cleanupProviderKind(cfg.cleanupProvider), undefined);
+	});
+
+	test('VERBA-17: a valid file wins over the previous choice', async () => {
+		const cfg = await loadConfig(
+			sinon.stub().resolves(JSON.stringify({ transcription: { provider: 'deepgram' } })),
+			undefined,
+			{ provider: 'local', localModel: 'small' },
+		);
+		assert.strictEqual(cfg.provider, 'deepgram');
+		assert.strictEqual(cfg.localModel, 'base');
 	});
 });
 

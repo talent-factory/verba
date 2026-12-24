@@ -1,6 +1,6 @@
 [package]
 name = "verba-macos"
-version = "0.0.0"
+version = "1.1.0"
 description = "Verba for macOS — system-wide dictation menu-bar app"
 edition = "2021"
 rust-version = "1.77"
@@ -22,8 +22,10 @@ serde_json = "1"
 # dedicated thread (see audio.rs).
 cpal = "0.15"
 hound = "3.5"
-# System Keychain for API keys (M2).
-keyring = "3"
+# System Keychain for API keys (M2). keyring v3 has no default store: without
+# `apple-native` the in-memory *mock* store is the default on macOS and every key
+# is lost on quit (VERBA-37). Guarded by a test + runtime check in secret.rs.
+keyring = { version = "3", features = ["apple-native"] }
 # Deepgram REST calls (M3): @deepgram/sdk refuses to run in a browser context
 # (Tauri's WebView) without a proxy, so the request happens natively here
 # instead. See transcribe.rs.
@@ -34,17 +36,45 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # 30s bound and still bill the API for a discarded result. See cancel.rs. tokio
 # is already pulled in transitively by reqwest; declared directly here for
 # `select!`, `#[tokio::test]`, and the runtime in async tests.
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
 tokio-util = "0.7"
-# Paste mechanism (M3): clipboard save/set/restore + synthetic ⌘V keystroke.
+# Continuous dictation (VERBA-65): Deepgram live transcription over a WebSocket.
+# Same rustls + webpki-roots stack as reqwest (rustls is pulled in without
+# default features, so the only crypto provider stays reqwest's `ring`; checked
+# by `cargo tree -i rustls -e features` and by streaming.rs at connect time).
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# Paste mechanism (M3): synthetic ⌘V keystroke; plain copies via arboard.
 # AX value insertion was considered and dropped — see
 # docs/superpowers/specs/2026-07-03-macos-paste-cleanup-design.md.
 arboard = "3"
 core-graphics = "0.25"
 
 # Surface detection (frontmost app + AX window title) for agent-aware templates.
-objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
+# NSApplication/NSWindow/NSAttributedString: the "Über Verba" panel (about.rs, VERBA-49).
+# NSLocale: the system language for `uiLanguage: "auto"` (i18n.rs, VERBA-50).
+# NSMenu + NSNotification/NSOperation/block2: menu-tracking observers, so Esc that
+# closes an open tray menu does not discard a recording (menu_shortcut.rs, VERBA-47).
+# NSPasteboard/NSPasteboardItem: the whole clipboard, not only its text (clipboard.rs, VERBA-98).
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow", "NSAttributedString", "NSMenu", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSAttributedString", "NSDictionary", "NSURL", "NSArray", "NSNotification", "NSOperation", "block2", "NSLocale", "NSData"] }
+# Block for the NSNotificationCenter observers (VERBA-47). Already in the tree via objc2.
+block2 = "0.6"
+# `rc::autoreleasepool` for the focus-restore polling thread (focus.rs, VERBA-41).
+# Already in the tree via objc2-app-kit; listed so it can be named directly.
+objc2 = "0.6"
+# Dictation history (VERBA-13): SQLite with FTS5. `bundled` compiles SQLite
+# from source with FTS5 enabled, independent of the system library. One SQLite
+# stack only (libsqlite3-sys is `links = "sqlite3"`): the MCP server (VERBA-14)
+# reuses this via `history::HistoryReader`. See history.rs.
+rusqlite = { version = "0.44", features = ["bundled"] }
+# Offline transcription (VERBA-17): whisper.cpp compiled into the app (static,
+# signed with it — no second binary, no extra entitlement). `metal` runs the
+# model on the GPU of Apple Silicon. Building needs cmake (and Xcode's clang).
+whisper-rs = { version = "0.16", features = ["metal"] }
+# SHA-256 check of downloaded whisper models against Hugging Face's LFS hash
+# (models.rs). Already in the tree via other crates.
+sha2 = "0.10"
 accessibility = "0.1"
 # core-foundation pinned to 0.9 to match the `accessibility` crate's CFType/CFString.
 core-foundation = "0.9"
@@ -53,3 +83,11 @@ core-foundation = "0.9"
 # wiring (activation.rs) must use 0.10 CFRunLoop — not the 0.9 above. Renamed to
 # avoid clashing with the 0.9 dependency the `accessibility` crate needs.
 core-foundation-010 = { package = "core-foundation", version = "0.10" }
+
+[dev-dependencies]
+# streaming.rs test: rustls resolves exactly one crypto provider (no features
+# added here, so the test sees the same provider set as the app).
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+# streaming.rs session-loop tests: a socket from channels, paused time.
+futures-channel = { version = "0.3", features = ["sink"] }
+tokio = { version = "1", features = ["test-util"] }

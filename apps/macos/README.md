@@ -8,7 +8,7 @@ hotkey, mic capture, Accessibility paste, keychain) plus a native Deepgram
 transcription call that replaces `@verba/core`'s SDK-based `DeepgramProvider`,
 which cannot run inside Tauri's WebView — see the Status section below.
 
-## Status: Public Beta
+## Status: Stable (1.1.0)
 
 - ✅ Menu-bar (tray) accessory app — no Dock icon; global hotkey
   (`Ctrl+Alt+D`) toggles microphone capture.
@@ -16,8 +16,14 @@ which cannot run inside Tauri's WebView — see the Status section below.
   transcription (`transcribe.rs`) — `@deepgram/sdk` refuses to run inside
   Tauri's WebView, so this replaces `@verba/core`'s SDK-based
   `DeepgramProvider` with a plain REST call.
+- ✅ Local cleanup through Ollama (`cleanup.provider: "local"`, `ollama.rs`,
+  `cleanupSwitch.ts`) and as offline fallback for Claude, marked in the UI as
+  simplified (VERBA-15)
+- ✅ Offline transcription with whisper.cpp compiled into the app (`whisper-rs`
+  + Metal, `whisper_local.rs`; models downloaded from the tray, `models.rs`) —
+  `transcription.provider: "local"`; Deepgram falls back to it when offline.
 - ✅ `CleanupService` post-processing (glossary, expansions, templates), then
-  paste into the frontmost app (`paste_text`) via clipboard write + synthetic
+  paste into the start window (`paste_to_target`) via clipboard write + synthetic
   ⌘V, with the previous clipboard content restored afterwards.
 - ✅ Config system at `~/.config/verba/config.json` (`language`, `glossary`,
   `expansions`, `templates`, `activeTemplate`); tray menu to switch
@@ -27,8 +33,10 @@ which cannot run inside Tauri's WebView — see the Status section below.
   as a non-activating, click-through pill; Accessibility and Microphone
   permission onboarding (System-Settings deep-links) with a fallback to the
   in-window transcript on ungranted permissions or a failed paste.
-- 📦 **Public Beta**: no `.dmg`/notarized distribution yet — run from source
-  via `just macos-dev` (or `npm run tauri dev` from `apps/macos`).
+- ✅ Signed, notarized DMG for Apple Silicon on GitHub Releases (tags
+  `macos-v…`, VERBA-10); Intel Macs and unreleased changes build from source
+  with `just macos-build`; for development `just macos-dev` (or
+  `npm run tauri dev` from `apps/macos`).
 
 ## Layout
 
@@ -71,10 +79,5 @@ npm run tauri dev
 
 Everything in the Status section above has shipped. Genuinely open work:
 
-- No packaged/signed `.dmg` distribution yet — build-from-source only
-  (`just macos-dev`).
-- Local (whisper.cpp) transcription provider is not yet wired on macOS —
-  Deepgram-only for now; the "Lokal" tray entry is disabled (see
-  [`CLAUDE.md`](../../CLAUDE.md)).
 - Linux/Windows hosts are future work — see the [cross-platform
   strategy](../../docs/development/cross-platform-strategy.md).

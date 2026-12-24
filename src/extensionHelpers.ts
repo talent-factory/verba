@@ -1,12 +1,16 @@
 import * as fs from 'fs';
-import { Expansion } from '@verba/core';
+import { TranscriptionSettingsError } from './transcriptionService';
+import { Expansion, glossaryCapacity, mergeGlossary, parseExpansions, parseGlossaryEntries, parseGlossaryFile, toGlossaryTerm, type GlossaryCapacity, type GlossaryEntry, type GlossaryTerm } from '@verba/core';
 
 /** Trusted hosts for model download redirects (Hugging Face CDN). */
 export const TRUSTED_DOWNLOAD_HOSTS = [
 	'huggingface.co',
 	'cdn-lfs.huggingface.co',
 	'cdn-lfs-us-1.huggingface.co',
-	'cdn-lfs.hf.co',
+	// Hugging Face's own CDN domain. The regional host changes (cdn-lfs.hf.co, later
+	// us.aws.cdn.hf.co), so the domain is trusted. This says where a file
+	// comes from, not which file it is.
+	'hf.co',
 ];
 
 /** Checks whether a URL points to a trusted download host (Hugging Face CDN). */
@@ -31,15 +35,9 @@ export function cleanupFile(filePath: string): void {
 	}
 }
 
-/** Validates that a value is a well-formed Expansion with non-empty strings. */
-export function isValidExpansion(e: unknown): e is Expansion {
-	return typeof (e as any)?.abbreviation === 'string' && (e as any).abbreviation.trim() !== ''
-		&& typeof (e as any)?.expansion === 'string' && (e as any).expansion.trim() !== '';
-}
-
 /**
  * Merges two expansion lists, with overrides taking precedence over base
- * for same abbreviation (case-insensitive).
+ * for same abbreviation (case-insensitive: the user may say "MFG", "mfg" or "Mfg").
  */
 export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expansion[] {
 	const merged = new Map<string, Expansion>();
@@ -51,36 +49,93 @@ export function mergeExpansions(base: Expansion[], overrides: Expansion[]): Expa
 }
 
 /**
- * Merges two glossary arrays, deduplicating. Override terms listed first
- * so they are retained by Set deduplication when duplicates exist.
+ * The glossary the VS Code host uses: the terms of a `.verba-glossary.json`
+ * (`content`, `undefined` when there is none) merged with the global
+ * `verba.glossary` entries. Important terms come first, from either source
+ * (VERBA-70); within the same priority global terms come before workspace
+ * ones (VERBA-75). Never throws: unusable content adds a `warning` and only the global
+ * terms are returned.
  */
-export function mergeGlossary(workspaceTerms: string[], globalTerms: string[]): string[] {
-	return [...new Set([...workspaceTerms, ...globalTerms])];
+export function resolveWorkspaceGlossary(
+	content: string | undefined,
+	globalEntries: readonly GlossaryTerm[],
+): { terms: string[]; warning?: string } {
+	const file: { entries: GlossaryTerm[]; warning?: string } = content === undefined ? { entries: [] } : parseGlossaryFile(content);
+	return { terms: mergeGlossary(file.entries, globalEntries), warning: file.warning };
 }
 
 /**
- * Parses and validates a JSON glossary file content.
- * Returns valid terms and an optional warning if the format was unexpected.
+ * Appends generated terms to the entries of an existing `.verba-glossary.json`.
+ * The order is kept, because it decides which terms reach Deepgram when the
+ * list is cut (VERBA-96). Existing entries are kept as written; when a
+ * term occurs more than once, an entry that marks it important wins, so the
+ * command never drops an important mark (VERBA-70). A generated term already
+ * present (as a string or an object) is not added again. `added` counts the
+ * generated terms that were not in the file before.
  */
-export function parseGlossaryFile(content: string): { terms: string[]; warning?: string } {
-	const parsed = JSON.parse(content);
-	if (!Array.isArray(parsed)) {
-		return { terms: [], warning: 'Glossary file must be a JSON array of strings' };
-	}
-	return { terms: parsed.filter((t): t is string => typeof t === 'string' && t.trim() !== '') };
+export function mergeGeneratedTerms(
+	existing: readonly GlossaryEntry[],
+	generated: readonly string[],
+): { entries: GlossaryEntry[]; added: number } {
+	const byTerm = new Map<string, GlossaryEntry>();
+	const keep = (entry: GlossaryEntry): void => {
+		const t = toGlossaryTerm(entry);
+		if (!t) { return; }
+		const prev = byTerm.get(t.term);
+		if (prev === undefined || (t.important && !toGlossaryTerm(prev)?.important)) {
+			byTerm.set(t.term, entry);
+		}
+	};
+	existing.forEach(keep);
+	const before = byTerm.size;
+	generated.forEach(keep);
+	return { entries: [...byTerm.values()], added: byTerm.size - before };
+}
+
+/** Quick Pick items for generated terms: only as many as still fit are preselected (VERBA-96). */
+export function glossaryPickItems(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+): { items: { label: string; picked: boolean }[]; capacity: GlossaryCapacity } {
+	const capacity = glossaryCapacity(parseGlossaryEntries(existing), globalEntries, candidates);
+	return { items: candidates.map((label, i) => ({ label, picked: i < capacity.free })), capacity };
 }
 
 /**
- * Parses and validates a JSON expansions file content.
- * Returns valid expansions, skip count, and an optional warning if the format was unexpected.
+ * The project glossary after the user's selection. New terms follow in the
+ * order of the ranking, not of the clicks. `overLimit` is set when it holds
+ * more terms than it should; the command then asks before saving.
+ */
+export function applyGlossarySelection(
+	existing: readonly GlossaryEntry[],
+	globalEntries: readonly GlossaryTerm[],
+	candidates: readonly string[],
+	selected: readonly string[],
+): { entries: GlossaryEntry[]; added: number; overLimit?: GlossaryCapacity } {
+	const labels = new Set(selected);
+	const merged = mergeGeneratedTerms(existing, candidates.filter(term => labels.has(term)));
+	const capacity = glossaryCapacity(parseGlossaryEntries(merged.entries), globalEntries);
+	return { ...merged, overLimit: capacity.existing > capacity.limit ? capacity : undefined };
+}
+
+/**
+ * Parses the content of a `.verba-expansions.json`: the usable expansions (core's
+ * `toSafeExpansion`, VERBA-94) and the number of dropped entries. Never throws:
+ * unusable content yields no expansions plus a `warning`, which never quotes the
+ * file (a `SyntaxError`'s own message does).
  */
 export function parseExpansionsFile(content: string): { valid: Expansion[]; skipped: number; warning?: string } {
-	const parsed = JSON.parse(content);
-	if (!Array.isArray(parsed)) {
-		return { valid: [], skipped: 0, warning: 'Expansions file must be a JSON array of {abbreviation, expansion} objects' };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(content);
+	} catch {
+		return { valid: [], skipped: 0, warning: '.verba-expansions.json: invalid JSON syntax' };
 	}
-	const valid = parsed.filter(isValidExpansion);
-	return { valid, skipped: parsed.length - valid.length };
+	if (!Array.isArray(parsed)) {
+		return { valid: [], skipped: 0, warning: '.verba-expansions.json must be a JSON array of {abbreviation, expansion} objects' };
+	}
+	return parseExpansions(parsed);
 }
 
 export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [
@@ -92,3 +147,66 @@ export const WHISPER_MODELS: { name: string; file: string; size: string }[] = [
 ];
 
 export const WHISPER_MODEL_BASE_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main';
+
+/** Outcome of reading `verba.transcription.provider` and `verba.transcription.localModel`. */
+export type TranscriptionSetup =
+	| { kind: 'deepgram' }
+	| { kind: 'local'; model: { name: string; file: string } }
+	/** `provider` is what the user asked for, `'invalid'` when that is unknown. */
+	| { kind: 'blocked'; provider: 'local' | 'invalid'; message: string };
+
+/**
+ * Validates the transcription settings. An invalid value blocks dictation and
+ * never selects Deepgram: whoever chose (or tried to choose) offline
+ * transcription must not have audio sent to the cloud (VERBA-93).
+ * `localModel` only matters for the local provider.
+ */
+export function resolveTranscriptionSetup(provider: unknown, localModel: unknown): TranscriptionSetup {
+	if (provider === 'deepgram') { return { kind: 'deepgram' }; }
+	if (provider !== 'local') {
+		return {
+			kind: 'blocked',
+			provider: 'invalid',
+			message: `Unknown transcription provider "${provider}" in "verba.transcription.provider". Valid values: deepgram, local. Dictation is disabled until this is corrected.`,
+		};
+	}
+	const model = WHISPER_MODELS.find(m => m.name === localModel);
+	if (!model) {
+		return {
+			kind: 'blocked',
+			provider: 'local',
+			message: `Unknown model "${localModel}" in "verba.transcription.localModel". Valid models: ${WHISPER_MODELS.map(m => m.name).join(', ')}. Dictation is disabled until this is corrected.`,
+		};
+	}
+	return { kind: 'local', model };
+}
+
+/**
+ * Runs `transcribe`. If the transcription settings are invalid by then (they
+ * changed during the recording), the finished recording is not lost: `askRetry`
+ * shows the message and the user can retry after correcting the setting.
+ * Resolves `undefined` when the user gives up. Other errors are passed on, unless
+ * the recording was already kept: the corrected setting can still fail (model not
+ * downloaded, no API key), so then every error asks again.
+ * While `isBusy` (another dictation), a retry only asks again.
+ */
+export async function transcribeWithRetry<T>(
+	transcribe: () => Promise<T>,
+	askRetry: (message: string) => Promise<boolean>,
+	isBusy: () => boolean,
+): Promise<T | undefined> {
+	let kept = false;
+	for (;;) {
+		try {
+			return await transcribe();
+		} catch (err: unknown) {
+			if (!kept && !(err instanceof TranscriptionSettingsError)) { throw err; }
+			kept = true;
+			let message = err instanceof Error ? err.message : String(err);
+			do {
+				if (!await askRetry(message)) { return undefined; }
+				message = 'Another dictation is running. Finish it first, then retry.';
+			} while (isBusy());
+		}
+	}
+}

@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
+import { NoSpeechError, truncateKeyterms, fallbackKeyterms } from '@verba/core';
 
 import { DeepgramTauriProvider } from '../../deepgramTauriProvider';
 
@@ -41,12 +42,79 @@ suite('DeepgramTauriProvider', () => {
 		assert.strictEqual(invoke.firstCall.args[1].audioPath, '/tmp/rec.wav');
 	});
 
+	test('passes on that the recording mixes languages (VERBA-79)', async () => {
+		invoke.resolves({ text: 'hello Welt', detectedLanguage: 'en', mixedLanguages: true });
+
+		assert.deepStrictEqual(await provider.transcribe('/tmp/rec.wav'), { text: 'hello Welt', detectedLanguage: 'en', mixedLanguages: true });
+	});
+
+	suite('billed audio (VERBA-51)', () => {
+		test('a successful request records its audio seconds once', async () => {
+			invoke.resolves({ text: 'hi', audioDurationSec: 12.5 });
+			await provider.transcribe('/tmp/rec.wav');
+			assert.strictEqual(provider.takeBilledAudioSec(), 12.5);
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined, 'taking clears it');
+		});
+
+		test('an empty transcript (NoSpeechError) was billed too', async () => {
+			invoke.resolves({ text: '', audioDurationSec: 3 });
+			await assert.rejects(provider.transcribe('/tmp/rec.wav'), NoSpeechError);
+			assert.strictEqual(provider.takeBilledAudioSec(), 3);
+		});
+
+		test('a failed request is not billed', async () => {
+			invoke.rejects(new Error('Transcription failed (500): boom'));
+			await assert.rejects(provider.transcribe('/tmp/rec.wav'));
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined);
+		});
+
+		test('a missing duration records nothing', async () => {
+			invoke.resolves({ text: 'hi' });
+			await provider.transcribe('/tmp/rec.wav');
+			assert.strictEqual(provider.takeBilledAudioSec(), undefined);
+		});
+	});
+
+	test('prepareApiKey resolves the key once and the next transcribe reuses it', async () => {
+		// A failed Keychain save leaves the store empty; the prepared key must
+		// still be used instead of prompting a second time inside transcribe.
+		secretStorage.get.resolves(undefined);
+		invoke.resolves({ text: 'hi' });
+
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(promptForApiKey.calledOnce, true);
+		assert.strictEqual(invoke.firstCall.args[1].apiKey, 'prompted-key');
+	});
+
+	test('prepareApiKey hands its signal to the key prompt (an aborted flow opens no late form)', async () => {
+		secretStorage.get.resolves(undefined);
+		const abort = new AbortController();
+
+		await provider.prepareApiKey(abort.signal);
+
+		assert.strictEqual(promptForApiKey.firstCall.args[0], abort.signal);
+	});
+
+	test('a prepared key is consumed by one transcribe only', async () => {
+		invoke.resolves({ text: 'hi' });
+		secretStorage.get.resolves(undefined);
+		await provider.prepareApiKey();
+		await provider.transcribe('/tmp/rec.wav');
+
+		secretStorage.get.resolves('stored-key');
+		await provider.transcribe('/tmp/rec.wav');
+
+		assert.strictEqual(invoke.secondCall.args[1].apiKey, 'stored-key');
+	});
+
 	test('truncates and forwards glossary terms as keyterms', async () => {
 		invoke.resolves({ text: 'hi' });
 
 		await provider.transcribe('/tmp/rec.wav', ['alpha', 'beta']);
 
-		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, ['alpha:2', 'beta:2']);
+		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, ['alpha', 'beta']);
 	});
 
 	test('sends no keyterms when no glossary is provided', async () => {
@@ -55,11 +123,60 @@ suite('DeepgramTauriProvider', () => {
 		await provider.transcribe('/tmp/rec.wav');
 
 		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, []);
+		assert.strictEqual(invoke.firstCall.args[1].fallbackKeyterms, null);
+	});
+
+	// VERBA-82: Rust retries once with `fallbackKeyterms` on "Keyterm limit exceeded".
+	const glossary = Array.from({ length: 80 }, (_, i) => `term${String(i).padStart(6, 'q')}`);
+
+	test('forwards the fallback list for the keyterm retry (VERBA-82)', async () => {
+		invoke.resolves({ text: 'hi' });
+
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const primary = truncateKeyterms(glossary);
+		assert.deepStrictEqual(invoke.firstCall.args[1].keyterms, primary);
+		assert.deepStrictEqual(invoke.firstCall.args[1].fallbackKeyterms, fallbackKeyterms(primary));
+		assert.ok(fallbackKeyterms(primary).length < primary.length);
+	});
+
+	test('reports how many terms were sent, from the native reply (VERBA-84)', async () => {
+		invoke.onFirstCall().resolves({ text: 'hi', keytermsSent: 30 });
+		invoke.onSecondCall().resolves({ text: 'hi', keytermsSent: 2 });
+
+		assert.deepStrictEqual((await provider.transcribe('/tmp/rec.wav', glossary)).keytermTruncation, { sent: 30, total: 80 });
+		assert.ok(!('keytermTruncation' in await provider.transcribe('/tmp/rec.wav', ['alpha', 'beta'])));
+	});
+
+	test('sends more terms with a fixed language than with multi (VERBA-83)', async () => {
+		invoke.resolves({ text: 'hi' });
+
+		provider.setLanguage('de');
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const { keyterms, fallbackKeyterms: fallback } = invoke.firstCall.args[1];
+		assert.deepStrictEqual(keyterms, truncateKeyterms(glossary, 'de'));
+		assert.ok(keyterms.length > truncateKeyterms(glossary, 'multi').length);
+		assert.deepStrictEqual(fallback, fallbackKeyterms(keyterms));
+	});
+
+	test('always sends the full list with its fallback; Rust remembers a rejection (VERBA-82)', async () => {
+		invoke.onFirstCall().callsFake(() => Promise.reject('Transcription failed (400): Bad Request: Keyterm limit exceeded. Remove or shorten glossary terms.'));
+		invoke.resolves({ text: 'hi', audioDurationSec: 2 });
+
+		await assert.rejects(() => provider.transcribe('/tmp/rec.wav', glossary), /Keyterm limit exceeded/);
+		await provider.transcribe('/tmp/rec.wav', glossary);
+
+		const primary = truncateKeyterms(glossary);
+		assert.deepStrictEqual(invoke.secondCall.args[1].keyterms, primary);
+		assert.deepStrictEqual(invoke.secondCall.args[1].fallbackKeyterms, fallbackKeyterms(primary));
+		assert.strictEqual(provider.takeBilledAudioSec(), 2, 'the duration of the kept response is passed on');
 	});
 
 	test('clears the stored key and rethrows a friendly message when the sentinel arrives as an Error', async () => {
 		// Keychain-sourced key: after delete, nothing resolves → generic message.
 		secretStorage.get.onFirstCall().resolves('stored-key');
+		secretStorage.get.onSecondCall().resolves('stored-key'); // unchanged at 401 time
 		secretStorage.get.resolves(undefined);
 		invoke.rejects(new Error('deepgram_unauthorized'));
 
@@ -72,6 +189,7 @@ suite('DeepgramTauriProvider', () => {
 
 	test('clears the stored key when the raw rejection value is the bare sentinel string', async () => {
 		secretStorage.get.onFirstCall().resolves('stored-key');
+		secretStorage.get.onSecondCall().resolves('stored-key');
 		secretStorage.get.resolves(undefined);
 		invoke.callsFake(() => Promise.reject('deepgram_unauthorized'));
 
@@ -80,6 +198,19 @@ suite('DeepgramTauriProvider', () => {
 			/Invalid Deepgram API key\. It has been removed/
 		);
 		assert.strictEqual(secretStorage.delete.calledOnceWith('verba.deepgramApiKey'), true);
+	});
+
+	test('a failed Keychain delete of a rejected key surfaces that failure, not the env-pinned message', async () => {
+		// The bad key is still in the Keychain, so probing it would wrongly blame
+		// an environment variable; the delete failure must propagate instead.
+		secretStorage.get.resolves('bad-stored-key');
+		secretStorage.delete.rejects(new Error('could not remove the rejected API key from the Keychain (locked)'));
+		invoke.rejects(new Error('deepgram_unauthorized'));
+
+		await assert.rejects(
+			() => provider.transcribe('/tmp/rec.wav'),
+			(err: Error) => /could not remove the rejected API key/.test(err.message) && !/environment/.test(err.message)
+		);
 	});
 
 	test('reports an env-pinned key distinctly when a key still resolves after delete', async () => {
@@ -105,6 +236,32 @@ suite('DeepgramTauriProvider', () => {
 			() => provider.transcribe('/tmp/rec.wav'),
 			/Invalid Deepgram API key\. It has been removed/
 		);
+	});
+
+	test('a 401 does not delete a key that was replaced while the request ran (VERBA-64)', async () => {
+		// Sent with the old key; the key window saved a new one before the 401.
+		secretStorage.get.onFirstCall().resolves('old-key');
+		secretStorage.get.resolves('new-key');
+		invoke.rejects(new Error('deepgram_unauthorized'));
+
+		await assert.rejects(
+			() => provider.transcribe('/tmp/rec.wav'),
+			(err: Error) => /new key has been saved since/.test(err.message) && !/environment/.test(err.message)
+		);
+		assert.strictEqual(secretStorage.delete.called, false);
+	});
+
+	test('rejectApiKey (continuous, VERBA-65) deletes the refused key', async () => {
+		const message = await provider.rejectApiKey('stored-key');
+		sinon.assert.calledOnce(secretStorage.delete);
+		assert.doesNotMatch(message, /new key has been saved since/);
+	});
+
+	test('rejectApiKey keeps a key that was replaced meanwhile (VERBA-64)', async () => {
+		secretStorage.get.resolves('new-key');
+		const message = await provider.rejectApiKey('old-key');
+		assert.strictEqual(secretStorage.delete.called, false);
+		assert.match(message, /new key has been saved since/);
 	});
 
 	test('does not clear the stored key for a non-sentinel error', async () => {

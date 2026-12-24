@@ -20,7 +20,7 @@ Use the **macOS app** if you:
 - want dictation **system-wide**, in any app — email, chat, browser, notes, not just VS Code
 - prefer a lightweight menu-bar companion over an editor extension
 
-The macOS app is stable (version 1.0.0). It is installed from the signed, notarized DMG for Apple Silicon on GitHub Releases (tags `macos-v…`), or built from source on any Mac, Intel included. It shares the same bring-your-own-key model and post-processing pipeline as the extension.
+The macOS app is stable (version 1.1.0). It is installed from the signed, notarized DMG for Apple Silicon on GitHub Releases (tags `macos-v…`), or built from source on any Mac, Intel included. It shares the same bring-your-own-key model and post-processing pipeline as the extension.
 
 → [Install the macOS app](../macos/installation.md)
 

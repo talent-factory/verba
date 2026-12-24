@@ -9,7 +9,7 @@
   <a href="https://marketplace.visualstudio.com/items?itemName=talent-factory.verba"><img src="https://img.shields.io/visual-studio-marketplace/i/talent-factory.verba" alt="Installs"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://github.com/talent-factory/verba"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue" alt="Platform"></a>
-  <img src="https://img.shields.io/badge/macOS%20app-1.0.0-blue" alt="macOS app: 1.0.0">
+  <img src="https://img.shields.io/badge/macOS%20app-1.1.0-blue" alt="macOS app: 1.1.0">
 </p>
 
 <p align="center">
@@ -45,7 +45,7 @@ Full guide: [VS Code Installation](docs/vscode/installation.md)
 
 *System-wide dictation into any app — press a hotkey, speak, and Verba pastes clean text wherever your cursor is.*
 
-**Stable (1.0.0).** Download the signed, notarized DMG for Apple Silicon (`*_aarch64.dmg`) from [GitHub Releases](https://github.com/talent-factory/verba/releases) (tags `macos-v…`), drag Verba to Applications and start it; a Getting started window explains the permissions on the first launch. On an Intel Mac, or to build it from source instead, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)). For development, `just macos-dev` (or `npm run tauri dev` from `apps/macos`) runs it directly.
+**Stable (1.1.0).** Download the signed, notarized DMG for Apple Silicon (`*_aarch64.dmg`) from [GitHub Releases](https://github.com/talent-factory/verba/releases) (tags `macos-v…`), drag Verba to Applications and start it; a Getting started window explains the permissions on the first launch. On an Intel Mac, or to build it from source instead, set your Apple Development signing identity (`APPLE_SIGNING_IDENTITY` or the git-ignored `apps/macos/.signing-identity`) and run `just macos-build` — a stable signature keeps macOS permissions and Keychain access across rebuilds (see [Stable signing](docs/macos/installation.md#stable-signing)). For development, `just macos-dev` (or `npm run tauri dev` from `apps/macos`) runs it directly.
 
 <!-- TODO: add macOS menu-bar / HUD screenshot (images/screenshots/macos-hud.png) -->
 

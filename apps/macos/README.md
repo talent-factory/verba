@@ -8,7 +8,7 @@ hotkey, mic capture, Accessibility paste, keychain) plus a native Deepgram
 transcription call that replaces `@verba/core`'s SDK-based `DeepgramProvider`,
 which cannot run inside Tauri's WebView — see the Status section below.
 
-## Status: Stable (1.0.0)
+## Status: Stable (1.1.0)
 
 - ✅ Menu-bar (tray) accessory app — no Dock icon; global hotkey
   (`Ctrl+Alt+D`) toggles microphone capture.

@@ -479,7 +479,7 @@ mod tests {
         let pkg: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
         assert_eq!(conf["version"], VERSION, "tauri.conf.json");
         assert_eq!(pkg["version"], VERSION, "apps/macos/package.json");
-        assert_eq!(VERSION, "1.0.1");
+        assert_eq!(VERSION, "1.1.0");
     }
 
     #[test]

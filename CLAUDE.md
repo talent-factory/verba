@@ -4,7 +4,7 @@
 
 Verba is a voice-dictation product with **two surfaces on a shared `@verba/core`**:
 the VS Code extension (shipped flagship, Marketplace) and the native macOS app
-(`apps/macos`, Tauri, version 1.0.0, signed/notarized DMG via `macos-v*` tags or built from source). Both surfaces
+(`apps/macos`, Tauri, version 1.1.0, signed/notarized DMG via `macos-v*` tags or built from source). Both surfaces
 record audio, transcribe it with Deepgram Nova-3, and refine the transcript
 with the Claude API.
 
@@ -15,7 +15,7 @@ with the Claude API.
 ## Tech Stack
 
 - **Language:** TypeScript (both hosts) + Rust (macOS native backend)
-- **Monorepo:** npm workspaces (`packages/*`, `apps/*`) — `packages/core` (`@verba/core`, platform-agnostic dictation logic), repo root (VS Code extension), `apps/macos` (Tauri macOS app, 1.0.0). See "Monorepo Layout" below.
+- **Monorepo:** npm workspaces (`packages/*`, `apps/*`) — `packages/core` (`@verba/core`, platform-agnostic dictation logic), repo root (VS Code extension), `apps/macos` (Tauri macOS app, 1.1.0). See "Monorepo Layout" below.
 - **VS Code host platform:** VS Code Extension API (Electron/Node.js)
 - **macOS host platform:** Tauri v2 (Rust backend + WebView frontend)
 - **Transcription:** Deepgram Nova-3 pre-recorded API — `@deepgram/sdk` npm package on VS Code; a native Rust REST call on macOS, because `@deepgram/sdk` cannot run inside Tauri's WebView (see Conventions/Architecture)
@@ -56,10 +56,10 @@ All phases are sub-issues of TF-243 (project overview). All core phases are comp
 - **TF-260: Continuous Dictation** - Done. Longer dictation sessions with Deepgram Nova-3 WebSocket streaming. ffmpeg captures microphone audio (raw PCM to stdout), piped directly to Deepgram's real-time transcription API. Deepgram's built-in VAD handles pause detection and utterance segmentation — no ffmpeg silencedetect, no segment extraction. Each completed utterance goes through Claude cleanup, then insertion. New command `dictation.startContinuous` (`Cmd+Shift+Alt+D`). Deepgram API key via SecretStorage (Bring-Your-Own-Key). Per-utterance undo and history records.
 - **TF-272: Deepgram Consolidation** - Done. Replaced OpenAI Whisper API with Deepgram Nova-3 pre-recorded API for single-shot dictation. Both single-shot and continuous now use Deepgram (shared API key). `openai` npm package retained for embeddings only. Cost reduced from $0.006/min (Whisper) to $0.0043/min (Deepgram).
 
-### macOS App (Tauri, 1.0.0)
+### macOS App (Tauri, 1.1.0)
 
 Sub-issues of TF-518. A system-wide dictation menu-bar app for macOS, built on
-`@verba/core`. **Stable, version 1.0.0** (VERBA-54), in daily use — shipped as
+`@verba/core`. **Stable, version 1.1.0** (stable since 1.0.0, VERBA-54), in daily use — shipped as
 signed, notarized DMGs (VERBA-10, see "Release scope") or built from source (`just macos-build`), for
 development `just macos-dev` (or `npm run tauri dev` from `apps/macos`). The
 version lives in `apps/macos/package.json`, `src-tauri/Cargo.toml` and
@@ -87,7 +87,7 @@ them equal.
 - **Keychain-backed secrets** - Deepgram/Anthropic API keys stored via the `keyring` crate (`src-tauri/src/secret.rs`), with an env-var override for local development.
 - **Agent Prompt template + scope resolution** (TF-531) - The shared `Agent Instruction` template turns a spoken instruction into a structured agent prompt (`## Ziel / ## Scope / ## Constraints / ## Unklar`; `## Ziel` mandatory, empty sections omitted, headers follow the dictation language, no invented paths). On macOS, `## Scope` is resolved by mapping the start target's herdr pane to its repo (`detect.rs` cwd) and running the native `grepai_search` command (`grepai.rs`, `--json`) against it; unresolvable references go under `## Unklar`. Two runtime invariants make it usable: multi-line prompts are delivered as **one** block (bracketed paste in `insertText.ts` / herdr `send-text`) instead of being submitted line-by-line, and the run-loop **heartbeat** (`heartbeat.rs`) keeps the flow from stalling at "Verarbeite mit Claude…".
 - **Menu shortcut** (VERBA-46) - A keyboard shortcut opens the tray menu like a click on the menu-bar icon: default `Ctrl+Alt+M` (classic shortcut via the global-shortcut plugin), or a modifier-only combination such as ⌃⌥⌘ (clean release, no other key/modifier/pointer, no Secure Input; detected by the activation event tap). Config `shortcuts.openMenu` (`null`/`""` = off, invalid = warning + default), applied live.
-- **About panel** (VERBA-49) - Tray "Über Verba…" shows the native About panel with version `1.0.0`, the build stamp ("Version 1.0.0 (b44819c, 2026-12-20)", `+dirty`/`unknown`), embedded by `build.rs`, and the note "Aus dem Quellcode gebaut, nicht von Apple notarisiert." (text key `about.buildNote`, VERBA-50; the release DMG shows `about.buildNoteRelease` "Signiert und von Apple notarisiert." instead, VERBA-10); focus goes back to the previous app when it closes (`about.rs`).
+- **About panel** (VERBA-49) - Tray "Über Verba…" shows the native About panel with version `1.1.0`, the build stamp (e.g. "Version 1.0.0 (b44819c, 2026-12-20)", `+dirty`/`unknown`), embedded by `build.rs`, and the note "Aus dem Quellcode gebaut, nicht von Apple notarisiert." (text key `about.buildNote`, VERBA-50; the release DMG shows `about.buildNoteRelease` "Signiert und von Apple notarisiert." instead, VERBA-10); focus goes back to the previous app when it closes (`about.rs`).
 - **Paste last dictation** (VERBA-69) - `shortcuts.pasteLast` (default `Ctrl+Alt+V`, classic shortcut only, `null`/`""` = off; core rejects the `openMenu` accelerator) and tray "Letztes Diktat einfügen" paste the newest history entry (cleaned, else raw text) via `paste_text_blocking`. Frontend `pasteLast.ts` (`PasteLastBinding`) ignores presses while a dictation/continuous session runs and gives a notice with `history.enabled: false`; everything else is one native command `history_paste_last` (`paste_last.rs`, single-flight, pure `paste_last` sequence tested): empty history / no Accessibility / modifiers still held after 1.5 s (`CGEventSourceFlagsState`) / Secure Input / Verba window in front (clipboard untouched) → native notification, nothing pasted; a late block inside `paste_text_blocking` restores the previous clipboard text (the text is in the history). Core also rejects the continuous hotkey and a modifier-only `openMenu` set plus a key.
 - **Interface language** (VERBA-50) - Tray, tooltip, HUD, notifications, windows and key prompt in German or English (`uiLanguage`: `auto` = macOS system language, `de`, `en`; tray submenu "Sprache der Oberfläche"), from one table per language (`apps/macos/src/locales/*.json`) shared by Rust and the WebViews; applied live.
 - **Cost overview** (VERBA-51) - Each dictation's API cost (Deepgram by billed audio seconds, also for "no speech"; Claude by cleanup tokens; Esc-discarded recordings cost nothing) is recorded with core's shared `CostTracker` in `store.json` (atomic, corrupt file backed up — VERBA-48). Tray: disabled line "Kosten: Session $x · Monat $y" + "Kostenübersicht…" (`costs` window: cards per model, Session/Monat, estimate note with price date, "Zurücksetzen…" deletes everything after confirmation).
@@ -146,7 +146,7 @@ release-please generates only a **one-line** `## [X.Y.Z]` entry from the squash-
 
 ### Release scope
 
-release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`, version 1.0.0, versioned by hand) is kept out of the release-please flow entirely: its own workflow `.github/workflows/macos-release.yml` (VERBA-10) runs on a pushed tag `macos-vX.Y.Z` (must equal the three version fields), builds one Apple Silicon DMG on `macos-15` with `just macos-build` (no Intel DMG: the Intel runner hung in `brew install`; Intel Macs build from source), Developer-ID-signs, notarizes and staples app and DMG, and uploads them to a **draft** release that is published by hand. Setup (certificate, App Store Connect key, the six secrets) in `docs/macos/release.md`. Agents never push `macos-v*` tags, publish releases or touch the secrets. The in-app update notice (`updates.rs`) only sees published `macos-v*` releases.
+release-please versions the **VS Code extension only** (`package.json` at the repo root). The macOS app (`apps/macos`, version 1.1.0, versioned by hand) is kept out of the release-please flow entirely: its own workflow `.github/workflows/macos-release.yml` (VERBA-10) runs on a pushed tag `macos-vX.Y.Z` (must equal the three version fields), builds one Apple Silicon DMG on `macos-15` with `just macos-build` (no Intel DMG: the Intel runner hung in `brew install`; Intel Macs build from source), Developer-ID-signs, notarizes and staples app and DMG, and uploads them to a **draft** release that is published by hand. Setup (certificate, App Store Connect key, the six secrets) in `docs/macos/release.md`. Agents never push `macos-v*` tags, publish releases or touch the secrets. The in-app update notice (`updates.rs`) only sees published `macos-v*` releases.
 
 ## Conventions
 
@@ -179,7 +179,7 @@ npm workspaces (`workspaces: ["packages/*", "apps/*"]` in the root `package.json
 |------|---------|---------|
 | `packages/core` | `@verba/core` | Platform-agnostic dictation logic shared by both hosts: pipeline, `CleanupService`, config schema (`resolveConfig`), adapter contracts, portable Deepgram provider, cost tracking (`costs.ts`: `CostTracker`, `COST_PRICES` with `asOf`, `aggregateRecords`, formatters; month = calendar month, local time). Compiled to `dist/` (package `main` → `dist/index.js`). |
 | repo root | `verba` | The VS Code extension — the shipped flagship. Imports `@verba/core` from `dist/`. |
-| `apps/macos` | (Tauri app, not on npm) | The macOS app — system-wide menu-bar dictation, version 1.0.0, DMG via GitHub Releases or built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
+| `apps/macos` | (Tauri app, not on npm) | The macOS app — system-wide menu-bar dictation, version 1.1.0, DMG via GitHub Releases or built from source. TypeScript frontend (`src/`) + Rust backend (`src-tauri/`). Imports `@verba/core` from `dist/`. |
 | `packages/mcp` | `@verba/mcp` (private) | MCP server `verba-mcp` (VERBA-14): `verba_transcribe`, `verba_list_templates`, `verba_get_glossary`, `verba_suggest_glossary` (VERBA-96), opt-in `verba_list_history`/`verba_search_history`. stdio or `--http` on 127.0.0.1 with bearer token; read-only `SecretStore` (never stores/deletes keys). Imports `@verba/core` from `dist/` (`npm run compile:mcp`). Docs: `docs/mcp-server.md`. |
 
 **Build rule:** "Hosts import `@verba/core` from `dist/` (package `main` → `dist/index.js`), not `src/`. After changing `packages/core/src/**`, run `npm run compile:core` — `just macos-*` does this automatically; a direct `npm run tauri dev` does not." A stale dist manifests as a dead macOS hotkey with no notification.

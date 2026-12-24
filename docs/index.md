@@ -6,7 +6,7 @@
 [![Installs](https://img.shields.io/visual-studio-marketplace/i/talent-factory.verba)](https://marketplace.visualstudio.com/items?itemName=talent-factory.verba)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#)
-![macOS app: 1.0.0](https://img.shields.io/badge/macOS%20app-1.0.0-blue)
+![macOS app: 1.1.0](https://img.shields.io/badge/macOS%20app-1.1.0-blue)
 
 Speak instead of type. Verba records your voice, transcribes it with **Deepgram Nova-3**, and refines it with **Claude** — **system-wide across macOS** or **deep inside VS Code**. Bring your own keys, keep your data.
 
@@ -29,7 +29,7 @@ Dictation tied to cursor position, active file, and selection. Code-aware templa
 
 ### macOS App
 
-System-wide dictation in any app — email, chat, browser, notes. Stable (1.0.0); installed from a signed, notarized DMG (Apple Silicon) or built from source.
+System-wide dictation in any app — email, chat, browser, notes. Stable (1.1.0); installed from a signed, notarized DMG (Apple Silicon) or built from source.
 
 → [Overview & Status](macos/overview.md)
 
